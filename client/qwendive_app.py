@@ -1920,7 +1920,10 @@ class QwenDiveWorker(QtCore.QObject):
                     utt_rms_peak[0] = 0.0
                     active_until[0] = 0.0
                     barge_frames[0] = 0
-                    self.sig_rms.emit(0.0)
+                    try:
+                        self.sig_rms.emit(0.0)
+                    except RuntimeError:
+                        pass  # Qt object already deleted during shutdown
                     if not self.is_active or self.mic_muted:
                         return
 
@@ -1997,7 +2000,10 @@ class QwenDiveWorker(QtCore.QObject):
                 time.sleep(1.0)
             finally:
                 self.mic_stream_open = False
-                self.sig_rms.emit(0.0)
+                try:
+                    self.sig_rms.emit(0.0)
+                except RuntimeError:
+                    pass  # Qt object already deleted during shutdown
 
     async def _ws_video_channel(self) -> None:
         """Dedicated Parallel Full-HD 1920x1080 AUD H.264 + Windows UIA Channel (Active ONLY when woken!)."""
