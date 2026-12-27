@@ -14,10 +14,11 @@
 | Talk while it works | On-device recognition keeps listening in Chinese and English. CAM++ learns your voice from confirmed commands to reduce accidental triggers. |
 | Skip the model for everyday actions | Windows handles shortcuts such as opening Calculator, adjusting volume, and scrolling locally. |
 | Point to a control | Qwen4 combines 1080p video with the Windows UI Automation tree. Video and control use separate WSS connections on one TCP port, 8151. |
+| Continuous input & drag | Bounded keyboard/mouse holds, smooth drag, and relative mouse motion with automatic focus-loss, timeout, and emergency key release. |
 
 **Privacy** The client starts asleep in the tray. When awake, it streams the screen to your gateway. Microphone audio stays on your PC. Model requests include transcripts, window and control details, speaker scores, and a summary of recent activity.
 
-[Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [MIT license](LICENSE)
+[Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [Timed & relative input](docs/INPUT.md) · [MIT license](LICENSE)
 
 ## Performance
 
