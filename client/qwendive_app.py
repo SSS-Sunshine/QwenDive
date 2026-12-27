@@ -46,6 +46,7 @@ _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
+from gestures import GESTURES, Gestures
 from edge_audio import LocalSenseVoiceEngine, LocalSileroVAD
 from local_shortcuts import launch_known_app, try_execute_local_shortcut
 from memory_store import LocalMemoryStore
@@ -287,14 +288,21 @@ def get_window_context(include_uia: bool = False) -> dict[str, Any]:
     return ctx
 
 
+def _inject(count, inputs):
+    sent = user32.SendInput(count, inputs, ctypes.sizeof(INPUT))
+    if sent != count:
+        admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        raise OSError(f"SendInput {sent}/{count}，客户端管理员权限={admin}。请检查目标窗口权限及输入限制。")
+
+
 def _send_mouse(flags: int, abs_x: int = 0, abs_y: int = 0, data: int = 0) -> None:
     inp = INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(abs_x, abs_y, data, flags, 0, 0)))
-    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    _inject(1, ctypes.byref(inp))
 
 
 def _send_vk(vk: int, up: bool = False) -> None:
     inp = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, 0, KEYEVENTF_KEYUP if up else 0, 0, 0)))
-    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    _inject(1, ctypes.byref(inp))
 
 
 def type_unicode_direct(text: str) -> None:
@@ -304,7 +312,7 @@ def type_unicode_direct(text: str) -> None:
         if not batch:
             return
         arr = (INPUT * len(batch))(*batch)
-        user32.SendInput(len(batch), arr, ctypes.sizeof(INPUT))
+        _inject(len(batch), arr)
         batch.clear()
         time.sleep(0.004)
 
@@ -342,13 +350,23 @@ def press_hotkey(keys: list[str]) -> None:
     vks = [VK_MAP[k.lower().strip()] for k in keys if k.lower().strip() in VK_MAP]
     if not vks:
         return
-    for vk in vks:
-        _send_vk(vk, up=False)
-        time.sleep(0.008)
-    time.sleep(0.016)
-    for vk in reversed(vks):
-        _send_vk(vk, up=True)
-        time.sleep(0.008)
+    pressed = []
+    try:
+        for vk in vks:
+            _send_vk(vk, up=False)
+            pressed.append(vk)
+            time.sleep(0.008)
+        time.sleep(0.016)
+    finally:
+        failures = []
+        for vk in reversed(pressed):
+            try:
+                _send_vk(vk, up=True)
+            except OSError as exc:
+                failures.append(str(exc))
+            time.sleep(0.008)
+        if failures:
+            raise OSError(", ".join(failures))
 
 
 def capture_frame_with_user_ink(strokes_norm: list[list[tuple[float, float]]]) -> tuple[str, Image.Image]:
@@ -368,12 +386,38 @@ def capture_frame_with_user_ink(strokes_norm: list[list[tuple[float, float]]]) -
     return base64.b64encode(buf.getvalue()).decode("ascii"), im
 
 
+def _button(button, up):
+    flags = ((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) if button == "left"
+             else (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP))
+    _send_mouse(flags[up])
+
+
+_input_lock = threading.Lock()
+
+
 def execute_action_batch(
     actions: list[dict[str, Any]],
     abort_event: threading.Event,
     subtask_runner: BackgroundSubtaskRunner | None = None,
     memory: LocalMemoryStore | None = None,
 ) -> dict[str, Any]:
+    if not _input_lock.acquire(blocking=False):
+        return {"ok": False, "error": "已有操作正在执行"}
+    try:
+        gestures = Gestures(
+            abort_event, is_failsafe_corner, user32.GetForegroundWindow, VK_MAP,
+            _send_vk, _button, lambda dx, dy: _send_mouse(MOUSEEVENTF_MOVE, dx, dy),
+            lambda x, y: _send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                                      round(x * 65535 / 1000), round(y * 65535 / 1000)),
+        )
+        return _execute(actions, abort_event, subtask_runner, memory, gestures)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        _input_lock.release()
+
+
+def _execute(actions, abort_event, subtask_runner, memory, gestures):
     sw, sh = get_screen_size()
     details: list[str] = []
     extra_notes: list[str] = []
@@ -382,6 +426,12 @@ def execute_action_batch(
             if abort_event.is_set() or is_failsafe_corner():
                 return {"ok": False, "error": "已急停"}
             act = str(a.get("act", "")).lower()
+            if act in GESTURES:
+                gestures.run(act, a)
+                details.append(act)
+                continue
+            if gestures.held and act != "wait":
+                raise ValueError("Release held inputs before other desktop actions")
             x_n = max(0, min(1000, int(a.get("x", 500))))
             y_n = max(0, min(1000, int(a.get("y", 500))))
             px, py = int(x_n / 1000.0 * sw), int(y_n / 1000.0 * sh)
@@ -419,6 +469,10 @@ def execute_action_batch(
                     details.append(f"recall:{len(hits)}")
             elif act == "wait":
                 ms = max(40, min(1200, int(a.get("ms", 400))))
+                if gestures.held:
+                    gestures.pause(ms / 1000)
+                    details.append(f"wait:{ms}ms")
+                    continue
                 t_end = time.perf_counter() + ms / 1000.0
                 while time.perf_counter() < t_end:
                     if abort_event.is_set():
@@ -481,15 +535,15 @@ def execute_action_batch(
                 details.append(f"scroll:{dy}")
                 time.sleep(0.06)
 
-        time.sleep(0.22)
-        return {
-            "ok": True,
-            "detail": ", ".join(details),
-            "memory_notes": " | ".join(extra_notes),
-            "win_ctx": get_window_context(include_uia=True),
-        }
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    finally:
+        gestures.release_all()
+    time.sleep(0.22)
+    return {
+        "ok": True,
+        "detail": ", ".join(details),
+        "memory_notes": " | ".join(extra_notes),
+        "win_ctx": get_window_context(include_uia=True),
+    }
 
 
 # ---- Instant Native Windows SAPI5 Speaker (<20 ms Chinese voice, zero garble!) ----
@@ -1095,7 +1149,6 @@ class QwenDiveWorker(QtCore.QObject):
 
     def set_active(self, active: bool) -> None:
         if active:
-            self.abort_ev.clear()
             self.session_active.set()
             self.sig_state.emit("listening", "连接中...")
             self.enqueue(
@@ -1176,8 +1229,6 @@ class QwenDiveWorker(QtCore.QObject):
         self.sig_clear_approval.emit()
         self.enqueue({"type": "manual_barge_in"})
         self.sig_state.emit("listening", "聆听中")
-        time.sleep(0.05)
-        self.abort_ev.clear()
 
     def reset_adaptive_voiceprint(self) -> None:
         self.edge_asr.voiceprint.clear_profile()
@@ -1583,11 +1634,13 @@ class QwenDiveWorker(QtCore.QObject):
                                 rid = msg.get("req_id", "")
                                 acts = msg.get("actions") or []
                                 mode_tag = str(msg.get("mode", "fast"))
-                                self.abort_ev.clear()
+                                self.abort_ev.set()
+                                self.abort_ev = threading.Event()
 
-                                async def _run_exec(req_id=rid, actions=acts, sock=ws, mtg=mode_tag):
+                                async def _run_exec(req_id=rid, actions=acts, sock=ws, mtg=mode_tag,
+                                                    abort=self.abort_ev):
                                     res = await asyncio.to_thread(
-                                        execute_action_batch, actions, self.abort_ev, self.subtasks, self.memory
+                                        execute_action_batch, actions, abort, self.subtasks, self.memory
                                     )
                                     # Persist trace to local SQLite episodic memory
                                     try:
@@ -1642,6 +1695,7 @@ class QwenDiveWorker(QtCore.QObject):
                             elif mtype == "ignored":
                                 self.sig_ignored.emit(str(msg.get("text", "")), str(msg.get("reason", "旁白")))
                     finally:
+                        self.abort_ev.set()
                         stask.cancel()
                         self._main_ws = None
             except Exception:
