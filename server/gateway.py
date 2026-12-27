@@ -37,6 +37,7 @@ if __package__:
         DEFAULT_LANES,
         LaneManager,
         LaneSlot,
+        SharedDuplexContext,
         SpeculativeResult,
         VllmBackendPool,
         clamp_max_lanes,
@@ -58,6 +59,7 @@ else:
         DEFAULT_LANES,
         LaneManager,
         LaneSlot,
+        SharedDuplexContext,
         SpeculativeResult,
         VllmBackendPool,
         clamp_max_lanes,
@@ -326,6 +328,16 @@ def _should_use_planning_mode(text: str, step: int = 1) -> bool:
 
 SKYDIVE_SYSTEM_CONTROL = _SKYDIVE_SYSTEM_BASE + "\nMODE: LIVE CONTROL — act fast with 1-4 batched actions when addressed=true."
 SKYDIVE_SYSTEM_ANNOTATE = _SKYDIVE_SYSTEM_BASE + "\nMODE: ANNOTATE-ONLY — DO NOT click or type! Only use `annotate` and `speak` when addressed=true."
+SKYDIVE_SYSTEM_PARALLEL_QA = (
+    "You are QwenDive's PARALLEL READ-ONLY QA LANE running concurrently alongside other lanes.\n"
+    "Output ONLY valid JSON matching the schema. Keep `actions` empty or a single `callout`.\n"
+    "Rules:\n"
+    "1. NEVER repeat, narrate, or perform the peer actuator lane's desktop actions (e.g. do NOT say '先打开记事本'). "
+    "Use ACTIVE_PEER_LANES and SHARED_CONTEXT ONLY to resolve pronouns like '刚才那个/这个主题/刚才提到的内容/上面的报错'.\n"
+    "2. Put a direct, concrete, substantive answer (40~180 Chinese chars) to GOAL_UTTERANCE inside `explanation` "
+    "(and inside `callout.text` if pointing at screen content). NEVER output empty filler like '好的，这是两个建议的标题' without giving the actual titles/content!\n"
+    "3. Set `done=true`, `addressed=true`, and put a concise <=24 char summary in `speak`."
+)
 
 
 def _normalize_actions(raw_actions: Any) -> list[dict[str, Any]]:
@@ -414,6 +426,7 @@ async def _plan_skydive_windows_batch(
     *,
     on_stream_text: Any = None,
     backend_url: str | None = None,
+    qa_lane_mode: bool = False,
 ) -> tuple[dict[str, Any] | None, float, str]:
     """Plan a desktop step using the current UI tree, screen and conversation context."""
     sw = int(win_ctx.get("screen_w", 2560))
@@ -441,18 +454,23 @@ async def _plan_skydive_windows_batch(
     use_plan = _should_use_planning_mode(user_text, step=int(actx.get("step", 1)))
     track = "plan" if use_plan else "fast"
 
-    sys_prompt = SKYDIVE_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_SYSTEM_CONTROL
+    if qa_lane_mode:
+        sys_prompt = SKYDIVE_SYSTEM_PARALLEL_QA
+    else:
+        sys_prompt = SKYDIVE_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_SYSTEM_CONTROL
     step_num = int(actx.get("step", 1))
     stuck_hint = str(actx.get("stuck_hint", ""))
     ledger_plan = actx.get("goal_plan") or []
     ledger_done = actx.get("goal_completed") or []
     live_steer = actx.get("live_steering") or []
+    shared_ctx_block = str(actx.get("shared_context") or "").strip()
     user_prompt = (
         f"STEP:{step_num}/10 MODE:{track} SCREEN:{sw}x{sh} FG:{fg} CALL_APP:{str(call_app).lower()} USER_DREW_INK:{str(drew_ink).lower()}\n"
         f"WINS:{json.dumps(open_wins, ensure_ascii=False)}\n"
         f"UIA_CONTROLS:{uia_str}\n"
         f"STATE_LEDGER: plan={json.dumps(ledger_plan, ensure_ascii=False)} completed={json.dumps(ledger_done, ensure_ascii=False)}\n"
         f"CONV: last_ai_age={last_age:.1f}s last_ai={last_ai!r} proximity={prox} vp={vp_zone} aed={aed} force_addressed={str(force_addr).lower()}\n"
+        f"{(shared_ctx_block + chr(10)) if shared_ctx_block else ''}"
         f"MEMORY_RECENT:{mem_recent}\n"
         f"RECENT_HEARD:{overheard}\n"
         f"HIST:{hist_txt}\n"
@@ -461,18 +479,22 @@ async def _plan_skydive_windows_batch(
         f"GOAL_UTTERANCE:{user_text}"
     )
 
+    text_only_mode = os.environ.get("QWENDIVE_TEXT_ONLY_MODEL", "0") == "1" or not frame_b64
+    user_content: Any = (
+        user_prompt
+        if text_only_mode
+        else [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{frame_b64}"}},
+            {"type": "text", "text": user_prompt},
+        ]
+    )
+
     # Both tracks use structured decoding. Planning gets a larger output budget.
     payload: dict[str, Any] = {
         "model": SYSTEM2_MODEL,
         "messages": [
             {"role": "system", "content": sys_prompt},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{frame_b64}"}},
-                    {"type": "text", "text": user_prompt},
-                ],
-            },
+            {"role": "user", "content": user_content},
         ],
         "temperature": 0.1,
         "max_tokens": 580 if use_plan else 360,
@@ -590,6 +612,7 @@ class NativeSkydiveSession:
         self.turn_queue: list[dict[str, Any]] = []  # Chained actuator tasks
         self.live_steering: list[str] = []  # INSTANT mid-flight user corrections injected into step+1!
         self.lanes = LaneManager(max_lanes=DEFAULT_MAX_LANES, on_change=self.send_json)
+        self.shared_ctx = SharedDuplexContext(max_entries=16)
         self._last_early_steer: str = ""
         self._last_spec_text: str = ""
         self.pending_exec: dict[str, asyncio.Future] = {}
@@ -818,10 +841,12 @@ class NativeSkydiveSession:
         memory_recent: list[str] | None = None,
         utt_id: str = "",
         voiceprint_zone: str = "owner",
+        lane_id: str = "A0",
     ) -> None:
         """Autonomous long-horizon loop (up to 12 steps) with post-action fresh-frame sync, UIA, callouts & stuck recovery."""
         self.history = []
         self.live_steering.clear()
+        self.shared_ctx.record_user(lane_id, "actuator", user_text)
         goal_plan: list[str] = []
         goal_completed: list[str] = []
         last_action_sig = ""
@@ -834,12 +859,15 @@ class NativeSkydiveSession:
             if turn_id != self.turn_id:
                 return
             t_f0 = time.perf_counter()
+            text_only_mode = os.environ.get("QWENDIVE_TEXT_ONLY_MODEL", "0") == "1"
             if step == 1 and override_frame_b64:
                 frame_b64, ctx = override_frame_b64, self.win_ctx
+            elif text_only_mode:
+                frame_b64, ctx = "", self.win_ctx
             else:
                 frame_b64, ctx = await self.request_fresh_frame(min_ts=last_exec_end_ts if step >= 2 else 0.0)
             frame_ms = (time.perf_counter() - t_f0) * 1000.0
-            if not frame_b64:
+            if not frame_b64 and not text_only_mode:
                 await self.speak(turn_id, "还没拿到桌面画面，请稍试一下。")
                 return
 
@@ -857,6 +885,9 @@ class NativeSkydiveSession:
                 "last_turn_age_s": last_age,
                 "last_ai_said": self.last_ai_said,
                 "recent_overheard": self.recent_overheard,
+                "shared_context": self.shared_ctx.format_for_prompt(
+                    self_lane_id=lane_id, active_lanes=self.lanes.active_lanes()
+                ),
                 "memory_recent": memory_recent or [],
                 "aed_tags": aed_tags or [],
                 "voiceprint_zone": voiceprint_zone,
@@ -1060,6 +1091,11 @@ class NativeSkydiveSession:
                 self.history.append(
                     f"Step {step} ({progress_txt or track}): {[a.get('label') or a.get('act') for a in exec_actions]} -> ok={res.get('ok')} fg={new_fg[:24]} ({res.get('detail', '')})"
                 )
+                self.shared_ctx.record_assistant(
+                    lane_id,
+                    "actuator",
+                    f"执行 {[a.get('label') or a.get('act') for a in exec_actions]} -> ok={res.get('ok')}",
+                )
                 if not res.get("ok"):
                     await self.speak(turn_id, f"操作暂停了：{res.get('error', '已中断')}。")
                     return
@@ -1070,6 +1106,8 @@ class NativeSkydiveSession:
                 )
 
             if done or not exec_actions:
+                if speak_txt or explain_txt:
+                    self.shared_ctx.record_assistant(lane_id, "actuator", (explain_txt or speak_txt)[:160])
                 if speak_txt and not spoken_in_parallel:
                     await self.speak(turn_id, speak_txt)
                     spoken_in_parallel = True
@@ -1117,15 +1155,16 @@ class NativeSkydiveSession:
             return
 
         # Speculative visual prefill when partial is informative enough (>= 4 chars)
+        text_only_mode = os.environ.get("QWENDIVE_TEXT_ONLY_MODEL", "0") == "1"
         if len(clean) < 4 or clean == self._last_spec_text:
             return
-        if not self.canvas_im and not self.latest_frame_b64:
+        if not text_only_mode and not self.canvas_im and not self.latest_frame_b64:
             return
         self._last_spec_text = clean
 
         async def _run_spec(lane: LaneSlot) -> None:
-            frame_b64 = self.get_canvas_b64()
-            if not frame_b64 or lane.cancel_event.is_set():
+            frame_b64 = "" if text_only_mode else self.get_canvas_b64()
+            if (not frame_b64 and not text_only_mode) or lane.cancel_event.is_set():
                 return
             await self.send_json({"type": "speculative_hint", "lane_id": lane.lane_id, "text": clean})
             backend = _vllm_pool.acquire()
@@ -1142,8 +1181,12 @@ class NativeSkydiveSession:
                         "force_addressed": True,
                         "last_ai_said": self.last_ai_said,
                         "recent_overheard": self.recent_overheard,
+                        "shared_context": self.shared_ctx.format_for_prompt(
+                            self_lane_id=lane.lane_id, active_lanes=self.lanes.active_lanes()
+                        ),
                     },
                     backend_url=backend,
+                    qa_lane_mode=(intent == "parallel_qa"),
                 )
                 if plan is not None and not lane.cancel_event.is_set():
                     self.lanes.store_speculative(
@@ -1165,6 +1208,7 @@ class NativeSkydiveSession:
         user_text = item["text"]
         utt_id = item.get("utt_id", "")
         override_frame_b64 = item.get("override_frame_b64")
+        self.shared_ctx.record_user(lane.lane_id, "qa", user_text)
         if item.get("force_addr"):
             await self.send_json(
                 {
@@ -1177,9 +1221,10 @@ class NativeSkydiveSession:
 
         frame_b64 = override_frame_b64 or self.get_canvas_b64()
         ctx = self.win_ctx
-        if not frame_b64:
+        text_only_mode = os.environ.get("QWENDIVE_TEXT_ONLY_MODEL", "0") == "1"
+        if not frame_b64 and not text_only_mode:
             frame_b64, ctx = await self.request_fresh_frame()
-        if not frame_b64 or lane.cancel_event.is_set():
+        if (not frame_b64 and not text_only_mode) or lane.cancel_event.is_set():
             return
 
         # Spread concurrent callout cards cleanly across screen columns so parallel lanes never overlap!
@@ -1222,6 +1267,9 @@ class NativeSkydiveSession:
                     "last_turn_age_s": last_age,
                     "last_ai_said": self.last_ai_said,
                     "recent_overheard": self.recent_overheard,
+                    "shared_context": self.shared_ctx.format_for_prompt(
+                        self_lane_id=lane.lane_id, active_lanes=self.lanes.active_lanes()
+                    ),
                     "memory_recent": item.get("memory_recent") or [],
                     "aed_tags": item.get("aed_tags") or [],
                     "voiceprint_zone": item.get("voiceprint_zone", "owner"),
@@ -1238,6 +1286,7 @@ class NativeSkydiveSession:
                     addressee_ctx=actx,
                     on_stream_text=_on_stream,
                     backend_url=backend,
+                    qa_lane_mode=True,
                 )
             finally:
                 _vllm_pool.release(backend)
@@ -1262,7 +1311,11 @@ class NativeSkydiveSession:
         speak_txt = str(plan.get("speak") or "").strip()
         explain_txt = str(plan.get("explanation") or "").strip()
         best_co = next((a for a in actions if str(a.get("act", "")).lower() == "callout"), None)
-        body_txt = str((best_co or {}).get("text") or explain_txt or speak_txt).strip()
+        co_raw = str((best_co or {}).get("text") or "").strip()
+        # Prefer the richer substantive answer between `explanation` and `callout.text`
+        body_txt = explain_txt if len(explain_txt) >= len(co_raw) else co_raw
+        if not body_txt:
+            body_txt = speak_txt
         if _is_lazy_meta_text(body_txt):
             real_exp = await _generate_real_screen_explanation(frame_b64, user_text, str(ctx.get("foreground_title", "")))
             if real_exp:
@@ -1276,6 +1329,7 @@ class NativeSkydiveSession:
         if not co_title.startswith("["):
             co_title = f"[{lane.lane_id}] {co_title}"[:32]
         if body_txt:
+            self.shared_ctx.record_assistant(lane.lane_id, "qa", body_txt[:160])
             await self.send_json(
                 {
                     "type": "callout",
@@ -1436,6 +1490,7 @@ class NativeSkydiveSession:
                         memory_recent=cur["memory_recent"],
                         utt_id=cur.get("utt_id", ""),
                         voiceprint_zone=cur.get("voiceprint_zone", "owner"),
+                        lane_id=lane.lane_id,
                     )
                 except asyncio.CancelledError:
                     return

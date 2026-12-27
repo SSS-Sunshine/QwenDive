@@ -1135,7 +1135,7 @@ class QwenDiveWorker(QtCore.QObject):
         self.ai_playing = False
         self.voice_reply_enabled = False  # DEFAULT SILENT! QwenDive executes quietly & shows pill text (0 speaker echo!)
         self.duplex_always_listen = os.environ.get("QWENDIVE_DUPLEX_MIC", "0") == "1"
-        self.max_lanes = max(2, min(8, int(os.environ.get("QWENDIVE_MAX_LANES", "4"))))
+        self.max_lanes = max(2, min(8, int(os.environ.get("QWENDIVE_MAX_LANES", "8"))))
         self.active_lanes_count = 0
         self.annotate_only = False
         self.listen_mode = "smart"
@@ -2018,7 +2018,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         tts_str = "语音播报:开" if self.worker.voice_reply_enabled else "静音"
         mic_str = "全双工麦:开" if self.worker.duplex_always_listen else "防回声"
         self.console.sub_info.setText(
-            f"并发:{self.worker.active_lanes_count}/{self.worker.max_lanes}路 · {tts_str} · {mic_str} · 声纹:{vp_str} · 记忆:{self.worker.memory.count()}条"
+            f"自动并发:{self.worker.active_lanes_count}/{self.worker.max_lanes}路 · {tts_str} · {mic_str} · 声纹:{vp_str} · 记忆:{self.worker.memory.count()}条"
         )
 
     def _setup_tray(self):
@@ -2042,7 +2042,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             f"🎧 耳机真全双工麦：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
         )
         self._tray_duplex_act.triggered.connect(self._toggle_duplex_mic)
-        self._tray_lanes_act = tmenu.addAction(f"🔀 并发推理通道：{self.worker.max_lanes} 路 (点击切换 2/4/6/7)")
+        self._tray_lanes_act = tmenu.addAction(f"🔀 自动并发上限：{self.worker.max_lanes} 路 (自动按需扩容)")
         self._tray_lanes_act.triggered.connect(self._cycle_max_lanes)
         self._tray_listen_act = tmenu.addAction("🧠 触发模式：智能辨别 (点此切换)")
         self._tray_listen_act.triggered.connect(self._cycle_listen_mode)
@@ -2081,21 +2081,21 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         )
 
     def _cycle_max_lanes(self):
-        order = (2, 4, 6, 7)
+        order = (8, 6, 4, 2)
         cur = self.worker.max_lanes
-        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 4
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 8
         self.worker.max_lanes = nxt
         self.worker.enqueue({"type": "config", "max_lanes": nxt})
-        self._tray_lanes_act.setText(f"🔀 并发推理通道：{nxt} 路 (点击切换 2/4/6/7)")
+        self._tray_lanes_act.setText(f"🔀 自动并发上限：{nxt} 路 (自动按需扩容)")
         self._refresh_sub_info()
-        self.console.append_log(f"🔀 已切换服务端全双工并发通道上限 -> {nxt} 路")
+        self.console.append_log(f"🔀 已调整自动全双工并发上限 -> {nxt} 路（默认自动按需扩容）")
         if self.worker.is_active:
-            self._on_caption(f"⚡ 并发通道上限: {nxt} 路")
+            self._on_caption(f"⚡ 自动并发上限: {nxt} 路")
 
     def _on_lanes_update(self, active_count: int, max_lanes: int, lanes: list):
         self.worker.active_lanes_count = active_count
         self.worker.max_lanes = max_lanes
-        self._tray_lanes_act.setText(f"🔀 并发推理通道：{max_lanes} 路 (点击切换 2/4/6/7)")
+        self._tray_lanes_act.setText(f"🔀 自动并发上限：{max_lanes} 路 (自动按需扩容)")
         self._refresh_sub_info()
         if active_count >= 2:
             tags = " · ".join(f"{l.get('lane_id','').split('-')[0]}:{l.get('status','')[:4]}" for l in lanes[:3])
@@ -2251,7 +2251,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         menu.addSeparator()
         act_tts = menu.addAction("🔊 关闭语音播报(切回静音)" if self.worker.voice_reply_enabled else "🔇 开启语音播报(默认静音)")
         act_duplex = menu.addAction("🎧 关闭耳机全双工麦" if self.worker.duplex_always_listen else "🎧 开启耳机真全双工麦(边听边问)")
-        act_lanes = menu.addAction(f"🔀 并发通道：{self.worker.max_lanes} 路 → 切换(2/4/6/7)")
+        act_lanes = menu.addAction(f"🔀 自动并发上限：{self.worker.max_lanes} 路 → 调整(8/6/4/2)")
         act_listen = menu.addAction(
             {"smart": "🧠 触发：智能辨别 → 切唤醒词", "wake": "🔔 触发：唤醒词 → 切自由全听", "always": "⚡ 触发：自由全听 → 切智能辨别"}[self.worker.listen_mode]
         )

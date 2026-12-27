@@ -1,31 +1,32 @@
-"""QwenDive Multi-Lane Full-Duplex Runtime.
+"""QwenDive Auto-Scaling Multi-Lane Full-Duplex Runtime (up to 8 parallel lanes).
 
-Enables true system-level full-duplex interaction with configurable N (2..8)
-parallel inference lanes backed by one or more vLLM OpenAI-compatible servers:
+Enables true system-level full-duplex interaction where the runtime automatically
+scales active concurrent vLLM connections on demand (1..8 lanes, no fixed 4-lane
+cap) while keeping context coherent across all parallel lanes:
 
-  - `actuator` lane (exclusive mouse/keyboard ownership, receives live steering)
-  - `qa` lanes (1..N-1 concurrent read-only visual QA / callout / explanation streams)
-  - `speculative` lane (mid-sentence partial prefill & early reaction before EOS)
-
-Also provides:
-  - `VllmBackendPool`: least-inflight load balancing across 1..N Linux vLLM URLs
-  - `extract_partial_json_string`: progressive token-by-token extraction from
-    streaming structured JSON so replies appear live while other lanes accept input
+  - `SharedDuplexContext`: unified rolling cross-lane memory & live in-flight
+    lane awareness so Lane 2/3/... always share consistent context with Lane 1.
+  - `LaneManager(max_lanes=8)`: automatically spawns concurrent lanes on demand:
+      * `actuator` lane (at most 1 active; owns mouse/keyboard `_input_lock`)
+      * `qa` lanes (1..7 concurrent lock-free visual QA / chat / callout streams)
+      * `speculative` lane (mid-sentence partial prefill before End-of-Speech)
+  - `VllmBackendPool`: least-inflight load balancing across 1..N Linux vLLM URLs.
+  - `extract_partial_json_string`: progressive token-by-token streaming extraction.
 """
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 MIN_LANES = 2
 MAX_LANES = 8
-DEFAULT_LANES = 4
+DEFAULT_LANES = 8  # Auto-scale dynamically on demand up to 8 concurrent lanes!
 
 ABORT_WORDS = (
     "停一下", "暂停", "立刻停", "别动", "别点", "停止", "取消",
@@ -34,6 +35,14 @@ ABORT_WORDS = (
 
 CHAIN_PREFIXES = (
     "然后", "等会", "接下来", "再打开", "再帮我", "再把", "再搜", "顺便打开", "顺便点",
+)
+
+# Explicit mid-flight directional / target corrections meant to steer the active actuator
+STEERING_CUES = (
+    "点左边", "点右边", "点上面", "点下面", "左边那个", "右边那个", "上面那个", "下面那个",
+    "往左", "往右", "往上", "往下", "再低一点", "再高一点", "不是这个", "不是那个",
+    "不对", "错了", "换一个", "换旁边", "开着呢", "在下面", "在上面", "在左边", "在右边",
+    "没点中", "没点到", "点错了", "重来", "慢一点", "快一点", "别点这个",
 )
 
 # Physical desktop manipulation verbs -> require the exclusive actuator lane
@@ -52,6 +61,7 @@ QA_CUES = (
     "讲解", "解释", "介绍一下", "总结", "概括", "归纳", "分析", "评估",
     "看一下", "看看", "帮我看", "读一下", "念一下", "翻译", "对比", "区别",
     "多少钱", "多少", "几个", "哪里", "在哪", "有没有", "能不能", "是不是",
+    "顺便问", "顺便看", "想个", "帮我想", "聊聊", "告诉我",
     "explain", "summarize", "what is", "why", "how does", "describe",
 )
 
@@ -70,7 +80,6 @@ def parse_vllm_urls(urls_csv: str | None, fallback_url: str) -> list[str]:
     if not items:
         fb = (fallback_url or "http://127.0.0.1:8145/v1").strip().rstrip("/")
         items = [fb]
-    # Preserve order while deduplicating
     seen: set[str] = set()
     out: list[str] = []
     for u in items:
@@ -117,12 +126,76 @@ class VllmBackendPool:
             self._inflight[url] -= 1
 
 
-def extract_partial_json_string(raw_buf: str, field_name: str) -> str:
-    """Extract a possibly-incomplete JSON string value for `field_name` during streaming.
+class SharedDuplexContext:
+    """Unified rolling context ledger shared across all concurrent lanes.
 
-    Enables progressive UI/speech output from XGrammar JSON streams as soon as
-    the first tokens arrive, rather than waiting for the closing `}`.
+    Ensures that when Lane 1 is executing Task A and the user simultaneously
+    speaks Task B on Lane 2 (or Task C on Lane 3), every lane sees:
+      1. Consistent recent chronological dialogue & action history across lanes
+      2. Live in-flight goals of all peer lanes currently running in parallel
     """
+
+    def __init__(self, max_entries: int = 16) -> None:
+        self._entries: deque[dict[str, Any]] = deque(maxlen=max_entries)
+
+    def record_user(self, lane_id: str, role: str, text: str) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            return
+        self._entries.append(
+            {
+                "ts": time.perf_counter(),
+                "lane_id": lane_id,
+                "role": role,
+                "kind": "user",
+                "text": clean[:160],
+            }
+        )
+
+    def record_assistant(self, lane_id: str, role: str, summary: str) -> None:
+        clean = (summary or "").strip()
+        if not clean:
+            return
+        self._entries.append(
+            {
+                "ts": time.perf_counter(),
+                "lane_id": lane_id,
+                "role": role,
+                "kind": "assistant",
+                "text": clean[:180],
+            }
+        )
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def recent_lines(self, limit: int = 10) -> list[str]:
+        out: list[str] = []
+        for item in list(self._entries)[-limit:]:
+            who = "用户" if item["kind"] == "user" else "助手"
+            out.append(f"[{item['lane_id']}:{who}] {item['text']}")
+        return out
+
+    def format_for_prompt(
+        self,
+        *,
+        self_lane_id: str = "",
+        active_lanes: list["LaneSlot"] | None = None,
+        limit: int = 10,
+    ) -> str:
+        peers = []
+        for slot in active_lanes or []:
+            if slot.lane_id == self_lane_id or slot.role == "speculative":
+                continue
+            peers.append(f"{slot.lane_id}({slot.role}/{slot.status}):{slot.prompt[:36]}")
+        peer_str = " ; ".join(peers) if peers else "none"
+        turns = self.recent_lines(limit=limit)
+        turns_str = " | ".join(turns) if turns else "none"
+        return f"ACTIVE_PEER_LANES:{peer_str}\nSHARED_CONTEXT:{turns_str}"
+
+
+def extract_partial_json_string(raw_buf: str, field_name: str) -> str:
+    """Extract a possibly-incomplete JSON string value for `field_name` during streaming."""
     if not raw_buf:
         return ""
     pattern = rf'"{re.escape(field_name)}"\s*:\s*"'
@@ -177,8 +250,16 @@ def is_abort_utterance(text: str, *, has_early_preempt_flag: bool = False) -> bo
     return any(aw in clean for aw in ABORT_WORDS)
 
 
+def is_steering_utterance(text: str) -> bool:
+    """Return True if the utterance is a mid-flight correction directed at the active actuator."""
+    clean = (text or "").strip().lower()
+    if not clean:
+        return False
+    return any(cue in clean for cue in STEERING_CUES)
+
+
 def is_readonly_qa_request(text: str) -> bool:
-    """Return True if the utterance is a read-only visual question/explanation (no mouse/keyboard needed)."""
+    """Return True if the utterance is a read-only visual question/explanation/chat (no mouse/keyboard needed)."""
     clean = (text or "").strip()
     if not clean:
         return False
@@ -187,7 +268,6 @@ def is_readonly_qa_request(text: str) -> bool:
     has_action = any(v in low for v in ACTION_VERBS)
     if has_qa and not has_action:
         return True
-    # Explicit "顺便看/顺便问/顺便解释" while another task is running
     if clean.startswith(("顺便看", "顺便问", "顺便解释", "顺便总结", "顺便说")):
         return True
     return False
@@ -205,9 +285,9 @@ def classify_duplex_intent(
 
     Returns one of:
       - "abort"         : immediately cancel active execution
-      - "parallel_qa"   : run immediately on a lock-free concurrent QA lane
-      - "queued_action" : queue behind the busy actuator lane (chained task)
-      - "steering"      : inject mid-flight hint into the busy actuator lane
+      - "parallel_qa"   : run immediately on a lock-free concurrent lane (1..8)
+      - "queued_action" : queue physical OS action behind the busy actuator lane
+      - "steering"      : inject mid-flight correction into the busy actuator lane
       - "actuator"      : launch on the exclusive desktop actuator lane
     """
     clean = (text or "").strip()
@@ -222,10 +302,16 @@ def classify_duplex_intent(
     if annotate_only or is_readonly_qa_request(clean):
         return "parallel_qa"
 
+    low = clean.lower()
+    has_action = any(v in low for v in ACTION_VERBS)
+
     if actuator_busy:
-        if any(clean.startswith(cp) for cp in CHAIN_PREFIXES):
+        if is_steering_utterance(clean):
+            return "steering"
+        if any(clean.startswith(cp) for cp in CHAIN_PREFIXES) or has_action:
             return "queued_action"
-        return "steering"
+        # General non-action utterance spoken while actuator is busy -> auto-spawn a parallel QA/chat lane!
+        return "parallel_qa"
 
     return "actuator"
 
@@ -265,7 +351,7 @@ class LaneSlot:
 
 
 class LaneManager:
-    """Manages N (2..8) concurrent inference/execution lanes for a single session."""
+    """Auto-scaling multi-lane scheduler (automatically scales 1..8 concurrent lanes on demand)."""
 
     def __init__(
         self,
@@ -330,17 +416,15 @@ class LaneManager:
         runner: Callable[[LaneSlot], Awaitable[None]],
         backend_url: str = "",
     ) -> LaneSlot | None:
-        """Spawn a concurrent lane up to `max_lanes`, preempting speculative lanes if full."""
+        """Auto-scale a new concurrent lane up to `max_lanes` (8), preempting speculative lanes if full."""
         self._prune_done()
         if role == "actuator" and self.has_active_role("actuator"):
             return None
         if role == "speculative":
-            # Keep at most 1 speculative prefill lane at a time; cancel stale partial
             self.cancel_role("speculative")
 
         if len(self._lanes) >= self.max_lanes:
             if role != "speculative":
-                # Reclaim any speculative slot for real user work
                 spec_slots = self.active_lanes("speculative")
                 if spec_slots:
                     self.cancel_lane(spec_slots[0].lane_id)
@@ -406,7 +490,6 @@ class LaneManager:
         self.spec_cache = res
 
     def consume_speculative(self, final_text: str, *, max_age_s: float = 3.5) -> SpeculativeResult | None:
-        """Reuse a speculative mid-sentence plan if the final utterance matches closely and is fresh."""
         cached = self.spec_cache
         if cached is None:
             return None
@@ -417,7 +500,6 @@ class LaneManager:
         b = re.sub(r"[\s，。！？,.!?]+", "", final_text).lower()
         if not a or not b:
             return None
-        # Match only when the partial already captured >= 80% of the final utterance as a clean prefix
         if b.startswith(a) and len(a) >= 4 and (len(a) / len(b)) >= 0.80:
             self.spec_cache = None
             return cached

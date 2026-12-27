@@ -9,6 +9,7 @@ from server.duplex_lanes import (
     MIN_LANES,
     LaneManager,
     LaneSlot,
+    SharedDuplexContext,
     SpeculativeResult,
     VllmBackendPool,
     clamp_max_lanes,
@@ -68,12 +69,33 @@ class BackendPoolAndParsingTests(unittest.TestCase):
         # Read-only questions always spawn parallel QA lanes even while actuator is busy
         self.assertEqual(classify_duplex_intent("右上角那个报错是什么？", actuator_busy=True), "parallel_qa")
         self.assertEqual(classify_duplex_intent("顺便看一下这个参数什么意思", actuator_busy=True, qa_busy_count=2), "parallel_qa")
-        # Chained desktop actions queue behind busy actuator
+        # Chained desktop actions or physical action verbs queue behind busy actuator
         self.assertEqual(classify_duplex_intent("然后打开浏览器", actuator_busy=True), "queued_action")
-        # Short non-QA mid-flight hints steer the busy actuator
+        self.assertEqual(classify_duplex_intent("关闭右边窗口", actuator_busy=True), "queued_action")
+        # Explicit directional/correction hints steer the busy actuator
         self.assertEqual(classify_duplex_intent("点左边那个", actuator_busy=True), "steering")
+        self.assertEqual(classify_duplex_intent("不对，换下面那个", actuator_busy=True), "steering")
+        # General non-action conversation while actuator is busy auto-spawns a parallel QA/chat lane!
+        self.assertEqual(classify_duplex_intent("帮我想三个论文标题", actuator_busy=True), "parallel_qa")
         # Idle desktop actions grab the actuator lane
         self.assertEqual(classify_duplex_intent("打开计算器", actuator_busy=False), "actuator")
+
+    def test_shared_duplex_context_consistency(self):
+        ctx = SharedDuplexContext(max_entries=12)
+        a1 = LaneSlot(lane_id="A1-aaaa", role="actuator", prompt="帮我打开PyTorch官网", status="acting")
+        q2 = LaneSlot(lane_id="Q2-bbbb", role="qa", prompt="顺便对比一下BF16和FP8", status="streaming")
+        ctx.record_user(a1.lane_id, "actuator", "帮我打开PyTorch官网")
+        ctx.record_assistant(a1.lane_id, "actuator", "已打开浏览器并进入PyTorch首页")
+        ctx.record_user(q2.lane_id, "qa", "顺便对比一下BF16和FP8")
+
+        block_for_q2 = ctx.format_for_prompt(self_lane_id=q2.lane_id, active_lanes=[a1, q2])
+        self.assertIn("A1-aaaa(actuator/acting):帮我打开PyTorch官网", block_for_q2)
+        self.assertNotIn("Q2-bbbb(qa", block_for_q2)
+        self.assertIn("已打开浏览器并进入PyTorch首页", block_for_q2)
+        self.assertIn("顺便对比一下BF16和FP8", block_for_q2)
+
+        # Default auto-scaling cap is 8 lanes
+        self.assertEqual(DEFAULT_LANES, 8)
 
 
 class LaneManagerConcurrencyTests(unittest.IsolatedAsyncioTestCase):

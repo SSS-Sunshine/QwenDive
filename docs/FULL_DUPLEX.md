@@ -1,6 +1,6 @@
 # Multi-Lane Full-Duplex Runtime (`v5.1`)
 
-QwenDive separates **concurrent cognitive inference** from **exclusive physical actuation**, allowing **2 to 8 simultaneous active lanes** per session (`QWENDIVE_MAX_LANES`, default `4`).
+QwenDive separates **concurrent cognitive inference** from **exclusive physical actuation**, automatically scaling from 1 up to **8 simultaneous active lanes** per session (`QWENDIVE_MAX_LANES`, default `8`) with a unified **`SharedDuplexContext`** across all lanes.
 
 ## Why Multi-Lane Full-Duplex?
 
@@ -27,8 +27,8 @@ QWENDIVE_VLLM_URL=http://127.0.0.1:8145/v1
 # Optional: distribute N lanes across multiple vLLM servers with least-inflight load balancing
 QWENDIVE_VLLM_URLS=http://127.0.0.1:8145/v1,http://127.0.0.1:8146/v1
 
-# Configurable concurrent lane limit per session (2..8, default 4)
-QWENDIVE_MAX_LANES=4
+# Auto-scaling concurrent lane cap per session (auto-scales 1..8 on demand)
+QWENDIVE_MAX_LANES=8
 ```
 
 On the Windows client:
