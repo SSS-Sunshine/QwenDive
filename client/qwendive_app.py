@@ -2004,7 +2004,7 @@ class QwenDiveWorker(QtCore.QObject):
                 continue
             proc = None
             try:
-                async with websockets.connect(url, ssl=ssl_ctx, max_size=16 * 1024 * 1024, ping_interval=20, compression=None) as vws:
+                async with websockets.connect(url, ssl=(ssl_ctx if url.startswith("wss") else None), max_size=16 * 1024 * 1024, ping_interval=20, compression=None) as vws:
                     self._video_ws = vws
 
                     async def _ctx_pump():
@@ -2091,7 +2091,7 @@ class QwenDiveWorker(QtCore.QObject):
             try:
                 async with websockets.connect(
                     url,
-                    ssl=ssl_ctx,
+                    ssl=(ssl_ctx if url.startswith("wss") else None),
                     max_size=16 * 1024 * 1024,
                     ping_interval=20,
                     compression=None,
