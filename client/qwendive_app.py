@@ -750,21 +750,32 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         text: str,
         circle: bool = True,
         duration_ms: int = 10000,
+        lane_id: str = "",
+        streaming: bool = False,
     ):
-        """Spawn a sleek frosted-glass multi-line text card anchored right BESIDE `(x_norm, y_norm)` anywhere on screen!"""
+        """Spawn or live-update a frosted-glass card beside `(x_norm, y_norm)` (supports concurrent multi-lane streaming!)."""
         now = time.perf_counter()
-        self._callouts.append(
-            {
-                "x": max(0, min(1000, x_norm)) / 1000.0,
-                "y": max(0, min(1000, y_norm)) / 1000.0,
-                "title": (title or "QwenDive").strip()[:32],
-                "text": (text or "").strip()[:240],
-                "circle": bool(circle),
-                "born": now,
-                "until": now + max(2500, duration_ms) / 1000.0,
-            }
-        )
-        self._callouts = self._callouts[-3:]
+        disp_text = ((text or "").strip()[:240]) + (" ▍" if streaming else "")
+        item = {
+            "lane_id": lane_id or "",
+            "x": max(0, min(1000, x_norm)) / 1000.0,
+            "y": max(0, min(1000, y_norm)) / 1000.0,
+            "title": (title or "QwenDive").strip()[:32],
+            "text": disp_text,
+            "circle": bool(circle),
+            "streaming": bool(streaming),
+            "born": now,
+            "until": now + max(2500, duration_ms) / 1000.0,
+        }
+        if lane_id:
+            for idx, existing in enumerate(self._callouts):
+                if existing.get("lane_id") == lane_id:
+                    item["born"] = existing["born"]
+                    self._callouts[idx] = item
+                    self.update()
+                    return
+        self._callouts.append(item)
+        self._callouts = self._callouts[-6:]
         self.update()
 
     def clear_annotations(self):
@@ -1101,7 +1112,8 @@ class QwenDiveWorker(QtCore.QObject):
     sig_partial = QtCore.pyqtSignal(str)
     sig_log = QtCore.pyqtSignal(str)
     sig_annotate = QtCore.pyqtSignal(int, int, str, str, int)
-    sig_callout = QtCore.pyqtSignal(int, int, str, str, bool, int)
+    sig_callout = QtCore.pyqtSignal(int, int, str, str, bool, int, str, bool)
+    sig_lanes = QtCore.pyqtSignal(int, int, object)
     sig_approval = QtCore.pyqtSignal(str)
     sig_clear_approval = QtCore.pyqtSignal()
     sig_rms = QtCore.pyqtSignal(float)
@@ -1122,6 +1134,9 @@ class QwenDiveWorker(QtCore.QObject):
         self.mic_muted = False
         self.ai_playing = False
         self.voice_reply_enabled = False  # DEFAULT SILENT! QwenDive executes quietly & shows pill text (0 speaker echo!)
+        self.duplex_always_listen = os.environ.get("QWENDIVE_DUPLEX_MIC", "0") == "1"
+        self.max_lanes = max(2, min(8, int(os.environ.get("QWENDIVE_MAX_LANES", "4"))))
+        self.active_lanes_count = 0
         self.annotate_only = False
         self.listen_mode = "smart"
         self.safety_mode = "smart"
@@ -1390,6 +1405,8 @@ class QwenDiveWorker(QtCore.QObject):
                 except queue.Full:
                     pass
 
+            last_partial_sent = [""]
+
             def _dispatch_partial(chunks: list[np.ndarray]) -> None:
                 if not self.edge_asr.ready:
                     return
@@ -1401,6 +1418,10 @@ class QwenDiveWorker(QtCore.QObject):
                         self.sig_partial.emit(et.text)
                         if any(k in et.text for k in ("停一下", "暂停", "立刻停", "别点", "停止", "取消")):
                             self.trigger_stop()
+                            return
+                        if len(et.text) >= 3 and et.text != last_partial_sent[0]:
+                            last_partial_sent[0] = et.text
+                            self.enqueue({"type": "local_transcript_partial", "text": et.text})
 
                 threading.Thread(target=_run_p, daemon=True).start()
 
@@ -1419,8 +1440,10 @@ class QwenDiveWorker(QtCore.QObject):
                 f32 = indata[:, 0].astype(np.float32) / 32768.0
                 rms = float(np.sqrt(np.mean(f32 * f32) + 1e-12))
 
-                # If optional voice reply happens to be playing, allow loud user barge-in to interrupt & record!
-                if self.ai_playing:
+                # If optional voice reply happens to be playing:
+                # - In headphone/AEC true-duplex mode (`duplex_always_listen`), NEVER drop normal user speech!
+                # - Otherwise apply loud-barge-in echo guard so laptop speakers don't self-trigger.
+                if self.ai_playing and not self.duplex_always_listen:
                     if rms > 0.048:
                         barge_frames[0] += 1
                         if barge_frames[0] >= 3:
@@ -1610,8 +1633,34 @@ class QwenDiveWorker(QtCore.QObject):
                             msg = json.loads(raw)
                             mtype = msg.get("type", "")
                             if mtype == "ready":
+                                if "max_lanes" in msg:
+                                    self.max_lanes = int(msg["max_lanes"])
+                                    self.sig_lanes.emit(0, self.max_lanes, [])
+                                self.enqueue(
+                                    {
+                                        "type": "config",
+                                        "listen_mode": self.listen_mode,
+                                        "safety_mode": self.safety_mode,
+                                        "annotate_only": self.annotate_only,
+                                        "max_lanes": self.max_lanes,
+                                    }
+                                )
                                 self.sig_state.emit("listening", "聆听中")
-                                self.sig_log.emit("已连接 QwenDive 云端大脑 (2-GPU Qwen4-35B-A3B-FP8)")
+                                n_back = msg.get("vllm_backends", 1)
+                                self.sig_log.emit(
+                                    f"已连接 QwenDive 多路全双工大脑 ({self.max_lanes}路并发 · {n_back}个vLLM后端)"
+                                )
+                            elif mtype == "lane_status":
+                                act_n = int(msg.get("active_count", 0))
+                                max_n = int(msg.get("max_lanes", self.max_lanes))
+                                self.active_lanes_count = act_n
+                                self.max_lanes = max_n
+                                self.sig_lanes.emit(act_n, max_n, msg.get("lanes") or [])
+                            elif mtype == "speculative_hint":
+                                stxt = str(msg.get("text", "")).strip()
+                                lid = str(msg.get("lane_id", ""))
+                                if stxt:
+                                    self.sig_log.emit(f"⚡ [句中预判 {lid}] 正在并行预热视觉推理: {stxt}")
                             elif mtype == "state":
                                 self.sig_state.emit(msg.get("state", "listening"), msg.get("caption", "聆听中"))
                             elif mtype == "transcript_final":
@@ -1626,23 +1675,28 @@ class QwenDiveWorker(QtCore.QObject):
                                     str(msg.get("kind", "circle")),
                                     int(msg.get("duration_ms", 2800)),
                                 )
-                            elif mtype == "callout":
+                            elif mtype in ("callout", "callout_stream"):
+                                is_stream = (mtype == "callout_stream") or bool(msg.get("streaming", False))
                                 co_title = str(msg.get("title", "QwenDive"))
                                 co_txt = str(msg.get("text", ""))
+                                co_lane = str(msg.get("lane_id", ""))
                                 self.sig_callout.emit(
                                     int(msg.get("x", 500)),
                                     int(msg.get("y", 500)),
                                     co_title,
                                     co_txt,
-                                    bool(msg.get("circle", True)),
+                                    bool(msg.get("circle", not is_stream)),
                                     int(msg.get("duration_ms", 14000)),
+                                    co_lane,
+                                    is_stream,
                                 )
-                                if co_txt:
+                                if co_txt and not is_stream:
                                     self.sig_log.emit(f"✦ [{co_title}] {co_txt}")
                             elif mtype == "steering_ack":
                                 stxt = str(msg.get("text", "")).strip()
-                                self.sig_caption.emit(f"🧭 已接收纠偏: {stxt[:14]}")
-                                self.sig_log.emit(f"🧭 [实时纠偏注入下一步] {stxt}")
+                                early_tag = "句中提前" if msg.get("early") else "实时"
+                                self.sig_caption.emit(f"🧭 {early_tag}纠偏: {stxt[:14]}")
+                                self.sig_log.emit(f"🧭 [{early_tag}纠偏注入下一步] {stxt}")
                             elif mtype == "capture_now":
                                 b64, _ = await asyncio.to_thread(capture_frame_with_user_ink, [])
                                 ctx = await asyncio.to_thread(get_window_context, True)
@@ -1946,6 +2000,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         worker.sig_log.connect(self.console.append_log)
         worker.sig_annotate.connect(self.overlay.add_annotation)
         worker.sig_callout.connect(self.overlay.add_callout)
+        worker.sig_lanes.connect(self._on_lanes_update)
         worker.sig_approval.connect(self._on_approval)
         worker.sig_clear_approval.connect(self._hide_approval)
         worker.sig_rms.connect(self._on_rms)
@@ -1960,9 +2015,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def _refresh_sub_info(self):
         vp_str = self.worker.edge_asr.voiceprint.status_label
-        tts_str = "语音播报:开" if self.worker.voice_reply_enabled else "默认静音不说话"
+        tts_str = "语音播报:开" if self.worker.voice_reply_enabled else "静音"
+        mic_str = "全双工麦:开" if self.worker.duplex_always_listen else "防回声"
         self.console.sub_info.setText(
-            f"SenseVoice:{'就绪' if self.worker.edge_asr.ready else '缺失'} · {tts_str} · 声纹:{vp_str} · 记忆:{self.worker.memory.count()}条"
+            f"并发:{self.worker.active_lanes_count}/{self.worker.max_lanes}路 · {tts_str} · {mic_str} · 声纹:{vp_str} · 记忆:{self.worker.memory.count()}条"
         )
 
     def _setup_tray(self):
@@ -1982,6 +2038,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         tmenu.addSeparator()
         self._tray_tts_act = tmenu.addAction("🔇 语音播报：已关闭(默认不说话 · 点此开启)")
         self._tray_tts_act.triggered.connect(self._toggle_voice_reply)
+        self._tray_duplex_act = tmenu.addAction(
+            f"🎧 耳机真全双工麦：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
+        )
+        self._tray_duplex_act.triggered.connect(self._toggle_duplex_mic)
+        self._tray_lanes_act = tmenu.addAction(f"🔀 并发推理通道：{self.worker.max_lanes} 路 (点击切换 2/4/6/7)")
+        self._tray_lanes_act.triggered.connect(self._cycle_max_lanes)
         self._tray_listen_act = tmenu.addAction("🧠 触发模式：智能辨别 (点此切换)")
         self._tray_listen_act.triggered.connect(self._cycle_listen_mode)
         self._tray_vp_act = tmenu.addAction(f"🔐 自适应声纹：{self.worker.edge_asr.voiceprint.status_label}")
@@ -2005,6 +2067,40 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.console.btn_vp.setText("🔊 语音回复:开" if self.worker.voice_reply_enabled else "🔇 语音回复:关(默认)")
         self._refresh_sub_info()
         self.console.append_log("🔊 已开启 QwenDive 语音播报。" if self.worker.voice_reply_enabled else "🔇 已切回默认静音模式（QwenDive 不说话，仅文字+动作）。")
+
+    def _toggle_duplex_mic(self):
+        self.worker.duplex_always_listen = not self.worker.duplex_always_listen
+        self._tray_duplex_act.setText(
+            f"🎧 耳机真全双工麦：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
+        )
+        self._refresh_sub_info()
+        self.console.append_log(
+            "🎧 已开启耳机真全双工麦：播报期间保持正常音量收音，可边听边问触发多路并行！"
+            if self.worker.duplex_always_listen
+            else "🛡️ 已切回扬声器防回声模式（播报期间需提高音量打断）。"
+        )
+
+    def _cycle_max_lanes(self):
+        order = (2, 4, 6, 7)
+        cur = self.worker.max_lanes
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 4
+        self.worker.max_lanes = nxt
+        self.worker.enqueue({"type": "config", "max_lanes": nxt})
+        self._tray_lanes_act.setText(f"🔀 并发推理通道：{nxt} 路 (点击切换 2/4/6/7)")
+        self._refresh_sub_info()
+        self.console.append_log(f"🔀 已切换服务端全双工并发通道上限 -> {nxt} 路")
+        if self.worker.is_active:
+            self._on_caption(f"⚡ 并发通道上限: {nxt} 路")
+
+    def _on_lanes_update(self, active_count: int, max_lanes: int, lanes: list):
+        self.worker.active_lanes_count = active_count
+        self.worker.max_lanes = max_lanes
+        self._tray_lanes_act.setText(f"🔀 并发推理通道：{max_lanes} 路 (点击切换 2/4/6/7)")
+        self._refresh_sub_info()
+        if active_count >= 2:
+            tags = " · ".join(f"{l.get('lane_id','').split('-')[0]}:{l.get('status','')[:4]}" for l in lanes[:3])
+            self.status_lbl.setText(f"⚡ {active_count}/{max_lanes}并发 {tags}"[:24])
+            self.pill.adjustSize()
 
     def set_session_active(self, active: bool):
         if active:
@@ -2154,6 +2250,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_console = menu.addAction("📊 打开后台控制台")
         menu.addSeparator()
         act_tts = menu.addAction("🔊 关闭语音播报(切回静音)" if self.worker.voice_reply_enabled else "🔇 开启语音播报(默认静音)")
+        act_duplex = menu.addAction("🎧 关闭耳机全双工麦" if self.worker.duplex_always_listen else "🎧 开启耳机真全双工麦(边听边问)")
+        act_lanes = menu.addAction(f"🔀 并发通道：{self.worker.max_lanes} 路 → 切换(2/4/6/7)")
         act_listen = menu.addAction(
             {"smart": "🧠 触发：智能辨别 → 切唤醒词", "wake": "🔔 触发：唤醒词 → 切自由全听", "always": "⚡ 触发：自由全听 → 切智能辨别"}[self.worker.listen_mode]
         )
@@ -2174,6 +2272,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._show_console()
         elif chosen == act_tts:
             self._toggle_voice_reply()
+        elif chosen == act_duplex:
+            self._toggle_duplex_mic()
+        elif chosen == act_lanes:
+            self._cycle_max_lanes()
         elif chosen == act_listen:
             self._cycle_listen_mode()
         elif chosen == act_vp:

@@ -33,6 +33,17 @@ from fastapi.responses import JSONResponse
 
 if __package__:
     from .approval import contains_sensitive_command, voice_decision
+    from .duplex_lanes import (
+        DEFAULT_LANES,
+        LaneManager,
+        LaneSlot,
+        SpeculativeResult,
+        VllmBackendPool,
+        clamp_max_lanes,
+        classify_duplex_intent,
+        extract_partial_json_string,
+        parse_vllm_urls,
+    )
     from .voice_pipeline import (
         DualStreamingTTS,
         SenseVoiceASR,
@@ -43,6 +54,17 @@ if __package__:
     )
 else:
     from approval import contains_sensitive_command, voice_decision
+    from duplex_lanes import (
+        DEFAULT_LANES,
+        LaneManager,
+        LaneSlot,
+        SpeculativeResult,
+        VllmBackendPool,
+        clamp_max_lanes,
+        classify_duplex_intent,
+        extract_partial_json_string,
+        parse_vllm_urls,
+    )
     from voice_pipeline import (
         DualStreamingTTS,
         SenseVoiceASR,
@@ -53,16 +75,22 @@ else:
     )
 
 SYSTEM2_VLLM_URL = os.environ.get("QWENDIVE_VLLM_URL", "http://127.0.0.1:8145/v1").rstrip("/")
+SYSTEM2_VLLM_URLS = parse_vllm_urls(os.environ.get("QWENDIVE_VLLM_URLS"), SYSTEM2_VLLM_URL)
 SYSTEM2_MODEL = os.environ.get("QWENDIVE_VLLM_MODEL", "Qwen4-35B-A3B-FP8")
+DEFAULT_MAX_LANES = clamp_max_lanes(os.environ.get("QWENDIVE_MAX_LANES"), DEFAULT_LANES)
 LAPTOP_AGENT_TOKEN = os.environ.get("QWENDIVE_TOKEN", os.environ.get("SKYDIVE_AGENT_TOKEN", "qwendive-dev-token"))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.0.0")
+app = FastAPI(title="QwenDive-Gateway", version="5.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
 _asr: SenseVoiceASR | None = None
 _tts: DualStreamingTTS | None = None
-_http = httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=5.0))
+_vllm_pool = VllmBackendPool(SYSTEM2_VLLM_URLS)
+_http = httpx.AsyncClient(
+    timeout=httpx.Timeout(45.0, connect=5.0),
+    limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+)
 _native_sessions: dict[str, "NativeSkydiveSession"] = {}
 
 # Precomputed G.711 u-law -> int16 PCM lookup table (zero-dependency 0.1ms decode for 3x smaller voice!)
@@ -383,6 +411,9 @@ async def _plan_skydive_windows_batch(
     win_ctx: dict[str, Any],
     annotate_only: bool = False,
     addressee_ctx: dict[str, Any] | None = None,
+    *,
+    on_stream_text: Any = None,
+    backend_url: str | None = None,
 ) -> tuple[dict[str, Any] | None, float, str]:
     """Plan a desktop step using the current UI tree, screen and conversation context."""
     sw = int(win_ctx.get("screen_w", 2560))
@@ -455,25 +486,50 @@ async def _plan_skydive_windows_batch(
     }
     t0 = time.perf_counter()
     buf = ""
-    async with _http.stream("POST", f"{SYSTEM2_VLLM_URL}/chat/completions", json=payload) as resp:
-        resp.raise_for_status()
-        async for line in resp.aiter_lines():
-            if not line.startswith("data: "):
-                continue
-            ds = line[6:].strip()
-            if ds == "[DONE]":
-                break
-            try:
-                ch = json.loads(ds)
-                delta = ch["choices"][0]["delta"].get("content") or ""
-            except Exception:
-                continue
-            if delta:
-                buf += delta
-                parsed = _extract_json_object(buf)
-                if parsed is not None:
-                    parsed["actions"] = _normalize_actions(parsed.get("actions"))
-                    return parsed, (time.perf_counter() - t0) * 1000.0, track
+    chosen_url = backend_url or _vllm_pool.acquire()
+    owns_lease = backend_url is None
+    ttft_ms: float | None = None
+    last_emit_t = 0.0
+    last_emitted_text = ""
+    try:
+        async with _http.stream("POST", f"{chosen_url}/chat/completions", json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                ds = line[6:].strip()
+                if ds == "[DONE]":
+                    break
+                try:
+                    ch = json.loads(ds)
+                    delta = ch["choices"][0]["delta"].get("content") or ""
+                except Exception:
+                    continue
+                if delta:
+                    now_t = time.perf_counter()
+                    if ttft_ms is None:
+                        ttft_ms = (now_t - t0) * 1000.0
+                    buf += delta
+                    if on_stream_text is not None and (now_t - last_emit_t) >= 0.08:
+                        stream_txt = (
+                            extract_partial_json_string(buf, "explanation")
+                            or extract_partial_json_string(buf, "text")
+                            or extract_partial_json_string(buf, "speak")
+                        ).strip()
+                        if len(stream_txt) >= 6 and len(stream_txt) >= len(last_emitted_text) + 6:
+                            last_emit_t = now_t
+                            last_emitted_text = stream_txt
+                            try:
+                                await on_stream_text(stream_txt, ttft_ms)
+                            except Exception:
+                                pass
+                    parsed = _extract_json_object(buf)
+                    if parsed is not None:
+                        parsed["actions"] = _normalize_actions(parsed.get("actions"))
+                        return parsed, (time.perf_counter() - t0) * 1000.0, track
+    finally:
+        if owns_lease:
+            _vllm_pool.release(chosen_url)
     parsed = _extract_json_object(buf)
     if parsed is not None:
         parsed["actions"] = _normalize_actions(parsed.get("actions"))
@@ -487,7 +543,7 @@ async def _plan_skydive_windows_batch(
 async def api_health():
     vlm_ok = False
     try:
-        r = await _http.get(f"{SYSTEM2_VLLM_URL}/models", timeout=2.0)
+        r = await _http.get(f"{SYSTEM2_VLLM_URLS[0]}/models", timeout=2.0)
         vlm_ok = r.status_code == 200
     except Exception:
         pass
@@ -496,10 +552,12 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.0.0",
+            "version": "5.1.0",
             "gateway_gpu_usage": "0 MiB (CPU Gateway — Edge SenseVoice + CAM++ on Laptop)" if CPU_GATEWAY_ONLY else "server_voice_enabled",
             "asr_mode": "edge_sensevoice_int8 + cam++_voiceprint" if CPU_GATEWAY_ONLY else (_asr.backend_name if _asr else "initializing"),
-            "vlm_url": SYSTEM2_VLLM_URL,
+            "vlm_url": SYSTEM2_VLLM_URLS[0],
+            "vlm_backends": _vllm_pool.inflight_counts(),
+            "max_lanes": DEFAULT_MAX_LANES,
             "vlm_model": SYSTEM2_MODEL,
             "vlm_ok": vlm_ok,
             "nat_port_required": "8151/TCP (HTTPS + WSS)",
@@ -529,8 +587,11 @@ class NativeSkydiveSession:
 
         self.turn_id: int = 0
         self.active_task: asyncio.Task | None = None
-        self.turn_queue: list[dict[str, Any]] = []  # Chained next tasks
+        self.turn_queue: list[dict[str, Any]] = []  # Chained actuator tasks
         self.live_steering: list[str] = []  # INSTANT mid-flight user corrections injected into step+1!
+        self.lanes = LaneManager(max_lanes=DEFAULT_MAX_LANES, on_change=self.send_json)
+        self._last_early_steer: str = ""
+        self._last_spec_text: str = ""
         self.pending_exec: dict[str, asyncio.Future] = {}
         self.pending_frame_fut: asyncio.Future | None = None
         self.pending_approval_ev: asyncio.Event | None = None
@@ -729,9 +790,12 @@ class NativeSkydiveSession:
         self.turn_id += 1
         self.turn_queue.clear()
         self.live_steering.clear()
+        self._last_early_steer = ""
+        self._last_spec_text = ""
         if self.pending_approval_ev is not None:
             self.pending_approval_ok = False
             self.pending_approval_ev.set()
+        self.lanes.cancel_all()
         if self.active_task is not None and not self.active_task.done():
             self.active_task.cancel()
             self.active_task = None
@@ -741,6 +805,7 @@ class NativeSkydiveSession:
         self.pending_exec.clear()
         await self.send_json({"type": "barge_in", "turn_id": self.turn_id, "reason": reason})
         await self.send_json({"type": "state", "state": "interrupted", "caption": f"⚡ 已中断 ({reason})"})
+        await self.lanes.notify()
 
     async def run_turn(
         self,
@@ -1014,6 +1079,223 @@ class NativeSkydiveSession:
         if turn_id == self.turn_id and not spoken_in_parallel:
             await self.send_json({"type": "state", "state": "listening", "caption": "聆听中"})
 
+    async def handle_partial_utterance(self, text: str, win_ctx: dict[str, Any] | None = None) -> None:
+        """Mid-sentence full-duplex reaction BEFORE the user finishes speaking!
+
+        Solves the classic 'waits until I finish talking' critique via 3 mechanisms:
+          1. Instant mid-sentence abort (`停一下/别动/...`) -> zero-wait barge-in
+          2. Early live steering while an actuator lane is busy -> step+1 adapts mid-sentence
+          3. Speculative visual prefill on a background lane -> warms vLLM & pre-plans before EOS
+        """
+        clean = (text or "").strip()
+        if not clean or self.closed:
+            return
+        if win_ctx:
+            self.win_ctx = win_ctx
+
+        actuator_busy = self.lanes.has_active_role("actuator") or (
+            self.active_task is not None and not self.active_task.done()
+        )
+        qa_busy = len(self.lanes.active_lanes("qa"))
+
+        intent = classify_duplex_intent(
+            clean,
+            actuator_busy=actuator_busy,
+            qa_busy_count=qa_busy,
+            annotate_only=self.annotate_only,
+            has_early_preempt_flag=has_early_preempt(clean),
+        )
+        if intent == "abort":
+            await self.trigger_barge_in("mid_sentence_stop")
+            return
+
+        if intent == "steering" and actuator_busy and len(clean) >= 3 and clean != self._last_early_steer:
+            self._last_early_steer = clean
+            self.live_steering.append(clean)
+            self.live_steering = self.live_steering[-4:]
+            await self.send_json({"type": "steering_ack", "text": clean, "early": True})
+            return
+
+        # Speculative visual prefill when partial is informative enough (>= 4 chars)
+        if len(clean) < 4 or clean == self._last_spec_text:
+            return
+        if not self.canvas_im and not self.latest_frame_b64:
+            return
+        self._last_spec_text = clean
+
+        async def _run_spec(lane: LaneSlot) -> None:
+            frame_b64 = self.get_canvas_b64()
+            if not frame_b64 or lane.cancel_event.is_set():
+                return
+            await self.send_json({"type": "speculative_hint", "lane_id": lane.lane_id, "text": clean})
+            backend = _vllm_pool.acquire()
+            self.lanes.update_status(lane.lane_id, "speculating", backend_url=backend)
+            try:
+                plan, plan_ms, track = await _plan_skydive_windows_batch(
+                    frame_b64=frame_b64,
+                    user_text=clean,
+                    history=self.history,
+                    win_ctx=self.win_ctx,
+                    annotate_only=True if intent == "parallel_qa" else self.annotate_only,
+                    addressee_ctx={
+                        "step": 1,
+                        "force_addressed": True,
+                        "last_ai_said": self.last_ai_said,
+                        "recent_overheard": self.recent_overheard,
+                    },
+                    backend_url=backend,
+                )
+                if plan is not None and not lane.cancel_event.is_set():
+                    self.lanes.store_speculative(
+                        SpeculativeResult(
+                            partial_text=clean,
+                            frame_ts=self.canvas_ts,
+                            plan=plan,
+                            plan_ms=plan_ms,
+                            track=track,
+                        )
+                    )
+            finally:
+                _vllm_pool.release(backend)
+
+        self.lanes.spawn_lane("speculative", clean, _run_spec)
+
+    async def _run_qa_lane(self, lane: LaneSlot, item: dict[str, Any]) -> None:
+        """Lock-free concurrent Visual QA / Callout streaming lane (runs in parallel with actuator & other QA lanes!)."""
+        user_text = item["text"]
+        utt_id = item.get("utt_id", "")
+        override_frame_b64 = item.get("override_frame_b64")
+        if item.get("force_addr"):
+            await self.send_json(
+                {
+                    "type": "transcript_final",
+                    "lane_id": lane.lane_id,
+                    "text": user_text,
+                    "asr_ms": round(item.get("asr_ms", 0.0), 1),
+                }
+            )
+
+        frame_b64 = override_frame_b64 or self.get_canvas_b64()
+        ctx = self.win_ctx
+        if not frame_b64:
+            frame_b64, ctx = await self.request_fresh_frame()
+        if not frame_b64 or lane.cancel_event.is_set():
+            return
+
+        # Spread concurrent callout cards cleanly across screen columns so parallel lanes never overlap!
+        qa_idx = max(0, len(self.lanes.active_lanes("qa")) - 1)
+        default_x = [520, 260, 760, 380, 640][qa_idx % 5]
+        default_y = [320, 360, 360, 560, 560][qa_idx % 5]
+        card_title = f"[{lane.lane_id}] 并发讲解"
+
+        cached = self.lanes.consume_speculative(user_text)
+        if cached is not None:
+            plan, plan_ms, track = cached.plan, cached.plan_ms, f"{cached.track}+spec"
+        else:
+            backend = _vllm_pool.acquire()
+            self.lanes.update_status(lane.lane_id, "thinking", backend_url=backend)
+
+            async def _on_stream(partial_txt: str, ttft_ms: float) -> None:
+                if lane.cancel_event.is_set():
+                    return
+                self.lanes.update_status(lane.lane_id, "streaming", ttft_ms=ttft_ms)
+                await self.lanes.notify()
+                await self.send_json(
+                    {
+                        "type": "callout_stream",
+                        "lane_id": lane.lane_id,
+                        "x": default_x,
+                        "y": default_y,
+                        "title": card_title,
+                        "text": partial_txt[:240],
+                        "circle": False,
+                        "streaming": True,
+                        "duration_ms": 15000,
+                    }
+                )
+
+            try:
+                now_t = time.perf_counter()
+                last_age = (now_t - self.last_addressed_ts) if self.last_addressed_ts > 0 else 999.0
+                actx = {
+                    "step": 1,
+                    "last_turn_age_s": last_age,
+                    "last_ai_said": self.last_ai_said,
+                    "recent_overheard": self.recent_overheard,
+                    "memory_recent": item.get("memory_recent") or [],
+                    "aed_tags": item.get("aed_tags") or [],
+                    "voiceprint_zone": item.get("voiceprint_zone", "owner"),
+                    "user_drew_ink": bool(override_frame_b64),
+                    "proximity": "close",
+                    "force_addressed": bool(item.get("force_addr") or self.listen_mode == "always" or override_frame_b64),
+                }
+                plan, plan_ms, track = await _plan_skydive_windows_batch(
+                    frame_b64=frame_b64,
+                    user_text=user_text,
+                    history=self.history,
+                    win_ctx=ctx,
+                    annotate_only=True,
+                    addressee_ctx=actx,
+                    on_stream_text=_on_stream,
+                    backend_url=backend,
+                )
+            finally:
+                _vllm_pool.release(backend)
+
+        if plan is None or lane.cancel_event.is_set():
+            return
+
+        if not item.get("force_addr") and self.listen_mode != "always" and not override_frame_b64 and plan.get("addressed") is False:
+            reason = str(plan.get("reason") or "非对QwenDive说话")[:24]
+            self.recent_overheard.append(f"[旁白:{reason}] {user_text}")
+            self.recent_overheard = self.recent_overheard[-6:]
+            await self.send_json({"type": "ignored", "text": user_text, "reason": reason, "llm_ms": round(plan_ms, 1)})
+            return
+
+        self.last_addressed_ts = time.perf_counter()
+        self.recent_overheard.append(f"[并发问答:{lane.lane_id}] {user_text}")
+        self.recent_overheard = self.recent_overheard[-6:]
+        if utt_id:
+            await self.send_json({"type": "command_confirmed", "utt_id": utt_id})
+
+        actions = plan.get("actions") or []
+        speak_txt = str(plan.get("speak") or "").strip()
+        explain_txt = str(plan.get("explanation") or "").strip()
+        best_co = next((a for a in actions if str(a.get("act", "")).lower() == "callout"), None)
+        body_txt = str((best_co or {}).get("text") or explain_txt or speak_txt).strip()
+        if _is_lazy_meta_text(body_txt):
+            real_exp = await _generate_real_screen_explanation(frame_b64, user_text, str(ctx.get("foreground_title", "")))
+            if real_exp:
+                body_txt = real_exp
+                if not speak_txt:
+                    speak_txt = real_exp[:24]
+
+        co_x = int((best_co or {}).get("x", default_x))
+        co_y = int((best_co or {}).get("y", default_y))
+        co_title = str((best_co or {}).get("title") or (best_co or {}).get("label") or card_title)[:32]
+        if not co_title.startswith("["):
+            co_title = f"[{lane.lane_id}] {co_title}"[:32]
+        if body_txt:
+            await self.send_json(
+                {
+                    "type": "callout",
+                    "lane_id": lane.lane_id,
+                    "x": co_x,
+                    "y": co_y,
+                    "title": co_title,
+                    "text": body_txt[:240],
+                    "circle": bool((best_co or {}).get("circle", False)),
+                    "duration_ms": max(8000, min(25000, int((best_co or {}).get("duration_ms", 15000)))),
+                }
+            )
+        if speak_txt:
+            self.last_ai_said = speak_txt
+            await self.send_json({"type": "speak_text", "lane_id": lane.lane_id, "turn_id": self.turn_id, "text": speak_txt})
+        print(
+            f"[QA-LANE {lane.lane_id} {track.upper()}] llm={plan_ms:.0f}ms active_lanes={self.lanes.active_count}/{self.lanes.max_lanes} req={user_text!r}",
+            flush=True,
+        )
+
     async def dispatch_utterance(
         self,
         text: str,
@@ -1029,6 +1311,9 @@ class NativeSkydiveSession:
         clean = text.strip()
         if not clean:
             return
+        self._last_early_steer = ""
+        self._last_spec_text = ""
+
         if self.pending_approval_ev is not None:
             decision = voice_decision(clean)
             if decision is not None:
@@ -1037,10 +1322,20 @@ class NativeSkydiveSession:
                 await self.send_json({"type": "transcript_final", "text": clean, "asr_ms": round(asr_ms, 1)})
                 return
 
-        is_acting = self.active_task is not None and not self.active_task.done()
-        # 1. Mid-execution STOP / FRUSTRATED ABORT -> instant barge-in!
-        abort_words = ("停一下", "暂停", "立刻停", "别动", "别点", "停止", "取消", "我操", "算了", "停下", "停止修改")
-        if is_acting and ((has_early_preempt(clean) and len(clean) <= 8) or any(aw in clean for aw in abort_words)):
+        actuator_busy = self.lanes.has_active_role("actuator") or (
+            self.active_task is not None and not self.active_task.done()
+        )
+        qa_busy = len(self.lanes.active_lanes("qa"))
+        intent = classify_duplex_intent(
+            clean,
+            actuator_busy=actuator_busy,
+            qa_busy_count=qa_busy,
+            annotate_only=self.annotate_only,
+            has_early_preempt_flag=has_early_preempt(clean),
+        )
+
+        # 1. Mid-execution STOP / FRUSTRATED ABORT -> instant multi-lane barge-in!
+        if intent == "abort":
             await self.trigger_barge_in("voice_stop")
             return
 
@@ -1052,9 +1347,9 @@ class NativeSkydiveSession:
             dec, reason = fast_addressee_screen(
                 clean,
                 rms_peak=rms_peak,
-                in_followup=in_followup or is_acting,
+                in_followup=in_followup or actuator_busy or (qa_busy > 0),
                 pending_approval=self.pending_approval_ev is not None,
-                is_acting=is_acting,
+                is_acting=actuator_busy,
                 listen_mode=self.listen_mode,
                 voiceprint_zone=voiceprint_zone,
                 in_call=in_call_now,
@@ -1081,13 +1376,24 @@ class NativeSkydiveSession:
             "voiceprint_zone": voiceprint_zone,
         }
 
-        # 3. TRUE FULL-DUPLEX MID-FLIGHT STEERING vs CHAINED QUEUING:
-        #    - Explicit chained next task ("然后/等会再/顺便/接下来/再打开/再帮我") -> queue cleanly after current goal!
-        #    - ANY live hint/correction while acting (e.g. "Antigravity在下面开着呢", "点左边", "你没讲解呀")
-        #      -> INJECT IMMEDIATELY into `live_steering` so step+1 obeys it within <1 second!
-        chain_prefixes = ("然后", "等会", "顺便", "接下来", "再打开", "再帮我", "再把", "再搜")
-        if is_acting:
-            if any(clean.startswith(cp) for cp in chain_prefixes):
+        # 3. TRUE MULTI-LANE FULL-DUPLEX DISPATCH (2..8 concurrent lanes!):
+        #    - Read-only QA / screen explanation -> spawn an independent lock-free QA lane IMMEDIATELY!
+        #      (Runs concurrently alongside the actuator lane AND alongside other streaming QA lanes!)
+        if intent == "parallel_qa":
+            slot = self.lanes.spawn_lane("qa", clean, lambda l: self._run_qa_lane(l, item))
+            if slot is not None:
+                print(
+                    f"[FULL-DUPLEX QA SPAWNED {slot.lane_id} ({self.lanes.active_count}/{self.lanes.max_lanes})] {clean!r}",
+                    flush=True,
+                )
+                return
+            # All N lanes are full -> fall back gracefully to queue
+            self.turn_queue.append(item)
+            await self.send_json({"type": "queued", "text": clean, "queue_len": len(self.turn_queue)})
+            return
+
+        if actuator_busy:
+            if intent == "queued_action":
                 self.turn_queue.append(item)
                 print(f"[FULL-DUPLEX QUEUED #{len(self.turn_queue)}] {clean!r}", flush=True)
                 await self.send_json({"type": "queued", "text": clean, "queue_len": len(self.turn_queue)})
@@ -1104,13 +1410,21 @@ class NativeSkydiveSession:
         self.turn_id += 1
         my_turn = self.turn_id
 
-        async def _chain() -> None:
+        async def _chain(lane: LaneSlot) -> None:
             cur: dict[str, Any] | None = first_item
-            while cur is not None and my_turn == self.turn_id and not self.closed:
+            while cur is not None and my_turn == self.turn_id and not self.closed and not lane.cancel_event.is_set():
                 try:
+                    self.lanes.update_status(lane.lane_id, "acting")
+                    await self.lanes.notify()
                     if cur["force_addr"]:
                         await self.send_json(
-                            {"type": "transcript_final", "turn_id": my_turn, "text": cur["text"], "asr_ms": round(cur["asr_ms"], 1)}
+                            {
+                                "type": "transcript_final",
+                                "lane_id": lane.lane_id,
+                                "turn_id": my_turn,
+                                "text": cur["text"],
+                                "asr_ms": round(cur["asr_ms"], 1),
+                            }
                         )
                     await self.run_turn(
                         my_turn,
@@ -1127,10 +1441,11 @@ class NativeSkydiveSession:
                     return
                 except Exception as e:
                     await self.send_json({"type": "state", "state": "listening", "caption": f"异常: {e}"})
-                # Seamlessly drain any speech the user recorded WHILE we were executing!
+                # Seamlessly drain any chained tasks queued while actuator was busy
                 cur = self.turn_queue.pop(0) if self.turn_queue else None
 
-        self.active_task = asyncio.create_task(_chain())
+        slot = self.lanes.spawn_lane("actuator", first_item["text"], _chain)
+        self.active_task = slot.task if slot is not None else None
 
 
 @app.websocket("/ws/skydive-video")
@@ -1200,6 +1515,9 @@ async def ws_skydive_native(ws: WebSocket):
             "local_tts": bool(tts and tts.local_available),
             "safety_mode": sess.safety_mode,
             "tts_engine": sess.tts_engine,
+            "max_lanes": sess.lanes.max_lanes,
+            "vllm_backends": len(_vllm_pool.urls),
+            "full_duplex_mode": "multi-lane",
             "video_transport": "QwenDive Dual-Channel H.264 1920x1080 AUD + Windows UIA Tree",
         }
     )
@@ -1297,6 +1615,14 @@ async def ws_skydive_native(ws: WebSocket):
             elif mtype == "tts_state":
                 if sess.vad is not None:
                     sess.vad.set_ai_speaking(bool(data.get("playing", False)), tail_cooldown_s=0.22)
+            elif mtype == "local_transcript_partial":
+                pt = str(data.get("text", "")).strip()
+                if pt:
+                    await sess.handle_partial_utterance(pt, win_ctx=data.get("win_ctx"))
+            elif mtype == "cancel_lane":
+                lid = str(data.get("lane_id", "")).strip()
+                if lid and sess.lanes.cancel_lane(lid):
+                    await sess.lanes.notify()
             elif mtype == "local_transcript":
                 # QwenDive v5.0 Edge ASR path: laptop ran SenseVoice-Small int8 + Adaptive CAM++ locally!
                 if data.get("win_ctx"):
@@ -1371,16 +1697,29 @@ async def ws_skydive_native(ws: WebSocket):
                     sess.tts_engine = data["tts_engine"]
                 if "voice_key" in data:
                     sess.voice_key = str(data["voice_key"])
+                if "max_lanes" in data:
+                    sess.lanes.set_max_lanes(data["max_lanes"])
+                    await sess.lanes.notify()
     except WebSocketDisconnect:
         pass
     finally:
         sess.closed = True
         if _native_sessions.get(sid) is sess:
             _native_sessions.pop(sid, None)
+        sess.lanes.cancel_all()
         if sess.active_task and not sess.active_task.done():
             sess.active_task.cancel()
 
 
 @app.get("/")
 async def root_info():
-    return JSONResponse({"status": "ok", "service": "QwenDive-Gateway", "version": "5.0.0", "health": "/api/health"})
+    return JSONResponse(
+        {
+            "status": "ok",
+            "service": "QwenDive-Gateway",
+            "version": "5.1.0",
+            "max_lanes": DEFAULT_MAX_LANES,
+            "vllm_backends": len(_vllm_pool.urls),
+            "health": "/api/health",
+        }
+    )
