@@ -37,7 +37,9 @@ def integer(action: Action, field: str, low: int, high: int, default: int | None
 
 def duration_ms(act: str, action: Action) -> int:
     if act == "wait":
-        return max(MIN_WAIT_MS, min(MAX_WAIT_MS, int(action.get("ms", DEFAULT_WAIT_MS))))
+        raw_ms = action.get("ms")
+        ms_val = DEFAULT_WAIT_MS if raw_ms is None else int(raw_ms)
+        return max(MIN_WAIT_MS, min(MAX_WAIT_MS, ms_val))
     if act not in ("key_hold", "mouse_hold", "drag", "mouse_move_relative"):
         return 0
     default = {"drag": DRAG_MS, "mouse_move_relative": MOVE_MS}.get(act)

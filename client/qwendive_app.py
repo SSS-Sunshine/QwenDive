@@ -407,14 +407,15 @@ def execute_action_batch(
     budget_ms: int = MAX_BATCH_MS,
     received_at: float | None = None,
 ) -> dict[str, Any]:
-    if not _input_lock.acquire(blocking=False):
+    if type(budget_ms) is not int or budget_ms <= 0:
+        return {"ok": False, "error": "Invalid input batch budget"}
+    budget_ms = min(budget_ms, MAX_BATCH_MS)
+    start = time.monotonic() if received_at is None else received_at
+    deadline = start + budget_ms / 1000
+    lock_wait = min(0.35, max(0.0, deadline - time.monotonic()))
+    if not _input_lock.acquire(timeout=lock_wait):
         return {"ok": False, "error": "已有操作正在执行"}
     try:
-        if type(budget_ms) is not int or budget_ms <= 0:
-            raise ValueError("Invalid input batch budget")
-        budget_ms = min(budget_ms, MAX_BATCH_MS)
-        start = time.monotonic() if received_at is None else received_at
-        deadline = start + budget_ms / 1000
         planned_ms = sum(duration_ms(str(a.get("act", "")).lower(), a) for a in actions)
         if time.monotonic() + planned_ms / 1000 >= deadline:
             raise ValueError(f"输入批次预计耗时 {planned_ms}ms，剩余时间不足，请拆分动作")

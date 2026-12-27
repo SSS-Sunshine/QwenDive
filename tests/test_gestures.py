@@ -173,3 +173,21 @@ class BatchTests(unittest.TestCase):
             )
         self.assertFalse(result["ok"])
         self.win.SendInput.assert_not_called()
+
+    def test_wait_null_ms_uses_default(self):
+        from client.gestures import DEFAULT_WAIT_MS, duration_ms
+        self.assertEqual(duration_ms("wait", {"ms": None}), DEFAULT_WAIT_MS)
+
+    def test_new_batch_waits_briefly_for_aborted_batch_lock(self):
+        import time as _time
+        self.app._input_lock.acquire()
+        def release_soon():
+            _time.sleep(0.04)
+            self.app._input_lock.release()
+        t = threading.Thread(target=release_soon)
+        t.start()
+        try:
+            result = self.batch(dict(act="key_hold", key="w", duration_ms=5))
+        finally:
+            t.join()
+        self.assertTrue(result["ok"], result)
