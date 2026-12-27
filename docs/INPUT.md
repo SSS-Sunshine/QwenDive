@@ -21,6 +21,16 @@ To hold W while turning right, send one batch.
 
 The executor attempts to release batch-owned inputs on completion, stop, focus loss or failure. Forced process termination can prevent cleanup. Windows may reject input to higher-integrity windows. Failed SendInput calls report the number of accepted events and the client's elevation state. This does not identify the exact cause. Prefer running both apps without elevation. Elevating the full client would also grant privileges to background commands.
 
+## Batch timeout
+
+The gateway sends a 16-second input budget with its default 18-second timeout.
+The remaining two seconds allow for screen capture, history recording and the reply.
+The client rejects batches whose timed gestures and waits reach the budget before
+sending any input. A monotonic deadline starts on receipt and includes queue time.
+It is checked between actions, during gestures and waits, and between text chunks.
+A blocking OS call cannot be interrupted mid-call. On timeout the gateway sends
+`cancel_batch` with the original `req_id` so a late cancellation cannot stop a newer batch.
+
 ## Verification
 
 Run `python -m unittest discover -s tests`. Windows integration tests replace SendInput with a mock. For a manual smoke test, use a disposable drawing canvas, drag between two points, then interrupt a long mouse hold and verify the button is released. Test camera motion separately in the intended application.

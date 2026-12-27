@@ -32,6 +32,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
-from gestures import GESTURES, Gestures
+from gestures import GESTURES, MAX_BATCH_MS, MAX_COORD, Gestures, duration_ms
 from edge_audio import LocalSenseVoiceEngine, LocalSileroVAD
 from local_shortcuts import launch_known_app, try_execute_local_shortcut
 from memory_store import LocalMemoryStore
@@ -288,7 +289,7 @@ def get_window_context(include_uia: bool = False) -> dict[str, Any]:
     return ctx
 
 
-def _inject(count, inputs):
+def _inject(count: int, inputs: Any) -> None:
     sent = user32.SendInput(count, inputs, ctypes.sizeof(INPUT))
     if sent != count:
         admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -305,7 +306,7 @@ def _send_vk(vk: int, up: bool = False) -> None:
     _inject(1, ctypes.byref(inp))
 
 
-def type_unicode_direct(text: str) -> None:
+def type_unicode_direct(text: str, check: Callable[[], None] | None = None) -> None:
     batch: list[INPUT] = []
 
     def _flush() -> None:
@@ -317,6 +318,8 @@ def type_unicode_direct(text: str) -> None:
         time.sleep(0.004)
 
     for ch in text:
+        if check and not batch:
+            check()
         if ch == "\n":
             _flush()
             _send_vk(0x0D, up=False)
@@ -386,7 +389,7 @@ def capture_frame_with_user_ink(strokes_norm: list[list[tuple[float, float]]]) -
     return base64.b64encode(buf.getvalue()).decode("ascii"), im
 
 
-def _button(button, up):
+def _button(button: str, up: bool) -> None:
     flags = ((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) if button == "left"
              else (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP))
     _send_mouse(flags[up])
@@ -400,31 +403,47 @@ def execute_action_batch(
     abort_event: threading.Event,
     subtask_runner: BackgroundSubtaskRunner | None = None,
     memory: LocalMemoryStore | None = None,
+    *,
+    budget_ms: int = MAX_BATCH_MS,
+    received_at: float | None = None,
 ) -> dict[str, Any]:
     if not _input_lock.acquire(blocking=False):
         return {"ok": False, "error": "已有操作正在执行"}
     try:
+        if type(budget_ms) is not int or budget_ms <= 0:
+            raise ValueError("Invalid input batch budget")
+        budget_ms = min(budget_ms, MAX_BATCH_MS)
+        start = time.monotonic() if received_at is None else received_at
+        deadline = start + budget_ms / 1000
+        planned_ms = sum(duration_ms(str(a.get("act", "")).lower(), a) for a in actions)
+        if time.monotonic() + planned_ms / 1000 >= deadline:
+            raise ValueError(f"输入批次预计耗时 {planned_ms}ms，剩余时间不足，请拆分动作")
         gestures = Gestures(
             abort_event, is_failsafe_corner, user32.GetForegroundWindow, VK_MAP,
             _send_vk, _button, lambda dx, dy: _send_mouse(MOUSEEVENTF_MOVE, dx, dy),
             lambda x, y: _send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                                      round(x * 65535 / 1000), round(y * 65535 / 1000)),
+                                      round(x * 65535 / MAX_COORD), round(y * 65535 / MAX_COORD)),
+            batch_deadline=deadline,
         )
-        return _execute(actions, abort_event, subtask_runner, memory, gestures)
+        return _execute(actions, subtask_runner, memory, gestures)
     except Exception as e:
         return {"ok": False, "error": str(e)}
     finally:
         _input_lock.release()
 
 
-def _execute(actions, abort_event, subtask_runner, memory, gestures):
+def _execute(
+    actions: list[dict[str, Any]],
+    subtask_runner: BackgroundSubtaskRunner | None,
+    memory: LocalMemoryStore | None,
+    gestures: Gestures,
+) -> dict[str, Any]:
     sw, sh = get_screen_size()
     details: list[str] = []
     extra_notes: list[str] = []
     try:
         for a in actions:
-            if abort_event.is_set() or is_failsafe_corner():
-                return {"ok": False, "error": "已急停"}
+            gestures.check_batch()
             act = str(a.get("act", "")).lower()
             if act in GESTURES:
                 gestures.run(act, a)
@@ -468,16 +487,8 @@ def _execute(actions, abort_event, subtask_runner, memory, gestures):
                     extra_notes.append(summary or "无匹配记录")
                     details.append(f"recall:{len(hits)}")
             elif act == "wait":
-                ms = max(40, min(1200, int(a.get("ms", 400))))
-                if gestures.held:
-                    gestures.pause(ms / 1000)
-                    details.append(f"wait:{ms}ms")
-                    continue
-                t_end = time.perf_counter() + ms / 1000.0
-                while time.perf_counter() < t_end:
-                    if abort_event.is_set():
-                        return {"ok": False, "error": "已中断"}
-                    time.sleep(0.03)
+                ms = duration_ms(act, a)
+                gestures.pause(ms / 1000, watch_focus=bool(gestures.held))
                 details.append(f"wait:{ms}ms")
             elif act == "click":
                 move_cursor_smooth(px, py)
@@ -517,7 +528,7 @@ def _execute(actions, abort_event, subtask_runner, memory, gestures):
                     time.sleep(0.02)
                 txt = str(a.get("text", ""))
                 if txt:
-                    type_unicode_direct(txt)
+                    type_unicode_direct(txt, gestures.check_batch)
                     time.sleep(0.025)
                 if a.get("press_enter"):
                     press_hotkey(["enter"])
@@ -1105,6 +1116,7 @@ class QwenDiveWorker(QtCore.QObject):
         self.session_id = "qd-" + uuid.uuid4().hex[:10]
         self.out_q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=150)
         self.abort_ev = threading.Event()
+        self._batch_id: str | None = None
         self.session_active = threading.Event()  # DEFAULT OFF (Privacy Tray Standby!)
         self.mic_muted = False
         self.ai_playing = False
@@ -1222,6 +1234,10 @@ class QwenDiveWorker(QtCore.QObject):
             self.out_q.put_nowait(item)
         except queue.Full:
             pass
+
+    def _cancel_batch(self, req_id: str) -> None:
+        if req_id and self._batch_id == req_id:
+            self.abort_ev.set()
 
     def trigger_stop(self) -> None:
         self.abort_ev.set()
@@ -1636,11 +1652,20 @@ class QwenDiveWorker(QtCore.QObject):
                                 mode_tag = str(msg.get("mode", "fast"))
                                 self.abort_ev.set()
                                 self.abort_ev = threading.Event()
+                                self._batch_id = rid
 
-                                async def _run_exec(req_id=rid, actions=acts, sock=ws, mtg=mode_tag,
-                                                    abort=self.abort_ev):
+                                async def _run_exec(
+                                    req_id: str = rid,
+                                    actions: list[dict[str, Any]] = acts,
+                                    sock: Any = ws,
+                                    mtg: str = mode_tag,
+                                    abort: threading.Event = self.abort_ev,
+                                    received: float = time.monotonic(),
+                                    budget: int = msg.get("budget_ms", MAX_BATCH_MS),
+                                ) -> None:
                                     res = await asyncio.to_thread(
-                                        execute_action_batch, actions, abort, self.subtasks, self.memory
+                                        execute_action_batch, actions, abort, self.subtasks, self.memory,
+                                        budget_ms=budget, received_at=received,
                                     )
                                     # Persist trace to local SQLite episodic memory
                                     try:
@@ -1661,6 +1686,8 @@ class QwenDiveWorker(QtCore.QObject):
                                         pass
 
                                 asyncio.create_task(_run_exec())
+                            elif mtype == "cancel_batch":
+                                self._cancel_batch(msg.get("req_id", ""))
                             elif mtype == "approval_request":
                                 self.sig_approval.emit(str(msg.get("summary", "敏感操作")))
                             elif mtype == "approval_closed":

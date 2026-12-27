@@ -177,6 +177,9 @@ def _extract_json_object(raw: str) -> dict[str, Any] | None:
 
 
 # Keep schema decoding and shorthand normalization in sync.
+BATCH_TIMEOUT_S = 18.0
+BATCH_REPLY_RESERVE_S = 2.0
+
 ACTION_TYPES = [
     "key_down", "key_up", "key_hold", "mouse_down", "mouse_up", "mouse_hold",
     "mouse_move_relative", "drag", "release_all",
@@ -257,7 +260,7 @@ _SKYDIVE_SYSTEM_BASE = (
     '  {"act":"key_hold","key":"w","duration_ms":1000} or {"act":"mouse_hold","button":"left","duration_ms":500} at current cursor (left/right).\n'
     '  {"act":"mouse_move_relative","dx":300,"dy":-20,"duration_ms":250} for camera motion, signed input deltas ±5000, positive right/down, not degrees.\n'
     '  {"act":"drag","x":200,"y":300,"x2":600,"y2":300,"duration_ms":400} left drag, normalized endpoints.\n'
-    '  For simultaneous actions use key_down/key_up (key) or mouse_down/mouse_up (button) around moves or waits in ONE batch. Pair all downs. release_all ends holds. Gesture duration_ms 1..5000, total continuous hold <6s.\n'
+    '  For simultaneous actions use key_down/key_up (key) or mouse_down/mouse_up (button) around moves or waits in ONE batch. Pair all downs. release_all ends holds. Gesture duration_ms 1..5000, total continuous hold <6s. Keep each batch below 16s including waits.\n'
     '  {"act":"wait","ms":500,"label":"等待加载"}\n'
     '  {"act":"annotate","x":500,"y":500,"label":"短标记"}\n'
     '  {"act":"callout","x":500,"y":500,"title":"卡片标题","text":"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！","circle":true,"duration_ms":14000}\n'
@@ -701,17 +704,26 @@ class NativeSkydiveSession:
             self.pending_frame_fut = None
             return self.get_canvas_b64(), self.win_ctx
 
-    async def execute_batch_on_client(self, actions: list[dict[str, Any]], mode: str = "fast", timeout_s: float = 18.0) -> dict[str, Any]:
+    async def execute_batch_on_client(
+        self, actions: list[dict[str, Any]], mode: str = "fast", timeout_s: float = BATCH_TIMEOUT_S
+    ) -> dict[str, Any]:
         req_id = uuid.uuid4().hex[:10]
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future = loop.create_future()
+        fut = asyncio.get_running_loop().create_future()
         self.pending_exec[req_id] = fut
-        await self.send_json({"type": "exec_batch", "req_id": req_id, "mode": mode, "actions": actions})
+        # Leave time for post-action capture, history recording and the reply.
+        reserve_s = min(BATCH_REPLY_RESERVE_S, timeout_s / 2)
+        budget_ms = max(1, int((timeout_s - reserve_s) * 1000))
         try:
+            await self.send_json({
+                "type": "exec_batch", "req_id": req_id, "mode": mode,
+                "actions": actions, "budget_ms": budget_ms,
+            })
             return await asyncio.wait_for(fut, timeout=timeout_s)
         except asyncio.TimeoutError:
-            self.pending_exec.pop(req_id, None)
+            await self.send_json({"type": "cancel_batch", "req_id": req_id})
             return {"ok": False, "error": "client_timeout"}
+        finally:
+            self.pending_exec.pop(req_id, None)
 
     async def trigger_barge_in(self, reason: str) -> None:
         self.turn_id += 1

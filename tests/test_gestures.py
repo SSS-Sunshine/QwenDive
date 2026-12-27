@@ -127,3 +127,49 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         up = self.win.SendInput.call_args.args[1]._obj.union.ki
         self.assertEqual((up.wVk, up.dwFlags), (0x11, self.app.KEYEVENTF_KEYUP))
+
+    def test_long_batch_rejected_before_first_input(self):
+        result = self.batch(*[dict(act="key_hold", key=k, duration_ms=5000) for k in "wasd"])
+        self.assertFalse(result["ok"])
+        self.assertIn("20000ms", result["error"])
+        self.win.SendInput.assert_not_called()
+
+    def test_budget_counts_wait_and_default_movement(self):
+        result = self.app.execute_action_batch(
+            [dict(act="mouse_move_relative", dx=5, dy=0), dict(act="wait", ms=200)],
+            self.abort, budget_ms=300,
+        )
+        self.assertIn("300ms", result["error"])
+        self.win.SendInput.assert_not_called()
+
+    def test_running_batch_expires_and_releases_key(self):
+        clock = Mock(return_value=0.0)
+
+        def send(*args):
+            clock.return_value = 17.0
+            return 1
+
+        self.win.SendInput.side_effect = send
+        with patch("time.monotonic", clock):
+            result = self.batch(dict(act="key_hold", key="w", duration_ms=500))
+        self.assertFalse(result["ok"])
+        self.assertIn("批次超时", result["error"])
+        self.assertEqual(self.win.SendInput.call_count, 2)
+        self.assertEqual(self.win.SendInput.call_args.args[1]._obj.union.ki.dwFlags,
+                         self.app.KEYEVENTF_KEYUP)
+
+    def test_cancel_only_targets_matching_request(self):
+        worker = Mock(_batch_id="new", abort_ev=self.abort)
+        cancel = self.app.QwenDiveWorker._cancel_batch
+        cancel(worker, "old")
+        self.assertFalse(self.abort.is_set())
+        cancel(worker, "new")
+        self.assertTrue(self.abort.is_set())
+
+    def test_queue_time_counts_against_budget(self):
+        with patch("time.monotonic", return_value=14.0):
+            result = self.app.execute_action_batch(
+                [dict(act="key_hold", key="w", duration_ms=3000)], self.abort, received_at=0.0,
+            )
+        self.assertFalse(result["ok"])
+        self.win.SendInput.assert_not_called()
