@@ -2106,6 +2106,7 @@ class QwenDiveWorker(QtCore.QObject):
                             if self._ff_proc is proc:
                                 self._ff_proc = None
             except Exception:
+                import traceback; traceback.print_exc()
                 self._video_ws = None
                 if self.session_active.is_set():
                     await asyncio.sleep(1.5)
@@ -2322,6 +2323,7 @@ class QwenDiveWorker(QtCore.QObject):
                         stask.cancel()
                         self._main_ws = None
             except Exception:
+                import traceback; traceback.print_exc()
                 self._main_ws = None
                 if self.session_active.is_set():
                     self.sig_state.emit("idle", "重连中...")
