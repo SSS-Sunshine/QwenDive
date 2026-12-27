@@ -23,6 +23,12 @@
 
 [Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [Multi-lane full-duplex](docs/FULL_DUPLEX.md) · [Timed & relative input](docs/INPUT.md) · [MIT license](LICENSE)
 
+## What's New in [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)
+
+- **Auto-scaling 8-lane full-duplex & shared context**: scales concurrent inference lanes (`2–8`) automatically on demand with `SharedDuplexContext`, mid-sentence speculative prefill, and improved dictation/steering vs parallel-QA routing.
+- **Windows power-user OS interface (zero fine-tuning)**: adds `click_text` (built-in Windows WinRT OCR word-span centering for visual-only UIs), `window_op`, `browser_op`, `system_op` (`ms-settings:*`, 64-bit safe clipboard, Explorer paths), and Prefix-Cache-friendly dynamic per-app skill playbooks.
+- **Reliable Windows control**: Alt+Tab-grade foreground window activation (filters DWM-cloaked / WebView2 helper windows), UIPI elevated-window detection with one-click UAC elevation, local app catalog discovery, and an on-device feedback harness (137 automated tests passing on Windows & Linux).
+
 ## Performance
 
 In project tests, transcription took **80–240 ms** on a Windows laptop CPU. A warm 1080p planning step took **550–1,100 ms** on two 48 GB RTX 4090 GPUs. These are per-stage measurements. Network and task complexity also affect response time.
@@ -65,3 +71,13 @@ Click the tray icon to wake or sleep. Right-click for listening and approval set
 ## Acknowledgments
 
 Qwen · vLLM · XGrammar · sherpa-onnx · SenseVoice · Silero VAD · 3D-Speaker · OpenAI Skydive · MiniSkydive · OpenSkydive · FlashCUA · Agent S2 · StructAgent
+
+## Star History
+
+<a href="https://star-history.com/#SSS-Sunshine/QwenDive&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=SSS-Sunshine/QwenDive&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=SSS-Sunshine/QwenDive&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=SSS-Sunshine/QwenDive&type=Date" />
+ </picture>
+</a>

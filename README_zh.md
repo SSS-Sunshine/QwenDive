@@ -23,6 +23,12 @@
 
 [查看讲解卡片](assets/callout_preview.png) · [架构与实测数据](docs/ARCHITECTURE.md) · [多路并发全双工架构](docs/FULL_DUPLEX.md) · [连续键鼠与拖拽协议](docs/INPUT.md) · [MIT 许可](LICENSE)
 
+## [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0) 最新更新
+
+- **自动扩容 8 路全双工 + 共享上下文**：按需在 2–8 路并发推理间自动扩缩，配合 `SharedDuplexContext`、句中预判与优化后的纠偏/口述/并行提问分流，边执行任务边插话提问不断连。
+- **Windows 专家级语义 OS 接口（零微调赋能开源 VLM）**：新增原生 WinRT OCR 文字精确定心 `click_text`（专治无 UIA 游戏平台/Canvas/Electron 点歪）、`window_op`、`browser_op`、`system_op`（`ms-settings:*` 直达、64 位原生剪贴板）以及不破坏 Prefix Cache 的按前台应用动态技能卡。
+- **Windows 操控可靠性全面加固**：`Alt+Tab` 级前台切窗（过滤 WebView2 与 DWM 隐匿窗）、UIPI 管理员窗口主动检测与一键 UAC 提权、本机应用目录优先检索，以及本机反馈记录与回归测试集（Windows / Linux 双端 137 项单测全通过）。
+
 ## 实测表现
 
 项目测试中，Windows 笔记本 CPU 语音识别耗时 **80–240 ms**。双 48 GB RTX 4090 运行 Qwen4 时，预热后的 1080p 单步规划耗时 **550–1,100 ms**。两项均为分阶段耗时，端到端延迟还受网络和任务影响。
@@ -65,3 +71,13 @@ python scripts/download_models.py
 ## 致谢
 
 Qwen · vLLM · XGrammar · sherpa-onnx · SenseVoice · Silero VAD · 3D-Speaker · OpenAI Skydive · MiniSkydive · OpenSkydive · FlashCUA · Agent S2 · StructAgent
+
+## Star History
+
+<a href="https://star-history.com/#SSS-Sunshine/QwenDive&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=SSS-Sunshine/QwenDive&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=SSS-Sunshine/QwenDive&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=SSS-Sunshine/QwenDive&type=Date" />
+ </picture>
+</a>
