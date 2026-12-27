@@ -24,46 +24,17 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from client.stop_intent import is_stop_intent
+
+if __package__:
+    from .utterance import parse_request
+else:
+    from utterance import parse_request
+
+
 MIN_LANES = 2
 MAX_LANES = 8
 DEFAULT_LANES = 8  # Auto-scale dynamically on demand up to 8 concurrent lanes!
-
-ABORT_WORDS = (
-    "停一下", "暂停", "立刻停", "别动", "别点", "停止", "取消",
-    "我操", "算了", "停下", "停止修改", "stop", "cancel",
-)
-
-CHAIN_PREFIXES = (
-    "然后", "等会", "接下来", "再打开", "再帮我", "再把", "再搜", "顺便打开", "顺便点",
-)
-
-# Explicit mid-flight directional / target corrections meant to steer the active actuator
-STEERING_CUES = (
-    "点左边", "点右边", "点上面", "点下面", "左边那个", "右边那个", "上面那个", "下面那个",
-    "往左", "往右", "往上", "往下", "再低一点", "再高一点", "不是这个", "不是那个",
-    "不对", "错了", "换一个", "换旁边", "开着呢", "在下面", "在上面", "在左边", "在右边",
-    "没点中", "没点到", "点错了", "重来", "慢一点", "快一点", "别点这个",
-)
-
-# Physical desktop manipulation verbs -> require the exclusive actuator lane
-ACTION_VERBS = (
-    "打开", "关闭", "关掉", "点击", "点一下", "双击", "右键", "输入", "打字",
-    "搜索", "搜一下", "拖动", "拖拽", "拉到", "滚屏", "往下滚", "往上滚",
-    "按住", "长按", "松开", "快捷键", "复制", "粘贴", "新建", "删除", "卸载",
-    "发送", "提交", "切换窗口", "最小化", "最大化", "运行", "执行", "重启",
-    "open", "click", "drag", "scroll", "type", "press",
-)
-
-# Read-only visual QA / explanation / parallel query cues -> run on lock-free parallel QA lanes
-QA_CUES = (
-    "什么意思", "啥意思", "是什么", "是啥", "干嘛的", "干什么的", "有什么用",
-    "报错", "错误原因", "为什么", "咋回事", "怎么回事", "怎么用", "怎么做",
-    "讲解", "解释", "介绍一下", "总结", "概括", "归纳", "分析", "评估",
-    "看一下", "看看", "帮我看", "读一下", "念一下", "翻译", "对比", "区别",
-    "多少钱", "多少", "几个", "哪里", "在哪", "有没有", "能不能", "是不是",
-    "顺便问", "顺便看", "想个", "帮我想", "聊聊", "告诉我",
-    "explain", "summarize", "what is", "why", "how does", "describe",
-)
 
 
 def clamp_max_lanes(value: Any, default: int = DEFAULT_LANES) -> int:
@@ -242,35 +213,16 @@ def extract_partial_json_string(raw_buf: str, field_name: str) -> str:
 
 
 def is_abort_utterance(text: str, *, has_early_preempt_flag: bool = False) -> bool:
-    clean = (text or "").strip().lower()
-    if not clean:
-        return False
-    if has_early_preempt_flag and len(clean) <= 8:
-        return True
-    return any(aw in clean for aw in ABORT_WORDS)
+    # Kept for callers of the older API. A stale substring flag never grants a stop.
+    return is_stop_intent(text)
 
 
 def is_steering_utterance(text: str) -> bool:
-    """Return True if the utterance is a mid-flight correction directed at the active actuator."""
-    clean = (text or "").strip().lower()
-    if not clean:
-        return False
-    return any(cue in clean for cue in STEERING_CUES)
+    return parse_request(text).kind == "correction"
 
 
 def is_readonly_qa_request(text: str) -> bool:
-    """Return True if the utterance is a read-only visual question/explanation/chat (no mouse/keyboard needed)."""
-    clean = (text or "").strip()
-    if not clean:
-        return False
-    low = clean.lower()
-    has_qa = any(c in low for c in QA_CUES) or clean.endswith("？") or clean.endswith("?")
-    has_action = any(v in low for v in ACTION_VERBS)
-    if has_qa and not has_action:
-        return True
-    if clean.startswith(("顺便看", "顺便问", "顺便解释", "顺便总结", "顺便说")):
-        return True
-    return False
+    return parse_request(text).kind == "question"
 
 
 def classify_duplex_intent(
@@ -280,40 +232,26 @@ def classify_duplex_intent(
     qa_busy_count: int = 0,
     annotate_only: bool = False,
     has_early_preempt_flag: bool = False,
+    partial: bool = False,
+    review_unclear: bool = False,
 ) -> str:
-    """Classify an incoming utterance into a multi-lane routing decision.
-
-    Returns one of:
-      - "abort"         : immediately cancel active execution
-      - "parallel_qa"   : run immediately on a lock-free concurrent lane (1..8)
-      - "queued_action" : queue physical OS action behind the busy actuator lane
-      - "steering"      : inject mid-flight correction into the busy actuator lane
-      - "actuator"      : launch on the exclusive desktop actuator lane
-    """
+    """Keep control signals independent of search, dictation and quoted content."""
     clean = (text or "").strip()
     if not clean:
         return "parallel_qa"
-
-    if (actuator_busy or qa_busy_count > 0) and is_abort_utterance(
-        clean, has_early_preempt_flag=has_early_preempt_flag
-    ):
+    if is_stop_intent(clean, partial=partial):
         return "abort"
-
-    if annotate_only or is_readonly_qa_request(clean):
+    request = parse_request(clean)
+    if annotate_only or request.kind == "question":
         return "parallel_qa"
-
-    low = clean.lower()
-    has_action = any(v in low for v in ACTION_VERBS)
-
-    if actuator_busy:
-        if is_steering_utterance(clean):
-            return "steering"
-        if any(clean.startswith(cp) for cp in CHAIN_PREFIXES) or has_action:
-            return "queued_action"
-        # General non-action utterance spoken while actuator is busy -> auto-spawn a parallel QA/chat lane!
-        return "parallel_qa"
-
-    return "actuator"
+    if actuator_busy and request.kind == "correction":
+        return "steering"
+    if request.kind == "unclear":
+        if review_unclear and not partial:
+            return "review"
+        if actuator_busy:
+            return "parallel_qa"
+    return "queued_action" if actuator_busy else "actuator"
 
 
 @dataclass
@@ -360,6 +298,7 @@ class LaneManager:
     ) -> None:
         self.max_lanes: int = clamp_max_lanes(max_lanes)
         self._on_change = on_change
+        self.on_available: Callable[[], None] | None = None
         self._seq: int = 0
         self._lanes: dict[str, LaneSlot] = {}
         self.spec_cache: SpeculativeResult | None = None
@@ -441,14 +380,16 @@ class LaneManager:
         self._lanes[slot.lane_id] = slot
 
         async def _wrapped() -> None:
-            await self.notify()
             try:
+                await self.notify()
                 await runner(slot)
             except asyncio.CancelledError:
                 slot.cancel_event.set()
             finally:
                 slot.status = "done"
                 self._lanes.pop(slot.lane_id, None)
+                if self.on_available:
+                    self.on_available()
                 await self.notify()
 
         slot.task = asyncio.create_task(_wrapped())
@@ -469,7 +410,7 @@ class LaneManager:
         if slot is None:
             return False
         slot.cancel_event.set()
-        if slot.task is not None and not slot.task.done():
+        if slot.task is not None and slot.task is not asyncio.current_task() and not slot.task.done():
             slot.task.cancel()
         return True
 

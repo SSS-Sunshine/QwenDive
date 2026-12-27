@@ -1,6 +1,9 @@
 """Approval rules shared by fast and multi-step gateway plans."""
 import re
 
+from client.stop_intent import is_stop_intent
+from client.feedback import feedback_signal
+
 
 DANGEROUS_PATTERNS = (
     r"\bremove-item\b", r"\brm\b", r"\bdel\b", r"\berase\b", r"\brmdir\b", r"\bformat-volume\b", r"\bformat\s+[a-z]:",
@@ -29,8 +32,11 @@ def voice_decision(text: str) -> bool | None:
     reply = text.casefold().strip(" \t\r\n。！.!，,")
     if reply in {"确认", "确认执行", "批准", "同意", "执行", "可以", "行", "好", "好的", "ok", "yes"}:
         return True
-    if reply in {"no", "cancel"} or any(
-        word in reply for word in ("取消", "拒绝", "不要", "停", "算了", "不行", "不同意", "不可以", "别执行", "不执行")
-    ):
+    # A separate rejection can follow criticism. Never strip a prefix to grant approval.
+    if feedback_signal(reply) == "mixed":
+        reply = re.split(r"[，,。；;！!]", reply)[-1].strip()
+    if is_stop_intent(reply) or reply in {
+        "no", "拒绝", "不要", "不行", "不同意", "不可以", "别执行", "不执行", "不要执行", "不用了",
+    }:
         return False
     return None

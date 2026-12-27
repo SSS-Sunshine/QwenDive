@@ -1,9 +1,4 @@
-"""QwenDive P0 — Zero-LLM Everyday Local Shortcuts (<20 ms execution, ZERO WAN RTT, ZERO GPU cost!).
-
-Inspired by OpenSkydive Everyday Shortcuts: common deterministic OS actions (apps, volume,
-scroll, clipboard hotkeys, window management, direct web search) execute immediately on the
-laptop without round-tripping to the 35B Vision-Language Model.
-"""
+"""Local desktop shortcuts and installed application launches."""
 from __future__ import annotations
 
 import ctypes
@@ -12,8 +7,19 @@ import os
 import re
 import subprocess
 import time
-import urllib.parse
 from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+if __package__:
+    from .app_catalog import LaunchResult, installed_apps, prewarm_app_catalog
+    from .launch_intent import (
+        is_app_name, parse_launch_goal, parse_open_request, resolve_web_search, resolve_web_site,
+    )
+else:
+    from app_catalog import LaunchResult, installed_apps, prewarm_app_catalog
+    from launch_intent import (
+        is_app_name, parse_launch_goal, parse_open_request, resolve_web_search, resolve_web_site,
+    )
 
 user32 = ctypes.windll.user32
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
@@ -35,11 +41,11 @@ FAST_APP_MAP: dict[str, list[str] | str] = {
     "calc": ["calc.exe"],
     "calculator": ["calc.exe"],
     "计算器": ["calc.exe"],
-    "msedge": ["cmd", "/c", "start", "", "msedge"],
-    "edge": ["cmd", "/c", "start", "", "msedge"],
-    "浏览器": ["cmd", "/c", "start", "", "msedge"],
-    "chrome": ["cmd", "/c", "start", "", "chrome"],
-    "谷歌浏览器": ["cmd", "/c", "start", "", "chrome"],
+    "msedge": "msedge.exe",
+    "edge": "msedge.exe",
+    "浏览器": "msedge.exe",
+    "chrome": "chrome.exe",
+    "谷歌浏览器": "chrome.exe",
     "explorer": ["explorer.exe"],
     "文件管理器": ["explorer.exe"],
     "资源管理器": ["explorer.exe"],
@@ -121,9 +127,17 @@ def _scroll(dy: int) -> None:
 
 
 def launch_known_app(spec: str) -> bool:
-    """Launch mapped apps and URLs without passing user text to a command shell."""
+    """Handle fixed aliases and explicit web navigation; never accept arbitrary URI schemes."""
     key = spec.strip().lower()
-    target = spec if key.startswith(("https://", "http://", "ms-")) else FAST_APP_MAP.get(key)
+    target = FAST_APP_MAP.get(key)
+    if key.startswith(("https://", "http://")):
+        try:
+            url = urlsplit(key)
+            if not url.hostname or url.username is not None or any(c.isspace() for c in key):
+                return False
+        except ValueError:
+            return False
+        target = spec.strip()
     if target is None:
         return False
     if isinstance(target, str):
@@ -133,12 +147,37 @@ def launch_known_app(spec: str) -> bool:
     return True
 
 
+def launch_local_app(name: str) -> LaunchResult:
+    """Launch mapped local apps, installed Start Menu apps, or well-known site aliases."""
+    name = name.strip()
+    if not is_app_name(name):
+        return LaunchResult("blocked", "")
+    if name.lower() in FAST_APP_MAP:
+        try:
+            launch_known_app(name)
+        except (OSError, ValueError):
+            return LaunchResult("failed", name)
+        return LaunchResult("launched", name)
+    res = installed_apps.launch(name)
+    if res.status == "launched":
+        return res
+    site_url = resolve_web_site(name)
+    if site_url:
+        try:
+            if launch_known_app(site_url):
+                return LaunchResult("launched", name)
+        except (OSError, ValueError):
+            return LaunchResult("failed", name)
+    return res
+
+
 @dataclass
 class ShortcutResult:
     matched: bool
     label: str = ""
     speak: str = ""
     elapsed_ms: float = 0.0
+    launch: LaunchResult | None = None
 
 
 # Strip polite wake prefixes so "QwenDive 帮我打开计算器" matches cleanly!
@@ -160,42 +199,49 @@ def _normalize_cmd(text: str) -> str:
 
 
 def try_execute_local_shortcut(text: str, annotate_only: bool = False) -> ShortcutResult:
-    """Attempt instant (<20 ms) local execution for unambiguous everyday OS shortcuts.
-
-    Returns `ShortcutResult(matched=False)` for any compound/visual/reasoning request so it
-    passes seamlessly to `01` `Qwen4-35B-A3B-FP8`!
-    """
+    """Handle simple local actions and direct website/search launches; leave compound visual tasks to the gateway."""
     if annotate_only:
         return ShortcutResult(matched=False)
 
     t0 = time.perf_counter()
     raw = text.strip()
+
+    # 1. Instant direct web search ("打开B站搜索何子桥" / "搜索何子桥，打开B站" / "百度搜XXX")
+    ws = resolve_web_search(raw)
+    if ws is not None:
+        site_label, q, url, has_followup = ws
+        if not has_followup:
+            try:
+                if launch_known_app(url):
+                    return ShortcutResult(
+                        True,
+                        f"{site_label}搜索:{q}",
+                        f"已打开{site_label}搜{q[:10]}。",
+                        (time.perf_counter() - t0) * 1000.0,
+                    )
+            except (OSError, ValueError):
+                pass
+
+    # 2. Local app or well-known website launch ("打开计算器" / "打开B站")
+    # If not found locally, return matched=False so the gateway VLM can still handle it!
+    name = parse_open_request(raw)
+    if name:
+        result = launch_local_app(name)
+        if result.status == "launched":
+            return ShortcutResult(
+                True,
+                f"启动:{result.name}",
+                f"已打开{result.name}。",
+                (time.perf_counter() - t0) * 1000.0,
+                result,
+            )
+        return ShortcutResult(matched=False)
+
     cmd = _normalize_cmd(raw)
     if not cmd or len(cmd) > 28:
         return ShortcutResult(matched=False)
 
-    # 1. Exact single-app launch ONLY (skip compound commands like "打开记事本写你好" -> let Qwen4 batch them!)
-    m_open = re.fullmatch(r"(?:打开|启动|开一下|打开一下)(.+)", cmd)
-    if m_open:
-        app_key = m_open.group(1).strip()
-        if app_key in FAST_APP_MAP:
-            launch_known_app(app_key)
-            return ShortcutResult(True, f"本地秒开:{app_key}", f"已打开{app_key}。", (time.perf_counter() - t0) * 1000.0)
-
-    # 2. Direct web search ("百度搜XXX" / "打开百度搜XXX" / "B站搜XXX")
-    m_bd = re.fullmatch(r"(?:打开)?(?:百度|baidu)(?:搜索|搜一下|搜|查一下|查)(.+)", cmd)
-    if m_bd and m_bd.group(1):
-        q = m_bd.group(1).strip()
-        launch_known_app("https://www.baidu.com/s?wd=" + urllib.parse.quote(q))
-        return ShortcutResult(True, f"百度搜索:{q}", f"已打开百度搜{q[:10]}。", (time.perf_counter() - t0) * 1000.0)
-
-    m_bili = re.fullmatch(r"(?:打开)?(?:b站|bilibili|哔哩哔哩)(?:搜索|搜一下|搜)(.+)", cmd)
-    if m_bili and m_bili.group(1):
-        q = m_bili.group(1).strip()
-        launch_known_app("https://search.bilibili.com/all?keyword=" + urllib.parse.quote(q))
-        return ShortcutResult(True, f"B站搜索:{q}", f"已打开B站搜{q[:10]}。", (time.perf_counter() - t0) * 1000.0)
-
-    # 3. Volume & media controls
+    # Volume & media controls
     if cmd in ("静音", "取消静音", "声音关掉", "关声音", "静音电脑"):
         _tap_vk(VK_VOLUME_MUTE)
         return ShortcutResult(True, "切换静音", "已切换静音。", (time.perf_counter() - t0) * 1000.0)
@@ -209,7 +255,7 @@ def try_execute_local_shortcut(text: str, annotate_only: bool = False) -> Shortc
         _tap_vk(VK_MEDIA_PLAY_PAUSE)
         return ShortcutResult(True, "播放/暂停", "好的。", (time.perf_counter() - t0) * 1000.0)
 
-    # 4. Crisp scrolling
+    # Scrolling
     if cmd in ("往下滑", "向下滚动", "往下滚", "下一页", "往下翻"):
         _scroll(-540)
         return ShortcutResult(True, "向下滚动", "", (time.perf_counter() - t0) * 1000.0)
@@ -223,7 +269,7 @@ def try_execute_local_shortcut(text: str, annotate_only: bool = False) -> Shortc
         _hotkey(["home"])
         return ShortcutResult(True, "回到顶部", "", (time.perf_counter() - t0) * 1000.0)
 
-    # 5. Instant editing / window hotkeys
+    # Instant editing / window hotkeys
     hotkeys: dict[str, tuple[list[str], str, str]] = {
         "复制": (["ctrl", "c"], "复制", ""),
         "粘贴": (["ctrl", "v"], "粘贴", ""),

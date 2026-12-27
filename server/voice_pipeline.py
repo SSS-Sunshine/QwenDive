@@ -20,6 +20,8 @@ from typing import Any
 
 import numpy as np
 
+from client.stop_intent import is_stop_intent
+
 try:
     import sherpa_onnx
 except ImportError:
@@ -27,11 +29,6 @@ except ImportError:
 
 VOICE_MODELS_DIR = Path(os.environ.get("QWENDIVE_VOICE_MODELS_DIR", "./models/voice"))
 WHISPER_TURBO_DIR = VOICE_MODELS_DIR / "faster-whisper-large-v3-turbo"
-
-EARLY_PREEMPT_PATTERNS = (
-    "停一下", "停下来", "暂停", "立刻停", "别动", "别点", "先停", "等一下", "停止", "取消", "停",
-    "stop", "pause", "wait", "cancel", "halt", "abort",
-)
 
 EDGE_VOICES: dict[str, str] = {
     "xiaoxiao": "zh-CN-XiaoxiaoNeural",
@@ -155,10 +152,7 @@ def fast_addressee_screen(
 
 
 def has_early_preempt(text: str) -> bool:
-    t = text.strip().lower()
-    if not t:
-        return False
-    return any(p in t for p in EARLY_PREEMPT_PATTERNS)
+    return is_stop_intent(text, partial=True)
 
 
 def is_hallucination(text: str) -> bool:
