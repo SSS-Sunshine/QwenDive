@@ -47,12 +47,42 @@ _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
+# Apply --models-dir / --max-lanes BEFORE importing config/edge_audio (critical for UAC elevated relaunch!)
+for _i, _arg in enumerate(sys.argv[1:], 1):
+    if _arg == "--models-dir" and _i + 1 < len(sys.argv):
+        os.environ["QWENDIVE_MODELS_DIR"] = sys.argv[_i + 1]
+    elif _arg.startswith("--models-dir="):
+        os.environ["QWENDIVE_MODELS_DIR"] = _arg.split("=", 1)[1]
+    elif _arg == "--max-lanes" and _i + 1 < len(sys.argv):
+        os.environ["QWENDIVE_MAX_LANES"] = sys.argv[_i + 1]
+    elif _arg.startswith("--max-lanes="):
+        os.environ["QWENDIVE_MAX_LANES"] = _arg.split("=", 1)[1]
+
+# Under pythonw.exe (e.g. UAC elevated launch), sys.stdout/stderr are None — redirect safely to ~/.qwendive/client.log
+if sys.stdout is None or sys.stderr is None:
+    try:
+        _log_dir = Path.home() / ".qwendive"
+        _log_dir.mkdir(parents=True, exist_ok=True)
+        _log_f = open(_log_dir / "client.log", "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = _log_f
+        if sys.stderr is None:
+            sys.stderr = _log_f
+    except Exception:
+        pass
+
 from gestures import GESTURES, MAX_BATCH_MS, MAX_COORD, Gestures, duration_ms
 from edge_audio import LocalSenseVoiceEngine, LocalSileroVAD
-from local_shortcuts import launch_known_app, try_execute_local_shortcut
+from local_shortcuts import launch_known_app, launch_local_app, prewarm_app_catalog, try_execute_local_shortcut, parse_open_request
+from feedback import FeedbackStore, feedback_signal, command_after_feedback
+from feedback_ui import FeedbackDialog
+from stop_intent import is_stop_intent
 from memory_store import LocalMemoryStore
 from subtask_runner import BackgroundSubtaskRunner
-from uia_inspector import extract_foreground_uia
+from uia_inspector import extract_foreground_uia, click_uia_target, verify_uia_focus
+from grounding import has_keypad
+from win_ocr import WIN_OCR
+from win_os_interface import execute_browser_op, execute_system_op, execute_window_op
 
 # ---- 64-Bit Safe Win32 DPI-Aware + Screen Exclusion + Fast BitBlt + Direct Unicode Input ----
 user32 = ctypes.windll.user32
@@ -165,7 +195,74 @@ def _get_proc_name_for_hwnd(hwnd: int) -> str:
     return ""
 
 
-def focus_open_window(query: str) -> tuple[bool, str]:
+def _same_process_foreground(hwnd: int) -> bool:
+    fg = int(user32.GetForegroundWindow() or 0)
+    if not fg:
+        return False
+    if fg == hwnd:
+        return True
+    p1, p2 = wt.DWORD(0), wt.DWORD(0)
+    user32.GetWindowThreadProcessId(wt.HWND(fg), ctypes.byref(p1))
+    user32.GetWindowThreadProcessId(wt.HWND(hwnd), ctypes.byref(p2))
+    if p1.value and p1.value == p2.value:
+        return True
+    # Multi-process apps (Edge/Chrome/Electron/UWP) may foreground another window of the same executable
+    n1 = _get_proc_name_for_hwnd(fg).lower()
+    n2 = _get_proc_name_for_hwnd(hwnd).lower()
+    return bool(n1 and n1 == n2)
+
+
+def _activate_hwnd(hwnd: int) -> bool:
+    """Reliably bring a window to foreground on Windows 10/11 even from a background tray/overlay process."""
+    if not hwnd:
+        return False
+    SW_RESTORE = 9
+    try:
+        if user32.IsIconic(wt.HWND(hwnd)):
+            user32.ShowWindow(wt.HWND(hwnd), SW_RESTORE)
+        try:
+            user32.AllowSetForegroundWindow(wt.DWORD(0xFFFFFFFF))  # ASFW_ANY
+        except Exception:
+            pass
+        # Pass 1: Windows built-in Alt-Tab switcher + SetForegroundWindow
+        try:
+            user32.SwitchToThisWindow(wt.HWND(hwnd), True)
+        except Exception:
+            pass
+        user32.BringWindowToTop(wt.HWND(hwnd))
+        user32.SetForegroundWindow(wt.HWND(hwnd))
+        if _same_process_foreground(hwnd):
+            return True
+
+        # Pass 2: Unlock Windows Foreground Lock via harmless Alt tap + AttachThreadInput
+        try:
+            _send_vk(0x12, up=False)  # VK_MENU (Alt)
+            _send_vk(0x12, up=True)
+        except Exception:
+            pass
+        fg = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(wt.HWND(fg), None) if fg else 0
+        tgt_tid = user32.GetWindowThreadProcessId(wt.HWND(hwnd), None)
+        attached_fg = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(cur_tid, fg_tid, True))
+        attached_tgt = bool(tgt_tid and tgt_tid != cur_tid and user32.AttachThreadInput(cur_tid, tgt_tid, True))
+        try:
+            if user32.IsIconic(wt.HWND(hwnd)):
+                user32.ShowWindow(wt.HWND(hwnd), SW_RESTORE)
+            user32.BringWindowToTop(wt.HWND(hwnd))
+            user32.SetForegroundWindow(wt.HWND(hwnd))
+        finally:
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+            if attached_tgt:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+        time.sleep(0.05)
+        return _same_process_foreground(hwnd)
+    except Exception:
+        return False
+
+
+def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
     """Bring ANY already-open/minimized Windows desktop app to foreground in ~5 ms by process name OR title!"""
     q = (query or "").strip().lower()
     if not q:
@@ -187,14 +284,33 @@ def focus_open_window(query: str) -> tuple[bool, str]:
     needles = alias_map.get(q_norm, (q, q_norm))
 
     matches: list[tuple[int, int, str]] = []
+    cur_fg = int(user32.GetForegroundWindow() or 0)
+    dwmapi = getattr(ctypes, "windll", None)
+    dwmapi = getattr(dwmapi, "dwmapi", None) if dwmapi else None
     WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 
     def _cb(hwnd, _lp):
         if not user32.IsWindowVisible(hwnd):
             return True
+        # Skip tool windows (WS_EX_TOOLWINDOW=0x80) and DWM-cloaked background UWP/WebView windows (same filter as Alt+Tab!)
+        try:
+            if user32.GetWindowLongW(hwnd, -20) & 0x00000080:
+                return True
+            if dwmapi is not None:
+                cloaked = wt.DWORD(0)
+                if dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+                    return True
+        except Exception:
+            pass
         n = user32.GetWindowTextLengthW(hwnd)
         if n < 1 or n > 200:
             return True
+        # Skip tiny hidden/helper windows (1x1 Chromium/Qt/Electron message windows) unless iconic (minimized)
+        if not user32.IsIconic(hwnd):
+            rc = wt.RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                if (rc.right - rc.left) < 120 or (rc.bottom - rc.top) < 80:
+                    return True
         b = ctypes.create_unicode_buffer(n + 1)
         user32.GetWindowTextW(hwnd, b, n + 1)
         title = b.value.strip()
@@ -202,12 +318,17 @@ def focus_open_window(query: str) -> tuple[bool, str]:
             return True
         pname = _get_proc_name_for_hwnd(hwnd)
         p_low = re.sub(r"[\s\-_\.]+", "", pname.lower())
+        if "webview2" in p_low:
+            return True
         t_low = re.sub(r"[\s\-_\.]+", "", title.lower())
         for nd in needles:
             nd_c = re.sub(r"[\s\-_\.]+", "", nd.lower())
+            if exact and nd_c not in (p_low.removesuffix("exe"), t_low):
+                continue
             if nd_c and (nd_c in p_low or nd_c in t_low):
-                # Prefer process-name exact/substring match (score 2) over title match (score 1)
-                score = 2 if nd_c in p_low else 1
+                # Prefer exact exe match (+3), already-foreground (+2), and process match (+2) over title match (+1)
+                exact_exe = 3 if p_low.removesuffix("exe") == nd_c else (2 if nd_c in p_low else 1)
+                score = exact_exe + (2 if int(hwnd) == cur_fg else 0)
                 matches.append((score, int(hwnd), f"{pname} | {title[:40]}"))
                 break
         return True
@@ -220,27 +341,15 @@ def focus_open_window(query: str) -> tuple[bool, str]:
     if not matches:
         return False, f"未找到已打开窗口:{query}"
     matches.sort(key=lambda x: x[0], reverse=True)
-    _, hwnd, desc = matches[0]
+    last_hwnd = matches[0][1]
     try:
-        SW_RESTORE = 9
-        if user32.IsIconic(wt.HWND(hwnd)):
-            user32.ShowWindow(wt.HWND(hwnd), SW_RESTORE)
-        # Reliable Windows foreground activation even when called from background process
-        fg = user32.GetForegroundWindow()
-        cur_tid = kernel32.GetCurrentThreadId()
-        fg_tid = user32.GetWindowThreadProcessId(wt.HWND(fg), None) if fg else 0
-        tgt_tid = user32.GetWindowThreadProcessId(wt.HWND(hwnd), None)
-        if fg_tid and fg_tid != cur_tid:
-            user32.AttachThreadInput(cur_tid, fg_tid, True)
-        if tgt_tid and tgt_tid != cur_tid:
-            user32.AttachThreadInput(cur_tid, tgt_tid, True)
-        user32.BringWindowToTop(wt.HWND(hwnd))
-        user32.SetForegroundWindow(wt.HWND(hwnd))
-        if fg_tid and fg_tid != cur_tid:
-            user32.AttachThreadInput(cur_tid, fg_tid, False)
-        if tgt_tid and tgt_tid != cur_tid:
-            user32.AttachThreadInput(cur_tid, tgt_tid, False)
-        return True, desc
+        for _, hwnd, desc in matches[:4]:
+            last_hwnd = hwnd
+            if _activate_hwnd(hwnd):
+                return True, desc
+        if is_uipi_blocked(last_hwnd):
+            return False, "目标窗口以管理员权限运行，请点托盘「以管理员身份重启」后再切换"
+        return False, "窗口未切换到前台"
     except Exception as e:
         return False, f"切换窗口失败:{e}"
 
@@ -281,19 +390,94 @@ def get_window_context(include_uia: bool = False) -> dict[str, Any]:
         "screen_w": sw,
         "screen_h": sh,
         "foreground_title": fg_title,
+        "foreground_id": str(fg_hwnd),
+        "client_is_admin": is_client_admin(),
+        "uipi_blocked": is_uipi_blocked(int(fg_hwnd) if isinstance(fg_hwnd, int) else 0),
         "open_windows": wins[:14],
         "cursor_xy": [cx, cy],
     }
     if include_uia:
-        ctx["uia"] = extract_foreground_uia(max_elements=28, max_depth=16, time_budget_ms=90.0)
+        ctx["uia"] = extract_foreground_uia(max_elements=60, time_budget_ms=150.0, expected_hwnd=fg_hwnd)
     return ctx
 
 
 def _inject(count: int, inputs: Any) -> None:
     sent = user32.SendInput(count, inputs, ctypes.sizeof(INPUT))
     if sent != count:
-        admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        admin = is_client_admin()
         raise OSError(f"SendInput {sent}/{count}，客户端管理员权限={admin}。请检查目标窗口权限及输入限制。")
+
+
+_k32_err = ctypes.WinDLL("kernel32", use_last_error=True)
+_adv32_err = ctypes.WinDLL("advapi32", use_last_error=True)
+
+
+def is_client_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def is_uipi_blocked(hwnd: Any) -> bool:
+    """Detect Windows UIPI privilege boundary (non-admin client targeting an elevated window)."""
+    if not isinstance(hwnd, int) or hwnd <= 0 or is_client_admin():
+        return False
+    pid = wt.DWORD(0)
+    try:
+        user32.GetWindowThreadProcessId(wt.HWND(hwnd), ctypes.byref(pid))
+    except Exception:
+        return False
+    if not pid.value or pid.value == os.getpid():
+        return False
+    hproc = _k32_err.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not hproc:
+        return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED
+    try:
+        tok = wt.HANDLE()
+        if not _adv32_err.OpenProcessToken(hproc, 0x0008, ctypes.byref(tok)):  # TOKEN_QUERY
+            return ctypes.get_last_error() == 5
+        try:
+            elev = wt.DWORD(0)
+            sz = wt.DWORD(0)
+            if _adv32_err.GetTokenInformation(tok, 20, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(sz)):
+                return bool(elev.value)
+            return False
+        finally:
+            _k32_err.CloseHandle(tok)
+    finally:
+        _k32_err.CloseHandle(hproc)
+
+
+def _target_hwnd_for_point(px: int, py: int) -> int:
+    try:
+        hit = user32.WindowFromPoint(wt.POINT(int(px), int(py)))
+        if isinstance(hit, int) and hit > 0:
+            root = user32.GetAncestor(wt.HWND(hit), 2)  # GA_ROOT
+            return int(root) if isinstance(root, int) and root > 0 else int(hit)
+    except Exception:
+        pass
+    fg = user32.GetForegroundWindow()
+    return int(fg) if isinstance(fg, int) else 0
+
+
+def _click_mouse(
+    button: str = "left",
+    *,
+    hold_s: float = 0.042,
+    settle_s: float = 0.025,
+    check: Callable[[], None] | None = None,
+) -> None:
+    """Send a frame-safe physical mouse click (hover settle + >2-frame press hold for Qt/CEF/DirectUI/Game UIs)."""
+    if settle_s > 0:
+        time.sleep(settle_s)
+    if check:
+        check()
+    _button(button, False)
+    try:
+        time.sleep(hold_s)
+    finally:
+        _button(button, True)
 
 
 def _send_mouse(flags: int, abs_x: int = 0, abs_y: int = 0, data: int = 0) -> None:
@@ -351,8 +535,8 @@ def move_cursor_smooth(tx: int, ty: int, steps: int = 5) -> None:
 
 def press_hotkey(keys: list[str]) -> None:
     vks = [VK_MAP[k.lower().strip()] for k in keys if k.lower().strip() in VK_MAP]
-    if not vks:
-        return
+    if not vks or len(vks) != len(keys):
+        raise ValueError("无法识别快捷键")
     pressed = []
     try:
         for vk in vks:
@@ -442,37 +626,117 @@ def _execute(
     sw, sh = get_screen_size()
     details: list[str] = []
     extra_notes: list[str] = []
+    launch_hwnd = None
     try:
         for a in actions:
             gestures.check_batch()
             act = str(a.get("act", "")).lower()
+            expected = a.get("_foreground_id")
+
+            def check_target():
+                gestures.check_batch()
+
+            check_target()
+            if "target_id" in a and act != "click":
+                raise ValueError("只有单击支持指定控件")
             if act in GESTURES:
                 gestures.run(act, a)
                 details.append(act)
                 continue
             if gestures.held and act != "wait":
                 raise ValueError("Release held inputs before other desktop actions")
-            x_n = max(0, min(1000, int(a.get("x", 500))))
-            y_n = max(0, min(1000, int(a.get("y", 500))))
-            px, py = int(x_n / 1000.0 * sw), int(y_n / 1000.0 * sh)
+            if act in ("click", "double_click", "right_click", "scroll") or (
+                act == "type" and a.get("click_first", True)
+            ):
+                if "target_id" not in a and any(type(a.get(k)) is not int or not 0 <= a[k] <= 1000 for k in ("x", "y")):
+                    raise ValueError("缺少有效的目标坐标")
+            px = min(sw - 1, round(a.get("x", 0) * sw / 1000))
+            py = min(sh - 1, round(a.get("y", 0) * sh / 1000))
+
+            # First-principles Windows UIPI check: never silently drop clicks/keys on an elevated window!
+            if act in ("click", "double_click", "right_click", "scroll", "type", "hotkey", "keypad") or act in GESTURES:
+                if act in ("click", "double_click", "right_click", "scroll") or (act == "type" and a.get("click_first", True)):
+                    tgt_hwnd = _target_hwnd_for_point(px, py)
+                else:
+                    fg_now = user32.GetForegroundWindow()
+                    tgt_hwnd = int(fg_now) if isinstance(fg_now, int) else 0
+                if is_uipi_blocked(tgt_hwnd):
+                    return {
+                        "ok": False,
+                        "uipi_blocked": True,
+                        "error": "当前目标窗口以管理员权限运行，普通权限客户端的点击和按键会被 Windows 系统隔离拦截。请在右下角托盘菜单点「以管理员身份重启」后重试。",
+                    }
 
             if act == "focus_window":
                 target = str(a.get("app") or a.get("title") or a.get("label") or "").strip()
                 ok_f, desc_f = focus_open_window(target)
-                details.append(f"focus:{desc_f if ok_f else 'NOT_FOUND:' + target}")
+                if not ok_f:
+                    return {"ok": False, "error": desc_f}
+                details.append(f"focus:{desc_f}")
                 time.sleep(0.18)
             elif act == "open_app":
                 app_spec = str(a.get("app", "")).strip()
-                if not launch_known_app(app_spec):
-                    # Preserve focus-first behavior for apps outside the shortcut map.
-                    ok_f, desc_f = focus_open_window(app_spec)
-                    if ok_f:
-                        details.append(f"focus_existing:{desc_f}")
-                        time.sleep(0.16)
+                previous_hwnd = user32.GetForegroundWindow()
+                previous_title = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(previous_hwnd, previous_title, 256)
+                focused = False
+                # Grant foreground activation right BEFORE spawning a new app/URL so it doesn't open behind!
+                try:
+                    user32.AllowSetForegroundWindow(wt.DWORD(0xFFFFFFFF))
+                except Exception:
+                    pass
+                if app_spec.lower().startswith(("https://", "http://")):
+                    if not launch_known_app(app_spec):
+                        raise ValueError("网址无效")
+                    details.append("open:web")
+                else:
+                    focused, desc = focus_open_window(app_spec, exact=False)
+                    if not focused:
+                        result = launch_local_app(app_spec)
+                        if result.status != "launched":
+                            return {"ok": False, "error": result.message, "launch_status": result.status}
+                        details.append(f"launch:{result.name}")
+                    else:
+                        details.append(f"focus:{desc}")
+                # Wait briefly for newly opened window/tab to settle and bring it to front if it opened behind.
+                until = time.monotonic() + 1.5
+                while time.monotonic() < until:
+                    gestures.pause(0.12, watch_focus=False)
+                    current = user32.GetForegroundWindow()
+                    if not current:
                         continue
-                    os.startfile(app_spec)
-                details.append(f"open:{app_spec}")
-                time.sleep(0.18)
+                    title = ctypes.create_unicode_buffer(256)
+                    user32.GetWindowTextW(current, title, 256)
+                    if focused or current != previous_hwnd or (title.value and title.value != previous_title.value):
+                        gestures.pause(0.18, watch_focus=False)
+                        launch_hwnd = str(user32.GetForegroundWindow() or current)
+                        break
+                if not launch_hwnd:
+                    # If the newly launched app/tab opened in the background, actively pull it to foreground!
+                    pull_q = "浏览器" if app_spec.lower().startswith(("http://", "https://")) else app_spec
+                    ok_pull, _ = focus_open_window(pull_q, exact=False)
+                    if ok_pull:
+                        launch_hwnd = str(user32.GetForegroundWindow() or 0)
+                    else:
+                        time.sleep(0.20)
+                    details.append("launch_dispatched")
+            elif act == "keypad":
+                # Physical keystrokes for an observed numeric keypad. No arbitrary hotkeys.
+                value = a.get("text", "")
+                if not re.fullmatch(r"[0-9]{1,12}[+*/-][0-9]{1,12}", value):
+                    raise ValueError("算式格式无效")
+                operators = {"+": 0x6B, "-": 0x6D, "*": 0x6A, "/": 0x6F}
+                QwenDiveWorker._clear_keypad(check_target)
+                gestures.pause(0.025, watch_focus=False)
+                for key in [*(operators.get(c, ord(c)) for c in value), 0x0D]:
+                    check_target()
+                    _send_vk(key)
+                    try:
+                        time.sleep(0.012)
+                    finally:
+                        _send_vk(key, up=True)
+                    gestures.pause(0.025, watch_focus=False)
+                details.append("keypad")
             elif act == "bg_subtask":
                 cmd = str(a.get("cmd", "")).strip()
                 title = str(a.get("title") or a.get("label") or "后台子任务")[:36]
@@ -491,47 +755,145 @@ def _execute(
                 ms = duration_ms(act, a)
                 gestures.pause(ms / 1000, watch_focus=bool(gestures.held))
                 details.append(f"wait:{ms}ms")
+            elif act == "click_text":
+                query_txt = str(a.get("text") or a.get("label") or "").strip()
+                if not query_txt:
+                    raise ValueError("click_text 缺少目标文字")
+                occ = max(1, int(a.get("occurrence", 1) or 1))
+                hit_xy: tuple[int, int] | None = None
+                hit_src = "ocr"
+                # Fast path: check foreground UIA controls first (0ms)
+                try:
+                    uia_now = extract_foreground_uia(max_elements=60, time_budget_ms=90.0)
+                    q_low = query_txt.lower()
+                    uia_matches = [
+                        c for c in uia_now
+                        if q_low in str(c.get("n", "")).lower()
+                    ]
+                    if uia_matches:
+                        chosen = uia_matches[min(len(uia_matches) - 1, occ - 1)]
+                        hit_xy = (
+                            min(sw - 1, round(int(chosen["x"]) * sw / 1000)),
+                            min(sh - 1, round(int(chosen["y"]) * sh / 1000)),
+                        )
+                        hit_src = "uia"
+                except Exception:
+                    pass
+                # Universal visual path: native Windows WinRT OCR word-span center
+                if hit_xy is None:
+                    screen_im = ImageGrab.grab(all_screens=False)
+                    found = WIN_OCR.find_text(screen_im, query_txt, occurrence=occ, max_age_s=0.35)
+                    if found is not None:
+                        hit_xy = (found[0], found[1])
+                        hit_src = f"ocr:{found[2][:16]}"
+                # Graceful fallback to model-provided coordinates if text wasn't recognized
+                if hit_xy is None and all(isinstance(a.get(k), (int, float)) and 0 <= a[k] <= 1000 for k in ("x", "y")):
+                    hit_xy = (px, py)
+                    hit_src = "coord_fallback"
+                if hit_xy is None:
+                    return {"ok": False, "error": f"屏幕上未识别到文字「{query_txt}」，请改用坐标点击"}
+                tx, ty = hit_xy
+                if is_uipi_blocked(_target_hwnd_for_point(tx, ty)):
+                    return {
+                        "ok": False,
+                        "uipi_blocked": True,
+                        "error": "当前目标窗口以管理员权限运行，普通权限客户端的点击和按键会被 Windows 系统隔离拦截。请在右下角托盘菜单点「以管理员身份重启」后重试。",
+                    }
+                move_cursor_smooth(tx, ty)
+                btn_kind = "right" if a.get("right") else "left"
+                if a.get("double"):
+                    for idx in range(2):
+                        _click_mouse("left", hold_s=0.035, settle_s=0.025 if idx == 0 else 0.0, check=check_target)
+                        time.sleep(0.035)
+                else:
+                    _click_mouse(btn_kind, check=check_target)
+                details.append(f"click_text({query_txt[:14]}@{tx},{ty},{hit_src})")
+                time.sleep(0.06)
+            elif act == "window_op":
+                ok_w, desc_w = execute_window_op(
+                    str(a.get("op", "")),
+                    app=str(a.get("app", "")),
+                    focus_window_fn=focus_open_window,
+                    hotkey_fn=press_hotkey,
+                    user32=user32,
+                )
+                if not ok_w:
+                    return {"ok": False, "error": desc_w}
+                details.append(desc_w)
+            elif act == "browser_op":
+                ok_b, desc_b = execute_browser_op(
+                    str(a.get("op", "")),
+                    url=str(a.get("url", "")),
+                    query=str(a.get("query") or a.get("text") or ""),
+                    tab_index=int(a.get("tab_index", 0) or 0),
+                    hotkey_fn=press_hotkey,
+                    type_fn=lambda t: type_unicode_direct(t, check_target),
+                    open_url_fn=launch_known_app,
+                )
+                if not ok_b:
+                    return {"ok": False, "error": desc_b}
+                details.append(desc_b)
+            elif act == "system_op":
+                ok_s, desc_s, note_s = execute_system_op(
+                    str(a.get("op", "")),
+                    value=str(a.get("value") or a.get("text") or ""),
+                    hotkey_fn=press_hotkey,
+                    send_vk_fn=_send_vk,
+                )
+                if not ok_s:
+                    return {"ok": False, "error": desc_s}
+                if note_s:
+                    extra_notes.append(note_s)
+                details.append(desc_s)
+            elif act == "click" and "target_id" in a:
+                try:
+                    click_uia_target(a["target_id"], move_cursor_smooth, lambda up: _button("left", up), check_target)
+                    details.append("click:control")
+                except (RuntimeError, ValueError):
+                    if all(isinstance(a.get(k), (int, float)) and 0 <= a[k] <= 1000 for k in ("x", "y")):
+                        move_cursor_smooth(px, py)
+                        _click_mouse("left", check=check_target)
+                        details.append(f"click:fallback({px},{py})")
+                    else:
+                        raise
+                gestures.pause(0.09, watch_focus=False)
             elif act == "click":
                 move_cursor_smooth(px, py)
-                _send_mouse(MOUSEEVENTF_LEFTDOWN)
-                time.sleep(0.015)
-                _send_mouse(MOUSEEVENTF_LEFTUP)
+                _click_mouse("left", check=check_target)
                 details.append(f"click({px},{py})")
                 time.sleep(0.05)
             elif act == "double_click":
                 move_cursor_smooth(px, py)
-                for _ in range(2):
-                    _send_mouse(MOUSEEVENTF_LEFTDOWN)
-                    time.sleep(0.015)
-                    _send_mouse(MOUSEEVENTF_LEFTUP)
-                    time.sleep(0.03)
+                for idx in range(2):
+                    _click_mouse("left", hold_s=0.035, settle_s=0.025 if idx == 0 else 0.0, check=check_target)
+                    time.sleep(0.035)
                 details.append(f"dblclick({px},{py})")
                 time.sleep(0.06)
             elif act == "right_click":
                 move_cursor_smooth(px, py)
-                _send_mouse(MOUSEEVENTF_RIGHTDOWN)
-                time.sleep(0.015)
-                _send_mouse(MOUSEEVENTF_RIGHTUP)
+                _click_mouse("right", check=check_target)
                 details.append(f"rclick({px},{py})")
                 time.sleep(0.06)
             elif act == "type":
                 click_first = bool(a.get("click_first", True))
-                if click_first and (x_n != 500 or y_n != 500):
+                if click_first:
                     move_cursor_smooth(px, py)
-                    _send_mouse(MOUSEEVENTF_LEFTDOWN)
-                    time.sleep(0.015)
-                    _send_mouse(MOUSEEVENTF_LEFTUP)
-                    time.sleep(0.04)
+                    _click_mouse("left", check=check_target)
+                    # Allow modern React/Vue/contenteditable web editors (~100ms) to acquire focus before typing
+                    time.sleep(0.10)
+                check_target()
                 if a.get("clear"):
                     press_hotkey(["ctrl", "a"])
                     time.sleep(0.02)
+                    check_target()
                     press_hotkey(["backspace"])
                     time.sleep(0.02)
                 txt = str(a.get("text", ""))
                 if txt:
-                    type_unicode_direct(txt, gestures.check_batch)
+                    type_unicode_direct(txt, check_target)
                     time.sleep(0.025)
                 if a.get("press_enter"):
+                    check_target()
                     press_hotkey(["enter"])
                     time.sleep(0.04)
                 details.append(f"type:{txt[:20]!r}")
@@ -542,19 +904,24 @@ def _execute(
                 time.sleep(0.06)
             elif act == "scroll":
                 move_cursor_smooth(px, py, steps=3)
+                check_target()
                 dy = int(a.get("dy", -400))
                 _send_mouse(MOUSEEVENTF_WHEEL, data=ctypes.c_uint32(dy).value)
                 details.append(f"scroll:{dy}")
+            else:
+                raise ValueError("未知桌面操作")
                 time.sleep(0.06)
 
     finally:
         gestures.release_all()
     time.sleep(0.22)
+    context = get_window_context(include_uia=True)
     return {
         "ok": True,
+        "verified": True,
         "detail": ", ".join(details),
         "memory_notes": " | ".join(extra_notes),
-        "win_ctx": get_window_context(include_uia=True),
+        "win_ctx": context,
     }
 
 
@@ -564,6 +931,7 @@ class InstantWindowsSpeaker:
         self._on_state = on_state_cb
         self._q: queue.Queue[tuple[str, str]] = queue.Queue()
         self._voice: Any = None
+        self._stop_playback = threading.Event()
         self._speaking = False
         threading.Thread(target=self._run_sta, daemon=True).start()
 
@@ -598,10 +966,17 @@ class InstantWindowsSpeaker:
                     self._speaking = False
                     self._on_state(False)
             elif cmd == "speak" and text:
+                self._stop_playback.clear()
                 self._speaking = True
                 self._on_state(True)
                 try:
-                    self._voice.Speak(text, 2)
+                    # SAPI is owned by this COM apartment. An interrupt must not wait
+                    # behind synchronous speech or invoke a COM object on the mic thread.
+                    self._voice.Speak(text, 1 | 2 | 16)
+                    while not self._voice.WaitUntilDone(25):
+                        if self._stop_playback.is_set():
+                            self._voice.Speak("", 1 | 2)
+                            break
                 except Exception:
                     pass
                 finally:
@@ -617,11 +992,7 @@ class InstantWindowsSpeaker:
                 self._q.get_nowait()
             except queue.Empty:
                 break
-        if self._voice is not None:
-            try:
-                self._voice.Speak("", 1 | 2)
-            except Exception:
-                pass
+        self._stop_playback.set()
         self._q.put(("stop", ""))
 
 
@@ -1127,7 +1498,10 @@ class QwenDiveWorker(QtCore.QObject):
         self.token = token
         self.overlay = overlay
         self.session_id = "qd-" + uuid.uuid4().hex[:10]
-        self.out_q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=150)
+        self.out_q: queue.Queue[tuple[int, dict[str, Any]]] = queue.Queue(maxsize=150)
+        self._speech_lock = threading.Lock()
+        self._speech_epoch = 0
+        self._awaiting_stop = False
         self.abort_ev = threading.Event()
         self._batch_id: str | None = None
         self.session_active = threading.Event()  # DEFAULT OFF (Privacy Tray Standby!)
@@ -1147,14 +1521,16 @@ class QwenDiveWorker(QtCore.QObject):
         self._main_loop: asyncio.AbstractEventLoop | None = None
         self._video_loop: asyncio.AbstractEventLoop | None = None
         self.mic_stream_open = False
-        self._asr_q: queue.Queue[tuple[np.ndarray, float]] = queue.Queue(maxsize=32)
+        self._asr_q: queue.Queue[tuple[int, np.ndarray, float]] = queue.Queue(maxsize=32)
 
         self.memory = LocalMemoryStore()
+        self.feedback = FeedbackStore()
+        self._utterances: dict[str, str] = {}
+        self._gateway_launch = False
         self.edge_asr = LocalSenseVoiceEngine()
         self.local_vad = LocalSileroVAD()
         self.speaker = InstantWindowsSpeaker(self._on_speaker_state)
         self.subtasks = BackgroundSubtaskRunner(self._on_subtask_done)
-        self._last_user_text = ""
 
     def maybe_speak(self, text: str) -> None:
         """Speak aloud ONLY if user explicitly enabled voice replies; default is SILENT visual feedback!"""
@@ -1177,6 +1553,7 @@ class QwenDiveWorker(QtCore.QObject):
 
     def set_active(self, active: bool) -> None:
         if active:
+            prewarm_app_catalog()
             self.session_active.set()
             self.sig_state.emit("listening", "连接中...")
             self.enqueue(
@@ -1189,16 +1566,12 @@ class QwenDiveWorker(QtCore.QObject):
             )
         else:
             self.session_active.clear()
-            self.abort_ev.set()
+            self._invalidate_speech()
+            self.feedback.reset_context()
             self.speaker.stop()
             self.subtasks.cancel_all()
             self.sig_clear_approval.emit()
             self.sig_rms.emit(0.0)
-            while not self.out_q.empty():
-                try:
-                    self.out_q.get_nowait()
-                except queue.Empty:
-                    break
             if self._ff_proc is not None:
                 try:
                     self._ff_proc.terminate()
@@ -1232,34 +1605,62 @@ class QwenDiveWorker(QtCore.QObject):
         threading.Thread(target=self._run_hotkey_watcher, daemon=True).start()
 
     def _run_asr_worker(self) -> None:
-        """Ordered continuous full-duplex ASR queue — guarantees zero dropped/out-of-order sentences while executing!"""
+        """Process completed utterances in order, discarding any superseded by Stop."""
         while not self._stop_all:
             try:
-                audio_f32, peak_r = self._asr_q.get(timeout=0.2)
+                epoch, audio_f32, peak_r = self._asr_q.get(timeout=0.2)
             except queue.Empty:
                 continue
-            if not self.session_active.is_set():
+            if not self.is_active or epoch != self._speech_epoch:
                 continue
             try:
-                self._process_local_utterance(audio_f32, peak_r)
+                self._process_local_utterance(audio_f32, peak_r, epoch)
             except Exception as e:
                 self.sig_log.emit(f"[ASR异常] {e}")
 
-    def enqueue(self, item: dict[str, Any]) -> None:
-        try:
-            self.out_q.put_nowait(item)
-        except queue.Full:
-            pass
+    def enqueue(self, item: dict[str, Any], *, epoch: int | None = None) -> None:
+        with self._speech_lock:
+            if epoch is not None and (epoch != self._speech_epoch or not self.is_active):
+                return
+            try:
+                self.out_q.put_nowait((self._speech_epoch, item))
+            except queue.Full:
+                return
+
+    def _invalidate_speech(self, *, notify: bool = False, epoch: int | None = None) -> bool:
+        """Fence queued, currently transcribing and already dequeued audio/messages."""
+        with self._speech_lock:
+            if epoch is not None and epoch != self._speech_epoch:
+                return False
+            self._speech_epoch += 1
+            self.abort_ev.set()
+            self._utterances.clear()
+            # Preserve configuration across a stop, never an old approval or command.
+            config = {}
+            for pending in (self._asr_q, self.out_q):
+                while True:
+                    try:
+                        item = pending.get_nowait()
+                    except queue.Empty:
+                        break
+                    if pending is self.out_q and item[1].get("type") == "config":
+                        config.update(item[1])
+            self._awaiting_stop = notify and self._main_ws is not None
+            if notify:
+                self.out_q.put_nowait((self._speech_epoch, {"type": "manual_barge_in"}))
+            if self.is_active and config:
+                self.out_q.put_nowait((self._speech_epoch, config))
+            return True
 
     def _cancel_batch(self, req_id: str) -> None:
         if req_id and self._batch_id == req_id:
             self.abort_ev.set()
 
-    def trigger_stop(self) -> None:
-        self.abort_ev.set()
+    def trigger_stop(self, *, epoch: int | None = None) -> None:
+        if not self._invalidate_speech(notify=True, epoch=epoch):
+            return
         self.speaker.stop()
         self.sig_clear_approval.emit()
-        self.enqueue({"type": "manual_barge_in"})
         self.sig_state.emit("listening", "聆听中")
 
     def reset_adaptive_voiceprint(self) -> None:
@@ -1271,6 +1672,20 @@ class QwenDiveWorker(QtCore.QObject):
         self.edge_asr.voiceprint.enabled = not self.edge_asr.voiceprint.enabled
         self.sig_voiceprint_status.emit(self.edge_asr.voiceprint.enabled, self.edge_asr.voiceprint.status_label)
         self.sig_log.emit(f"🔐 自适应声纹锁：{self.edge_asr.voiceprint.status_label}")
+
+    _keypad_escape = threading.Lock()
+
+    @staticmethod
+    def _clear_keypad(check: Callable[[], None]) -> None:
+        # Serialize only our own Escape pulse with polling. A physical key held
+        # afterward is still detected; there is no blanket debounce interval.
+        with QwenDiveWorker._keypad_escape:
+            check()
+            _send_vk(0x1B)
+            try:
+                time.sleep(0.012)
+            finally:
+                _send_vk(0x1B, up=True)
 
     def _run_hotkey_watcher(self) -> None:
         """Global shortcuts while Active:
@@ -1289,7 +1704,8 @@ class QwenDiveWorker(QtCore.QObject):
                 prev_esc = False
                 prev_alt_d = False
                 continue
-            esc_down = bool(user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+            with self._keypad_escape:
+                esc_down = bool(user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000)
             if esc_down and not prev_esc:
                 t = time.perf_counter()
                 if self.overlay.draw_mode or self.overlay.has_user_strokes():
@@ -1306,14 +1722,19 @@ class QwenDiveWorker(QtCore.QObject):
             prev_alt_d = alt_d_down
             time.sleep(0.03)
 
-    def _process_local_utterance(self, audio_f32: np.ndarray, rms_peak: float) -> None:
+    def _process_local_utterance(self, audio_f32: np.ndarray, rms_peak: float,
+                                 epoch: int | None = None) -> None:
         """P0+P1 Full-Duplex Edge Pipeline (runs continuously even while actions execute!):
           1. Adaptive 3-Zone CAM++ Voiceprint (~50 ms) -> blocks clear strangers/TV, never rigidly locks out owner!
           2. Local SenseVoice-Small int8 -> ASR + AED (BGM/Laughter/Cough filter)
           3. Local Zero-LLM Everyday Shortcuts (<20 ms) -> instant OS execution + confirms owner voiceprint!
           4. Otherwise sends ~150-byte UTF-8 JSON with `utt_id` to `01` Qwen4-35B (queued seamlessly if busy!).
         """
+        if epoch is None:
+            epoch = self._speech_epoch
         et = self.edge_asr.transcribe_and_verify(audio_f32, 16000, is_partial=False)
+        if not self.is_active or epoch != self._speech_epoch:
+            return
         txt = et.text.strip()
         low = txt.lower()
         has_wake = any(w in low for w in ("qwendive", "skydive", "千跃", "问跃", "天问", "小云", "助手"))
@@ -1332,6 +1753,23 @@ class QwenDiveWorker(QtCore.QObject):
         if not txt:
             return
 
+        eligible = self.listen_mode != "wake" or has_wake
+        signal = self.feedback.observe(txt) if eligible else ""
+        if signal == "pure":
+            if self.active_lanes_count or self.ai_playing:
+                self.trigger_stop(epoch=epoch)
+            self.sig_state.emit("listening", "收到反馈")
+            return
+        if signal == "mixed":
+            txt = command_after_feedback(txt)
+            if has_wake and self.listen_mode == "wake" and not any(
+                word in txt.lower() for word in ("qwendive", "skydive", "千跃", "问跃", "天问", "小云", "助手")
+            ):
+                txt = "千跃，" + txt
+        # Stop is processed on-device first, including when only TTS is active.
+        if is_stop_intent(txt):
+            self.trigger_stop(epoch=epoch)
+            return
         utt_id = uuid.uuid4().hex[:8]
         # Stash owner embedding candidate (will auto-learn ONLY once confirmed as a real command!)
         if et.embedding is not None and rms_peak >= 0.022:
@@ -1342,22 +1780,44 @@ class QwenDiveWorker(QtCore.QObject):
         )
 
         # 3. Local <20 ms Everyday Shortcut check
-        if self.listen_mode != "wake" or has_wake:
-            sc = try_execute_local_shortcut(txt, annotate_only=self.annotate_only)
-            if sc.matched:
-                if self.edge_asr.voiceprint.confirm_owner_utterance(utt_id):
-                    self.sig_voiceprint_status.emit(True, self.edge_asr.voiceprint.status_label)
-                self.sig_state.emit("acting", f"[{sc.elapsed_ms:.0f}ms] {sc.label}")
-                self.sig_log.emit(f"⚡ [本地快捷 {sc.elapsed_ms:.1f}ms · 0大模型] {sc.label}")
-                fg = get_window_context(include_uia=False).get("foreground_title", "")
-                self.memory.record(fg_window=fg, user_text=txt, ai_reply=sc.speak, actions_summary=sc.label, mode="shortcut")
-                self.maybe_speak(sc.speak)
-                self.sig_state.emit("listening", "聆听中")
-                return
+        # Connected application launches use the same exclusive queue as other desktop input.
+        # Keep offline shortcuts available without bypassing approval or an active batch.
+        sc = None
+        if (eligible and not self.annotate_only and self.safety_mode != "strict"
+                and not self.active_lanes_count and not self.overlay.has_user_strokes()
+                and not (self._gateway_launch and parse_open_request(txt))
+                and _input_lock.acquire(blocking=False)):
+            try:
+                if epoch != self._speech_epoch or not self.is_active:
+                    return
+                sc = try_execute_local_shortcut(txt)
+            finally:
+                _input_lock.release()
+        if epoch != self._speech_epoch or not self.is_active:
+            return
+        if sc and sc.matched:
+            if sc.launch:
+                self.feedback.outcome("launch", "ok" if sc.launch.status == "launched" else sc.launch.status)
+            else:
+                self.feedback.outcome("shortcut", "ok")
+            if self.edge_asr.voiceprint.confirm_owner_utterance(utt_id):
+                self.sig_voiceprint_status.emit(True, self.edge_asr.voiceprint.status_label)
+            self.sig_state.emit("acting", f"[{sc.elapsed_ms:.0f}ms] {sc.label}")
+            self.sig_log.emit(f"⚡ [本地快捷 {sc.elapsed_ms:.1f}ms · 0大模型] {sc.label}")
+            fg = get_window_context(include_uia=False).get("foreground_title", "")
+            self.memory.record(fg_window=fg, user_text=txt, ai_reply=sc.speak, actions_summary=sc.label, mode="shortcut")
+            self.maybe_speak(sc.speak)
+            self.sig_state.emit("listening", sc.speak or sc.label)
+            return
 
         # Send the transcript, UI context and recent activity without microphone audio.
-        self._last_user_text = txt
         ctx = get_window_context(include_uia=True)
+        with self._speech_lock:
+            if epoch != self._speech_epoch or not self.is_active:
+                return
+            self._utterances[utt_id] = txt
+            if len(self._utterances) > 64:
+                self._utterances.pop(next(iter(self._utterances)), None)
         payload: dict[str, Any] = {
             "type": "local_transcript",
             "utt_id": utt_id,
@@ -1377,7 +1837,7 @@ class QwenDiveWorker(QtCore.QObject):
             payload["draw_overlay_b64"] = b64_ink
             self.sig_log.emit(f"✏️ 已叠加 {len(strokes)} 笔手绘红圈并发送至 Qwen4-35B")
 
-        self.enqueue(payload)
+        self.enqueue(payload, epoch=epoch)
 
     def _run_local_edge_mic(self) -> None:
         """TRUE Full-Duplex On-Device VAD + Continuous Recording Loop:
@@ -1396,37 +1856,51 @@ class QwenDiveWorker(QtCore.QObject):
             active_until = [0.0]
             last_partial_t = [0.0]
             barge_frames = [0]
+            capture_epoch = self._speech_epoch
+            discard_until = 0.0
             self.local_vad.reset()
 
-            def _dispatch_final(chunks: list[np.ndarray], peak_r: float) -> None:
+            def _dispatch_final(chunks: list[np.ndarray], peak_r: float, epoch: int) -> None:
                 audio_f32 = np.concatenate(chunks).astype(np.float32)
                 try:
-                    self._asr_q.put_nowait((audio_f32, peak_r))
+                    if self.is_active and epoch == self._speech_epoch:
+                        self._asr_q.put_nowait((epoch, audio_f32, peak_r))
                 except queue.Full:
-                    pass
+                    self.sig_caption.emit("语音处理繁忙，请再说一次")
 
             last_partial_sent = [""]
 
-            def _dispatch_partial(chunks: list[np.ndarray]) -> None:
+            def _dispatch_partial(chunks: list[np.ndarray], epoch: int) -> None:
                 if not self.edge_asr.ready:
                     return
                 audio_f32 = np.concatenate(chunks).astype(np.float32)
 
                 def _run_p():
                     et = self.edge_asr.transcribe_and_verify(audio_f32, 16000, is_partial=True)
+                    if not self.is_active or epoch != self._speech_epoch:
+                        return
                     if et.text and not et.is_non_speech_event:
                         self.sig_partial.emit(et.text)
-                        if any(k in et.text for k in ("停一下", "暂停", "立刻停", "别点", "停止", "取消")):
-                            self.trigger_stop()
+                        if is_stop_intent(et.text, partial=True):
+                            self.trigger_stop(epoch=epoch)
+                            return
+                        if feedback_signal(et.text) == "pure":
                             return
                         if len(et.text) >= 3 and et.text != last_partial_sent[0]:
                             last_partial_sent[0] = et.text
-                            self.enqueue({"type": "local_transcript_partial", "text": et.text})
+                            self.enqueue({"type": "local_transcript_partial", "text": et.text}, epoch=epoch)
 
                 threading.Thread(target=_run_p, daemon=True).start()
 
             def _cb(indata, frames, _t, status):
-                if (not self.session_active.is_set()) or self.mic_muted:
+                nonlocal capture_epoch, discard_until
+                epoch = self._speech_epoch
+                if not self.is_active or self.mic_muted or capture_epoch != epoch:
+                    # Ignore the rest of an utterance interrupted in the middle.
+                    if in_utt[0]:
+                        discard_until = time.perf_counter() + 0.20
+                    capture_epoch = epoch
+                    last_partial_sent[0] = ""
                     pre_roll.clear()
                     utt_chunks.clear()
                     in_utt[0] = False
@@ -1435,7 +1909,8 @@ class QwenDiveWorker(QtCore.QObject):
                     active_until[0] = 0.0
                     barge_frames[0] = 0
                     self.sig_rms.emit(0.0)
-                    return
+                    if not self.is_active or self.mic_muted:
+                        return
 
                 f32 = indata[:, 0].astype(np.float32) / 32768.0
                 rms = float(np.sqrt(np.mean(f32 * f32) + 1e-12))
@@ -1460,13 +1935,19 @@ class QwenDiveWorker(QtCore.QObject):
                 # Always feed EVERY 512-sample frame to Silero VAD so its RNN state never starves!
                 vad_sp = self.local_vad.is_speech_frame(f32)
                 is_sp = (vad_sp and rms > 0.007) or (rms > 0.022)
+                if now < discard_until:
+                    if is_sp:
+                        discard_until = now + 0.20
+                    return
                 if is_sp or (in_utt[0] and rms > 0.012):
                     if not in_utt[0]:
                         in_utt[0] = True
                         speech_frames[0] = 0
                         utt_rms_peak[0] = rms
                         last_partial_t[0] = now
-                        self.sig_state.emit("user_speaking", "正在记录你说...")
+                        if self.ai_playing and self.duplex_always_listen:
+                            self.speaker.stop()
+                        self.sig_state.emit("user_speaking", "正在听…")
                         utt_chunks.extend(pre_roll)
                         pre_roll.clear()
                     if rms > utt_rms_peak[0]:
@@ -1476,7 +1957,7 @@ class QwenDiveWorker(QtCore.QObject):
                     utt_chunks.append(f32.copy())
                     if speech_frames[0] >= 12 and (now - last_partial_t[0]) >= 0.35:
                         last_partial_t[0] = now
-                        _dispatch_partial(list(utt_chunks))
+                        _dispatch_partial(list(utt_chunks), epoch)
                 elif in_utt[0] and now <= active_until[0]:
                     utt_chunks.append(f32.copy())
                 else:
@@ -1489,7 +1970,7 @@ class QwenDiveWorker(QtCore.QObject):
                         speech_frames[0] = 0
                         utt_rms_peak[0] = 0.0
                         if sf >= 4:
-                            _dispatch_final(done_chunks, peak_r)
+                            _dispatch_final(done_chunks, peak_r, epoch)
                         else:
                             self.sig_state.emit("listening", "聆听中")
                     pre_roll.append(f32.copy())
@@ -1533,7 +2014,9 @@ class QwenDiveWorker(QtCore.QObject):
                             try:
                                 ctx = await asyncio.to_thread(get_window_context, tick % 3 == 0)
                                 fg = ctx.get("foreground_title", "")
-                                if fg != last_fg or tick % 4 == 0:
+                                if fg != last_fg or tick % 3 == 0:
+                                    if "uia" not in ctx:
+                                        ctx = await asyncio.to_thread(get_window_context, True)
                                     last_fg = fg
                                     await vws.send(json.dumps({"type": "win_ctx", "win_ctx": ctx}, ensure_ascii=False))
                                 tick += 1
@@ -1618,11 +2101,13 @@ class QwenDiveWorker(QtCore.QObject):
                     async def _sender():
                         while not self._stop_all and self.session_active.is_set():
                             try:
-                                item = await asyncio.to_thread(self.out_q.get, True, 0.15)
+                                epoch, item = await asyncio.to_thread(self.out_q.get, True, 0.15)
                             except queue.Empty:
                                 continue
                             if not self.session_active.is_set():
                                 break
+                            if epoch != self._speech_epoch and item.get("type") != "config":
+                                continue
                             await ws.send(json.dumps(item, ensure_ascii=False))
 
                     stask = asyncio.create_task(_sender())
@@ -1633,6 +2118,7 @@ class QwenDiveWorker(QtCore.QObject):
                             msg = json.loads(raw)
                             mtype = msg.get("type", "")
                             if mtype == "ready":
+                                self._gateway_launch = bool(msg.get("local_app_routing"))
                                 if "max_lanes" in msg:
                                     self.max_lanes = int(msg["max_lanes"])
                                     self.sig_lanes.emit(0, self.max_lanes, [])
@@ -1648,7 +2134,7 @@ class QwenDiveWorker(QtCore.QObject):
                                 self.sig_state.emit("listening", "聆听中")
                                 n_back = msg.get("vllm_backends", 1)
                                 self.sig_log.emit(
-                                    f"已连接 QwenDive 多路全双工大脑 ({self.max_lanes}路并发 · {n_back}个vLLM后端)"
+                                    f"已连接 QwenDive 服务 ({self.max_lanes}路并发 · {n_back}个vLLM后端)"
                                 )
                             elif mtype == "lane_status":
                                 act_n = int(msg.get("active_count", 0))
@@ -1692,22 +2178,29 @@ class QwenDiveWorker(QtCore.QObject):
                                 )
                                 if co_txt and not is_stream:
                                     self.sig_log.emit(f"✦ [{co_title}] {co_txt}")
+                            elif mtype == "quality_event":
+                                if msg.get("outcome") in {"unverified", "speech"}:
+                                    self.feedback.record(msg["outcome"])
                             elif mtype == "steering_ack":
                                 stxt = str(msg.get("text", "")).strip()
                                 early_tag = "句中提前" if msg.get("early") else "实时"
-                                self.sig_caption.emit(f"🧭 {early_tag}纠偏: {stxt[:14]}")
+                                self.sig_caption.emit(f"收到 · {stxt[:16]}")
                                 self.sig_log.emit(f"🧭 [{early_tag}纠偏注入下一步] {stxt}")
                             elif mtype == "capture_now":
+                                epoch = self._speech_epoch
                                 b64, _ = await asyncio.to_thread(capture_frame_with_user_ink, [])
                                 ctx = await asyncio.to_thread(get_window_context, True)
-                                self.enqueue({"type": "frame", "image_b64": b64, "win_ctx": ctx})
+                                self.enqueue({"type": "frame", "image_b64": b64, "win_ctx": ctx}, epoch=epoch)
                             elif mtype == "exec_batch":
                                 rid = msg.get("req_id", "")
                                 acts = msg.get("actions") or []
                                 mode_tag = str(msg.get("mode", "fast"))
-                                self.abort_ev.set()
-                                self.abort_ev = threading.Event()
-                                self._batch_id = rid
+                                with self._speech_lock:
+                                    if self._awaiting_stop or not self.is_active:
+                                        continue  # Already in transit before the gateway saw Stop.
+                                    self.abort_ev.set()
+                                    self.abort_ev = threading.Event()
+                                    self._batch_id = rid
 
                                 async def _run_exec(
                                     req_id: str = rid,
@@ -1717,18 +2210,24 @@ class QwenDiveWorker(QtCore.QObject):
                                     abort: threading.Event = self.abort_ev,
                                     received: float = time.monotonic(),
                                     budget: int = msg.get("budget_ms", MAX_BATCH_MS),
+                                    request_text: str = self._utterances.get(msg.get("utt_id", ""), ""),
                                 ) -> None:
                                     res = await asyncio.to_thread(
                                         execute_action_batch, actions, abort, self.subtasks, self.memory,
                                         budget_ms=budget, received_at=received,
                                     )
+                                    if not self.is_active or sock is not self._main_ws:
+                                        return
+                                    self.feedback.batch(actions, res)
+                                    if res.get("launch_status") in {"ambiguous", "not_found"}:
+                                        self.sig_callout.emit(500, 250, "本机应用", res["error"], False, 12000, "local-app", False)
                                     # Persist trace to local SQLite episodic memory
                                     try:
                                         fg = (res.get("win_ctx") or {}).get("foreground_title", "")
                                         im = await asyncio.to_thread(ImageGrab.grab, all_screens=False)
                                         self.memory.record(
                                             fg_window=fg,
-                                            user_text=self._last_user_text,
+                                            user_text=request_text,
                                             actions_summary=str(res.get("detail", "")),
                                             mode=mtg,
                                             pil_frame=im.convert("RGB"),
@@ -1748,7 +2247,12 @@ class QwenDiveWorker(QtCore.QObject):
                             elif mtype == "approval_closed":
                                 self.sig_clear_approval.emit()
                             elif mtype == "barge_in":
-                                self.abort_ev.set()
+                                if msg.get("reason") == "user_esc":
+                                    # Acknowledging a local stop must not discard the next sentence.
+                                    self._awaiting_stop = False
+                                    self.abort_ev.set()
+                                elif not self._awaiting_stop:
+                                    self._invalidate_speech()
                                 self.speaker.stop()
                                 self.sig_clear_approval.emit()
                             elif mtype == "speak_text":
@@ -1761,9 +2265,10 @@ class QwenDiveWorker(QtCore.QObject):
                                     else:
                                         self.sig_state.emit("listening", txt)
                                         self.sig_log.emit(f"[QwenDive 回复 · 静音模式] {txt}")
-                                    if self._last_user_text:
+                                    request_text = self._utterances.get(msg.get("utt_id", ""), "")
+                                    if request_text:
                                         fg = get_window_context(include_uia=False).get("foreground_title", "")
-                                        self.memory.record(fg_window=fg, user_text=self._last_user_text, ai_reply=txt, mode="qa")
+                                        self.memory.record(fg_window=fg, user_text=request_text, ai_reply=txt, mode="qa")
                             elif mtype == "command_confirmed":
                                 uid = str(msg.get("utt_id", ""))
                                 if uid and self.edge_asr.voiceprint.confirm_owner_utterance(uid):
@@ -1772,12 +2277,15 @@ class QwenDiveWorker(QtCore.QObject):
                             elif mtype == "queued":
                                 qtxt = str(msg.get("text", "")).strip()
                                 qlen = int(msg.get("queue_len", 1))
-                                self.sig_caption.emit(f"📝 已记录(+{qlen}): {qtxt[:12]}")
-                                self.sig_log.emit(f"📝 [全双工排队 #{qlen}] 执行中已记录下一句：{qtxt}")
+                                self.sig_caption.emit(f"接下来 · {qtxt[:16]}")
+                                self.sig_log.emit(f"📝 [待办 #{qlen}] 执行中已记录下一句：{qtxt}")
                             elif mtype == "ignored":
                                 self.sig_ignored.emit(str(msg.get("text", "")), str(msg.get("reason", "旁白")))
                     finally:
                         self.abort_ev.set()
+                        self._awaiting_stop = False
+                        self._gateway_launch = False
+                        self.active_lanes_count = 0
                         stask.cancel()
                         self._main_ws = None
             except Exception:
@@ -1852,7 +2360,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         lay.setSpacing(8)
 
         top = QtWidgets.QHBoxLayout()
-        hdr = QtWidgets.QLabel("QwenDive (千跃) · 端侧声纹 + 全双工桌面副驾驶")
+        hdr = QtWidgets.QLabel("QwenDive (千跃) · 桌面助手")
         hdr.setStyleSheet("font: 700 13.5px 'Microsoft YaHei UI'; color: #38BDF8;")
         self.badge = QtWidgets.QLabel("● 待机中 (已关麦/已关屏)")
         self.badge.setStyleSheet("font: 600 11.5px 'Microsoft YaHei UI'; color: #94A3B8;")
@@ -2011,12 +2519,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
         self._position_top_center()
         self._refresh_sub_info()
-        self.console.append_log("QwenDive (千跃) 已在右下角待机（默认静音回复 · 自适应声纹免录入 · 执行中持续全双工记录）。")
+        self.console.append_log("QwenDive (千跃) 已在右下角待机（默认静音回复 · 自适应声纹免录入 · 操作中可以继续说话）。")
 
     def _refresh_sub_info(self):
         vp_str = self.worker.edge_asr.voiceprint.status_label
         tts_str = "语音播报:开" if self.worker.voice_reply_enabled else "静音"
-        mic_str = "全双工麦:开" if self.worker.duplex_always_listen else "防回声"
+        mic_str = "耳机模式" if self.worker.duplex_always_listen else "防回声"
         self.console.sub_info.setText(
             f"自动并发:{self.worker.active_lanes_count}/{self.worker.max_lanes}路 · {tts_str} · {mic_str} · 声纹:{vp_str} · 记忆:{self.worker.memory.count()}条"
         )
@@ -2035,11 +2543,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         tmenu.addAction("✏️ 屏幕画笔圈选 (Alt+D)").triggered.connect(self.toggle_draw_mode)
         tmenu.addAction("🎯 悬浮球回顶部居中").triggered.connect(self.recenter_top)
         tmenu.addAction("📊 打开后台控制台").triggered.connect(self._show_console)
+        tmenu.addAction("本机反馈记录…").triggered.connect(self._show_feedback)
         tmenu.addSeparator()
         self._tray_tts_act = tmenu.addAction("🔇 语音播报：已关闭(默认不说话 · 点此开启)")
         self._tray_tts_act.triggered.connect(self._toggle_voice_reply)
         self._tray_duplex_act = tmenu.addAction(
-            f"🎧 耳机真全双工麦：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
+            f"🎧 耳机模式：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
         )
         self._tray_duplex_act.triggered.connect(self._toggle_duplex_mic)
         self._tray_lanes_act = tmenu.addAction(f"🔀 自动并发上限：{self.worker.max_lanes} 路 (自动按需扩容)")
@@ -2051,6 +2560,11 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         tmenu.addAction("🔄 重置自适应声纹").triggered.connect(self.worker.reset_adaptive_voiceprint)
         self._tray_ann_act = tmenu.addAction("⭕ 仅画圈指路 (不碰鼠标)")
         self._tray_ann_act.triggered.connect(self._toggle_annotate)
+        if is_client_admin():
+            adm_act = tmenu.addAction("🛡️ 权限：管理员模式（可控制管理员窗口）")
+            adm_act.setEnabled(False)
+        else:
+            tmenu.addAction("🛡️ 以管理员身份重启（控制管理员/游戏平台窗口）").triggered.connect(self.relaunch_as_admin)
         tmenu.addSeparator()
         tmenu.addAction("✕ 退出 QwenDive").triggered.connect(self.quit_app)
         self.tray.setContextMenu(tmenu)
@@ -2071,11 +2585,11 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
     def _toggle_duplex_mic(self):
         self.worker.duplex_always_listen = not self.worker.duplex_always_listen
         self._tray_duplex_act.setText(
-            f"🎧 耳机真全双工麦：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
+            f"🎧 耳机模式：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
         )
         self._refresh_sub_info()
         self.console.append_log(
-            "🎧 已开启耳机真全双工麦：播报期间保持正常音量收音，可边听边问触发多路并行！"
+            "🎧 已开启耳机模式：播报期间保持正常音量收音，可边听边问触发多路并行！"
             if self.worker.duplex_always_listen
             else "🛡️ 已切回扬声器防回声模式（播报期间需提高音量打断）。"
         )
@@ -2088,7 +2602,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.worker.enqueue({"type": "config", "max_lanes": nxt})
         self._tray_lanes_act.setText(f"🔀 自动并发上限：{nxt} 路 (自动按需扩容)")
         self._refresh_sub_info()
-        self.console.append_log(f"🔀 已调整自动全双工并发上限 -> {nxt} 路（默认自动按需扩容）")
+        self.console.append_log(f"🔀 已调整并发上限 -> {nxt} 路（默认自动按需扩容）")
         if self.worker.is_active:
             self._on_caption(f"⚡ 自动并发上限: {nxt} 路")
 
@@ -2097,10 +2611,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.worker.max_lanes = max_lanes
         self._tray_lanes_act.setText(f"🔀 自动并发上限：{max_lanes} 路 (自动按需扩容)")
         self._refresh_sub_info()
-        if active_count >= 2:
-            tags = " · ".join(f"{l.get('lane_id','').split('-')[0]}:{l.get('status','')[:4]}" for l in lanes[:3])
-            self.status_lbl.setText(f"⚡ {active_count}/{max_lanes}并发 {tags}"[:24])
-            self.pill.adjustSize()
 
     def set_session_active(self, active: bool):
         if active:
@@ -2152,6 +2662,11 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.toggle_session()
         elif reason == QtWidgets.QSystemTrayIcon.DoubleClick:
             self._show_console()
+
+    def _show_feedback(self):
+        dialog = FeedbackDialog(self.worker.feedback, self)
+        dialog.exec_()
+        dialog.deleteLater()
 
     def _show_console(self):
         self.console.show()
@@ -2248,9 +2763,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_draw = menu.addAction("✏️ 屏幕红笔圈选 (Alt+D)")
         act_center = menu.addAction("🎯 回到顶部居中")
         act_console = menu.addAction("📊 打开后台控制台")
+        act_feedback = menu.addAction("本机反馈记录…")
         menu.addSeparator()
         act_tts = menu.addAction("🔊 关闭语音播报(切回静音)" if self.worker.voice_reply_enabled else "🔇 开启语音播报(默认静音)")
-        act_duplex = menu.addAction("🎧 关闭耳机全双工麦" if self.worker.duplex_always_listen else "🎧 开启耳机真全双工麦(边听边问)")
+        act_duplex = menu.addAction("🎧 关闭耳机模式" if self.worker.duplex_always_listen else "🎧 开启耳机模式(边听边问)")
         act_lanes = menu.addAction(f"🔀 自动并发上限：{self.worker.max_lanes} 路 → 调整(8/6/4/2)")
         act_listen = menu.addAction(
             {"smart": "🧠 触发：智能辨别 → 切唤醒词", "wake": "🔔 触发：唤醒词 → 切自由全听", "always": "⚡ 触发：自由全听 → 切智能辨别"}[self.worker.listen_mode]
@@ -2258,6 +2774,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_vp = menu.addAction(f"🔐 自适应声纹({self.worker.edge_asr.voiceprint.status_label}) · 点击开关")
         act_ann = menu.addAction("🎯 切回实控电脑" if self.worker.annotate_only else "⭕ 仅画圈指路 (不碰鼠标)")
         act_safe = menu.addAction("🛡️ 切回智能安全" if self.worker.safety_mode == "strict" else "🛡️ 切为每步确认")
+        act_admin = None
+        if not is_client_admin():
+            act_admin = menu.addAction("🛡️ 以管理员身份重启（支持控制管理员窗口）")
         menu.addSeparator()
         act_quit = menu.addAction("✕ 退出 QwenDive")
 
@@ -2270,6 +2789,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.recenter_top()
         elif chosen == act_console:
             self._show_console()
+        elif chosen == act_feedback:
+            self._show_feedback()
         elif chosen == act_tts:
             self._toggle_voice_reply()
         elif chosen == act_duplex:
@@ -2285,12 +2806,39 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         elif chosen == act_safe:
             self.worker.safety_mode = "smart" if self.worker.safety_mode == "strict" else "strict"
             self.worker.enqueue({"type": "config", "safety_mode": self.worker.safety_mode})
+        elif act_admin is not None and chosen == act_admin:
+            self.relaunch_as_admin()
         elif chosen == act_quit:
             self.quit_app()
 
+    def relaunch_as_admin(self):
+        """Relaunch QwenDive elevated via official Windows UAC prompt so UIPI allows controlling admin apps."""
+        def _do_launch():
+            try:
+                script = str(Path(__file__).resolve())
+                py_exe = Path(sys.executable)
+                pyw = py_exe.with_name("pythonw.exe")
+                exe = str(pyw if pyw.exists() else py_exe)
+                cmd_parts = [script, "--server", self.worker.server_wss, "--token", self.worker.token, "--wake"]
+                models_dir = os.environ.get("QWENDIVE_MODELS_DIR", "")
+                if models_dir:
+                    cmd_parts += ["--models-dir", models_dir]
+                cmd_parts += ["--max-lanes", str(self.worker.max_lanes)]
+                params = subprocess.list2cmdline(cmd_parts)
+                rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, str(Path.cwd()), 1)
+                if rc > 32:
+                    self.quit_app()
+                else:
+                    self.console.append_log("⚠️ 已取消管理员权限提权（普通权限无法点击管理员运行的窗口）。")
+            except Exception as e:
+                self.console.append_log(f"⚠️ 提权重启失败：{e}")
+
+        # Let the context/tray menu finish closing before showing Windows UAC secure desktop
+        QtCore.QTimer.singleShot(60, _do_launch)
+
     def _on_stop_clicked(self):
         self.overlay.clear_annotations()
-        if self.orb.state in ("acting", "speaking", "user_speaking"):
+        if self.worker.active_lanes_count or self.orb.state in ("acting", "speaking", "user_speaking"):
             self.worker.trigger_stop()
         else:
             self.set_session_active(False)
@@ -2312,6 +2860,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         full = cap.strip()
         short = full if len(full) <= 22 else (full[:21] + "…")
         self.status_lbl.setText(short)
+        self.status_lbl.setToolTip(full)
         self.pill.adjustSize()
         self.console.append_log(full)
 
@@ -2347,7 +2896,28 @@ def main() -> None:
         help="Shared gateway auth token (or set QWENDIVE_TOKEN in .env)",
     )
     ap.add_argument("--wake", action="store_true", help="Wake immediately instead of starting in tray standby")
+    ap.add_argument("--models-dir", default="", help="Override local edge ONNX models directory (preserved across UAC)")
+    ap.add_argument("--max-lanes", type=int, default=0, help="Override max concurrent full-duplex lanes")
+    ap.add_argument("--admin", action="store_true", help="Request Windows UAC elevation if not already Administrator")
     args = ap.parse_args()
+
+    if args.models_dir:
+        os.environ["QWENDIVE_MODELS_DIR"] = args.models_dir
+    if args.max_lanes > 0:
+        os.environ["QWENDIVE_MAX_LANES"] = str(args.max_lanes)
+    if args.admin and not is_client_admin():
+        cmd_parts = [str(Path(__file__).resolve()), "--server", args.server, "--token", args.token]
+        if args.wake:
+            cmd_parts.append("--wake")
+        if os.environ.get("QWENDIVE_MODELS_DIR"):
+            cmd_parts += ["--models-dir", os.environ["QWENDIVE_MODELS_DIR"]]
+        if os.environ.get("QWENDIVE_MAX_LANES"):
+            cmd_parts += ["--max-lanes", os.environ["QWENDIVE_MAX_LANES"]]
+        rc = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", sys.executable, subprocess.list2cmdline(cmd_parts), str(Path.cwd()), 1
+        )
+        if rc > 32:
+            sys.exit(0)
 
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling, True)
     app = QtWidgets.QApplication(sys.argv)
@@ -2358,6 +2928,9 @@ def main() -> None:
     worker = QwenDiveWorker(args.server, args.token, overlay)
     head = QwenDiveHeadUnit(worker, overlay)
     app.aboutToQuit.connect(worker.shutdown)
+    app.aboutToQuit.connect(WIN_OCR.close)
+    # Pre-warm native Windows WinRT OCR worker quietly in background so first `click_text` is fast
+    threading.Thread(target=WIN_OCR._ensure_started, daemon=True).start()
 
     worker.start()
     if args.wake:

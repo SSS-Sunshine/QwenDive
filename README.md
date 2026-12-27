@@ -11,10 +11,13 @@
 
 | Advantage | How it works |
 | --- | --- |
-| Talk while it works | On-device recognition keeps listening in Chinese and English with mid-sentence partial prefill and configurable 2–8 parallel inference lanes (`QWENDIVE_MAX_LANES`), so you can ask new questions while another task acts or streams. |
-| Skip the model for everyday actions | Windows handles shortcuts such as opening Calculator, adjusting volume, and scrolling locally. |
-| Point to a control | Qwen4 combines 1080p video with the Windows UI Automation tree. Video and control use separate WSS connections on one TCP port, 8151. |
+| Talk while it works | On-device recognition keeps listening in Chinese and English with mid-sentence partial prefill, auto-scaling up to 8 parallel inference lanes (`QWENDIVE_MAX_LANES`), and shared cross-lane context (`SharedDuplexContext`), so you can ask new questions while another task acts or streams. |
+| Windows power-user OS interface | High-level semantic primitives (`click_text` via built-in Windows WinRT OCR, `window_op`, `browser_op`, `system_op` / `ms-settings:*`), local Start Menu app discovery, dynamic per-app Windows skill playbooks, Alt+Tab-grade foreground activation, and UIPI detection with one-click UAC elevation — teaching unmodified open-weight VLMs to operate Windows reliably. |
+| Skip the model for everyday actions | Windows handles shortcuts such as opening local apps/websites, Calculator keypad entry, volume, settings URIs, and scrolling locally. |
+| Point to a control | Qwen4 combines 1080p video with the Windows UI Automation tree and native WinRT OCR word-span grounding. Video and control use separate WSS connections on one TCP port, 8151. |
 | Continuous input & drag | Bounded keyboard/mouse holds, smooth drag, and relative mouse motion with automatic focus-loss, timeout, and emergency key release. |
+
+**Feedback & regression harness** Right-click the orb or tray icon and open *Local Feedback* to record failures or spoken corrections, inspect recurring issue categories, and export sanitized drafts without raw user payloads. See [docs/DESKTOP_FEEDBACK_zh.md](docs/DESKTOP_FEEDBACK_zh.md).
 
 **Privacy** The client starts asleep in the tray. When awake, it streams the screen to your gateway. Microphone audio stays on your PC. Model requests include transcripts, window and control details, speaker scores, and a summary of recent activity.
 
