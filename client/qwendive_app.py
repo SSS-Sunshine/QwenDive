@@ -1473,6 +1473,18 @@ def _find_ffmpeg() -> str | None:
         matches = sorted(glob.glob(pattern), reverse=True)
         if matches:
             return matches[0]
+    candidates = []
+    for env_var in ("ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+        base = os.environ.get(env_var)
+        if base:
+            candidates.append(os.path.join(base, "ffmpeg", "bin", "ffmpeg.exe"))
+            candidates.append(os.path.join(base, "chocolatey", "bin", "ffmpeg.exe"))
+    user_profile = os.environ.get("USERPROFILE")
+    if user_profile:
+        candidates.append(os.path.join(user_profile, "scoop", "shims", "ffmpeg.exe"))
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
     return None
 
 
@@ -1997,10 +2009,25 @@ class QwenDiveWorker(QtCore.QObject):
         url = f"{video_wss.rstrip('/')}?session={self.session_id}&token={self.token}"
         ff_bin = _find_ffmpeg()
         AUD = b"\x00\x00\x00\x01\x09"
+        ff_warned = False
 
         while not self._stop_all:
             if not self.session_active.is_set():
                 await asyncio.sleep(0.15)
+                continue
+            if ff_bin is None:
+                ff_bin = _find_ffmpeg()
+            if ff_bin is None:
+                if not ff_warned:
+                    ff_warned = True
+                    try:
+                        self.sig_log.emit(
+                            "[ffmpeg] 未找到 ffmpeg，屏幕流已暂停；安装并加入 PATH 后会自动恢复。"
+                            " (ffmpeg not found - screen streaming paused until it is on PATH.)"
+                        )
+                    except RuntimeError:
+                        pass
+                await asyncio.sleep(5.0)
                 continue
             proc = None
             try:
