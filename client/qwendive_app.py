@@ -2669,6 +2669,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         dialog.deleteLater()
 
     def _show_console(self):
+        self.console.showNormal()
         self.console.show()
         self.console.raise_()
         self.console.activateWindow()
