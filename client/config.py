@@ -27,9 +27,20 @@ def load_defaults() -> None:
 def resolve_models_dir() -> Path:
     """Resolve relative paths from the checkout, even when launched from the tray."""
     value = os.environ.get("QWENDIVE_MODELS_DIR") or "client/models"
-    return ROOT / Path(value).expanduser()
+    p = Path(value).expanduser()
+    return p if p.is_absolute() else (ROOT / p)
+
+
+def resolve_profile_dir() -> Path:
+    """Resolve mutable client state dir (voiceprint, SQLite memory, thumbnails)."""
+    value = os.environ.get("QWENDIVE_PROFILE_DIR")
+    if value:
+        p = Path(value).expanduser()
+        return p if p.is_absolute() else (ROOT / p)
+    return Path.home() / ".qwendive"
 
 
 load_defaults()
 MODELS_DIR = resolve_models_dir()
 SENSEVOICE_DIR = MODELS_DIR / "sense-voice-int8"
+PROFILE_DIR = resolve_profile_dir()

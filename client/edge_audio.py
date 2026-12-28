@@ -25,14 +25,13 @@ from typing import Any
 import numpy as np
 
 if __package__:
-    from .config import MODELS_DIR, SENSEVOICE_DIR
+    from .config import MODELS_DIR, PROFILE_DIR, SENSEVOICE_DIR
 else:
-    from config import MODELS_DIR, SENSEVOICE_DIR
+    from config import MODELS_DIR, PROFILE_DIR, SENSEVOICE_DIR
 
 SILERO_PATH = MODELS_DIR / "silero_vad.onnx"
 CAMPPLUS_PATH = MODELS_DIR / "3dspeaker_campplus.onnx"
 
-PROFILE_DIR = Path.home() / ".qwendive"
 OWNER_VOICEPRINT_PATH = PROFILE_DIR / "owner_voiceprint.npy"
 
 NON_SPEECH_AED = {"BGM", "Laughter", "Cough", "Applause", "Sneeze", "Cry"}

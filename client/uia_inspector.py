@@ -8,15 +8,18 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
+import os
 import queue
 import re
+import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-if hasattr(ctypes, "WinDLL"):
+if sys.platform == "win32" and hasattr(ctypes, "WinDLL"):
     user32 = ctypes.WinDLL("user32")
     user32.GetForegroundWindow.restype = wt.HWND
     user32.WindowFromPoint.argtypes = [wt.POINT]
@@ -208,7 +211,139 @@ class _PersistentUIAWorker:
             return None
 
 
-_UIA_WORKER = _PersistentUIAWorker()
+_UIA_WORKER = _PersistentUIAWorker() if sys.platform == "win32" else None
+
+
+_ATSPI_SKIP_APPS = {
+    "gnome-shell", "gsd-keyboard", "gsd-wacom", "gsd-media-keys", "gsd-color",
+    "gsd-power", "gsd-xsettings", "ibus-x11", "ibus-extension-gtk3",
+    "evolution-alarm-notify", "xdg-desktop-portal-gtk", "mutter-x11-frames",
+    "rustdesk", "qwendive_app.py", "python3", "python",
+}
+
+
+def _extract_linux_atspi(max_elements: int = 28, max_depth: int = 18, time_budget_ms: float = 220.0) -> list[dict[str, Any]]:
+    """Extract visible interactive controls of the active Linux X11 window via AT-SPI2.
+
+    Skips slow desktop-shell/remote-desktop daemons (`gnome-shell`, `gsd-*`, `rustdesk`)
+    whose DBus queries can otherwise exhaust the time budget before reaching the active app.
+    """
+    if os.environ.get("QWENDIVE_DISABLE_ATSPI", "0") == "1" or os.environ.get("QWENDIVE_XEPHYR_MODE", "0") == "1":
+        return []
+    try:
+        import gi
+
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+
+        if __package__:
+            from .linux_x11 import get_screen_size
+        else:
+            from linux_x11 import get_screen_size
+    except Exception:
+        return []
+
+    sw, sh = get_screen_size()
+    sw, sh = max(1, sw), max(1, sh)
+    role_map = {
+        Atspi.Role.PUSH_BUTTON: "Btn",
+        Atspi.Role.TOGGLE_BUTTON: "Btn",
+        Atspi.Role.CHECK_BOX: "Chk",
+        Atspi.Role.COMBO_BOX: "Combo",
+        Atspi.Role.TEXT: "Input",
+        Atspi.Role.ENTRY: "Input",
+        Atspi.Role.LINK: "Link",
+        Atspi.Role.LIST_ITEM: "Item",
+        Atspi.Role.MENU_ITEM: "Menu",
+        Atspi.Role.RADIO_BUTTON: "Radio",
+        Atspi.Role.PAGE_TAB: "Tab",
+    }
+
+    deadline = time.perf_counter() + time_budget_ms / 1000.0
+    results: list[dict[str, Any]] = []
+    seen_xy: set[tuple[int, int]] = set()
+    try:
+        desktop = Atspi.get_desktop(0)
+        if desktop is None:
+            return []
+        active_win = None
+        fallback_win = None
+        n_apps = desktop.get_child_count()
+        for ai in range(min(n_apps, 50)):
+            if time.perf_counter() > deadline:
+                break
+            app = desktop.get_child_at_index(ai)
+            if app is None:
+                continue
+            aname = (app.get_name() or "").strip()
+            if not aname or aname in _ATSPI_SKIP_APPS or "qwendive" in aname.lower():
+                continue
+            for wi in range(min(app.get_child_count(), 12)):
+                win = app.get_child_at_index(wi)
+                if win is None:
+                    continue
+                wname = (win.get_name() or "").strip()
+                if "QwenDive" in wname:
+                    continue
+                st = win.get_state_set()
+                if st is not None and st.contains(Atspi.StateType.ACTIVE):
+                    active_win = win
+                    break
+                if fallback_win is None and st is not None and st.contains(Atspi.StateType.SHOWING):
+                    fallback_win = win
+            if active_win is not None:
+                break
+        target_win = active_win or fallback_win
+        if target_win is None:
+            return []
+
+        stack: list[tuple[Any, int]] = [(target_win, 0)]
+        visited = 0
+        while stack and len(results) < max_elements and visited < 1200 and time.perf_counter() <= deadline:
+            node, depth = stack.pop()
+            visited += 1
+            try:
+                role = node.get_role()
+                st = node.get_state_set()
+                visible = st is not None and st.contains(Atspi.StateType.VISIBLE) and st.contains(Atspi.StateType.SHOWING)
+                if visible and role in role_map:
+                    comp = node.get_component_iface()
+                    if comp is not None:
+                        ext = comp.get_extents(Atspi.CoordType.SCREEN)
+                        if 8 <= ext.width <= sw and 8 <= ext.height <= 260 and -20 <= ext.x <= sw + 20 and -20 <= ext.y <= sh + 20:
+                            name = (node.get_name() or "").strip()
+                            short_t = role_map[role]
+                            if name or short_t == "Input":
+                                cx = max(0, min(1000, int((ext.x + ext.width / 2.0) / sw * 1000.0)))
+                                cy = max(0, min(1000, int((ext.y + ext.height / 2.0) / sh * 1000.0)))
+                                x1 = max(0, min(1000, int(ext.x / sw * 1000.0)))
+                                y1 = max(0, min(1000, int(ext.y / sh * 1000.0)))
+                                x2 = max(x1 + 1, min(1000, int((ext.x + ext.width) / sw * 1000.0)))
+                                y2 = max(y1 + 1, min(1000, int((ext.y + ext.height) / sh * 1000.0)))
+                                key = (cx // 10, cy // 10)
+                                if key not in seen_xy:
+                                    seen_xy.add(key)
+                                    results.append(
+                                        {
+                                            "id": len(results) + 1,
+                                            "t": short_t,
+                                            "n": (name or "Input")[:28],
+                                            "x": cx,
+                                            "y": cy,
+                                            "bbox": [x1, y1, x2, y2],
+                                        }
+                                    )
+                if depth < max_depth:
+                    cnt = min(node.get_child_count(), 64)
+                    for ci in range(cnt - 1, -1, -1):
+                        ch = node.get_child_at_index(ci)
+                        if ch is not None:
+                            stack.append((ch, depth + 1))
+            except Exception:
+                continue
+    except Exception:
+        return results
+    return results
 
 
 def extract_foreground_uia(
@@ -219,13 +354,15 @@ def extract_foreground_uia(
     expected_hwnd: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return labeled controls with stable IDs and normalized preview coordinates."""
-    if user32 is None:
-        return []
-    hwnd = expected_hwnd if expected_hwnd is not None else user32.GetForegroundWindow()
-    return _UIA_WORKER.query(
-        lambda ui: ui.scan(hwnd, max_elements, time_budget_ms),
-        timeout=time_budget_ms / 1000.0 + 0.6,
-    ) or []
+    if user32 is not None and _UIA_WORKER is not None:
+        hwnd = expected_hwnd if expected_hwnd is not None else user32.GetForegroundWindow()
+        return _UIA_WORKER.query(
+            lambda ui: ui.scan(hwnd, max_elements, time_budget_ms),
+            timeout=time_budget_ms / 1000.0 + 0.6,
+        ) or []
+    if sys.platform.startswith("linux"):
+        return _extract_linux_atspi(max_elements=min(max_elements, 28), max_depth=max(max_depth, 18), time_budget_ms=max(160.0, time_budget_ms))
+    return []
 
 
 def _check_window(control: _Target) -> None:

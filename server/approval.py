@@ -10,6 +10,8 @@ DANGEROUS_PATTERNS = (
     r"\bshutdown\b", r"\brestart-computer\b", r"\bstop-process\b", r"\btaskkill\b",
     r"\breg\s+delete\b", r"\bnet\s+user\b", r"\bset-executionpolicy\b", r"\bcurl\b.*\|",
     r"\biwr\b.*\|", r"\binvoke-expression\b", r"\biex\b",
+    r"\bsudo\b", r"\bpkill\b", r"\bkillall\b", r"\bmkfs\b", r"\bdd\s+if=",
+    r"\breboot\b", r"\bpoweroff\b", r"\bsystemctl\s+(?:stop|disable|kill|poweroff|reboot)\b",
 )
 
 
