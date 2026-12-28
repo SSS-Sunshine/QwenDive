@@ -207,8 +207,20 @@ class _PersistentUIAWorker:
 _UIA_WORKER = _PersistentUIAWorker() if sys.platform == "win32" else None
 
 
-def _extract_linux_atspi(max_elements: int = 28, max_depth: int = 12, time_budget_ms: float = 90.0) -> list[dict[str, Any]]:
-    """Extract visible interactive controls of the active Linux X11 window via AT-SPI2."""
+_ATSPI_SKIP_APPS = {
+    "gnome-shell", "gsd-keyboard", "gsd-wacom", "gsd-media-keys", "gsd-color",
+    "gsd-power", "gsd-xsettings", "ibus-x11", "ibus-extension-gtk3",
+    "evolution-alarm-notify", "xdg-desktop-portal-gtk", "mutter-x11-frames",
+    "rustdesk", "qwendive_app.py", "python3", "python",
+}
+
+
+def _extract_linux_atspi(max_elements: int = 28, max_depth: int = 18, time_budget_ms: float = 220.0) -> list[dict[str, Any]]:
+    """Extract visible interactive controls of the active Linux X11 window via AT-SPI2.
+
+    Skips slow desktop-shell/remote-desktop daemons (`gnome-shell`, `gsd-*`, `rustdesk`)
+    whose DBus queries can otherwise exhaust the time budget before reaching the active app.
+    """
     if os.environ.get("QWENDIVE_DISABLE_ATSPI", "0") == "1" or os.environ.get("QWENDIVE_XEPHYR_MODE", "0") == "1":
         return []
     try:
@@ -249,14 +261,18 @@ def _extract_linux_atspi(max_elements: int = 28, max_depth: int = 12, time_budge
         if desktop is None:
             return []
         active_win = None
+        fallback_win = None
         n_apps = desktop.get_child_count()
-        for ai in range(min(n_apps, 40)):
+        for ai in range(min(n_apps, 50)):
             if time.perf_counter() > deadline:
-                return []
+                break
             app = desktop.get_child_at_index(ai)
             if app is None:
                 continue
-            for wi in range(min(app.get_child_count(), 16)):
+            aname = (app.get_name() or "").strip()
+            if not aname or aname in _ATSPI_SKIP_APPS or "qwendive" in aname.lower():
+                continue
+            for wi in range(min(app.get_child_count(), 12)):
                 win = app.get_child_at_index(wi)
                 if win is None:
                     continue
@@ -267,15 +283,18 @@ def _extract_linux_atspi(max_elements: int = 28, max_depth: int = 12, time_budge
                 if st is not None and st.contains(Atspi.StateType.ACTIVE):
                     active_win = win
                     break
+                if fallback_win is None and st is not None and st.contains(Atspi.StateType.SHOWING):
+                    fallback_win = win
             if active_win is not None:
                 break
-        if active_win is None:
+        target_win = active_win or fallback_win
+        if target_win is None:
             return []
 
-        q_bfs: deque[tuple[Any, int]] = deque([(active_win, 0)])
+        stack: list[tuple[Any, int]] = [(target_win, 0)]
         visited = 0
-        while q_bfs and len(results) < max_elements and visited < 260 and time.perf_counter() <= deadline:
-            node, depth = q_bfs.popleft()
+        while stack and len(results) < max_elements and visited < 1200 and time.perf_counter() <= deadline:
+            node, depth = stack.pop()
             visited += 1
             try:
                 role = node.get_role()
@@ -285,7 +304,7 @@ def _extract_linux_atspi(max_elements: int = 28, max_depth: int = 12, time_budge
                     comp = node.get_component_iface()
                     if comp is not None:
                         ext = comp.get_extents(Atspi.CoordType.SCREEN)
-                        if ext.width >= 8 and ext.height >= 8 and -20 <= ext.x <= sw + 20 and -20 <= ext.y <= sh + 20:
+                        if 8 <= ext.width <= sw and 8 <= ext.height <= 260 and -20 <= ext.x <= sw + 20 and -20 <= ext.y <= sh + 20:
                             name = (node.get_name() or "").strip()
                             short_t = role_map[role]
                             if name or short_t == "Input":
@@ -304,11 +323,11 @@ def _extract_linux_atspi(max_elements: int = 28, max_depth: int = 12, time_budge
                                         }
                                     )
                 if depth < max_depth:
-                    cnt = min(node.get_child_count(), 32)
-                    for ci in range(cnt):
+                    cnt = min(node.get_child_count(), 64)
+                    for ci in range(cnt - 1, -1, -1):
                         ch = node.get_child_at_index(ci)
                         if ch is not None:
-                            q_bfs.append((ch, depth + 1))
+                            stack.append((ch, depth + 1))
             except Exception:
                 continue
     except Exception:
@@ -331,7 +350,7 @@ def extract_foreground_uia(
             timeout=time_budget_ms / 1000.0 + 0.6,
         ) or []
     if sys.platform.startswith("linux"):
-        return _extract_linux_atspi(max_elements=min(max_elements, 28), max_depth=min(max_depth, 12), time_budget_ms=time_budget_ms)
+        return _extract_linux_atspi(max_elements=min(max_elements, 28), max_depth=max(max_depth, 18), time_budget_ms=max(160.0, time_budget_ms))
     return []
 
 

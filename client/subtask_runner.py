@@ -26,7 +26,26 @@ MAC_DIAGNOSTICS = {
 }
 
 
-def _build_subtask_argv(command: str, cwd: str) -> list[str]:
+_BWRAP_OK: bool | None = None
+
+
+def _can_use_bwrap(bwrap_bin: str) -> bool:
+    global _BWRAP_OK
+    if _BWRAP_OK is None:
+        try:
+            r = subprocess.run(
+                [bwrap_bin, "--ro-bind", "/", "/", "--", "true"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+            _BWRAP_OK = r.returncode == 0
+        except Exception:
+            _BWRAP_OK = False
+    return _BWRAP_OK
+
+
+def _build_subtask_argv(command: str, cwd: str, *, force_bwrap_check: bool = True) -> list[str]:
     if sys.platform == "darwin":
         return MAC_DIAGNOSTICS[command]
     if sys.platform == "win32":
@@ -34,29 +53,29 @@ def _build_subtask_argv(command: str, cwd: str) -> list[str]:
 
     bwrap = shutil.which("bwrap")
     if bwrap and os.environ.get("QWENDIVE_UNSANDBOXED_SUBTASKS", "0") != "1":
-        home = str(Path.home())
-        real_cwd = os.path.realpath(cwd)
-        argv = [
-            bwrap,
-            "--ro-bind", "/usr", "/usr",
-            "--ro-bind", "/bin", "/bin",
-            "--ro-bind", "/lib", "/lib",
-            "--ro-bind-try", "/lib64", "/lib64",
-            "--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
-            "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
-            "--ro-bind-try", "/etc/ssl", "/etc/ssl",
-            "--ro-bind-try", "/etc/localtime", "/etc/localtime",
-            "--proc", "/proc",
-            "--dev", "/dev",
-            "--tmpfs", "/tmp",
-            "--tmpfs", home,
-            "--ro-bind", real_cwd, real_cwd,
-            "--chdir", real_cwd,
-            "--unshare-pid",
-            "--die-with-parent",
-            "bash", "-lc", command,
-        ]
-        return argv
+        if (not force_bwrap_check) or _can_use_bwrap(bwrap):
+            home = str(Path.home())
+            real_cwd = os.path.realpath(cwd)
+            return [
+                bwrap,
+                "--ro-bind", "/usr", "/usr",
+                "--ro-bind", "/bin", "/bin",
+                "--ro-bind", "/lib", "/lib",
+                "--ro-bind-try", "/lib64", "/lib64",
+                "--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
+                "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
+                "--ro-bind-try", "/etc/ssl", "/etc/ssl",
+                "--ro-bind-try", "/etc/localtime", "/etc/localtime",
+                "--proc", "/proc",
+                "--dev", "/dev",
+                "--tmpfs", "/tmp",
+                "--tmpfs", home,
+                "--ro-bind", real_cwd, real_cwd,
+                "--chdir", real_cwd,
+                "--unshare-pid",
+                "--die-with-parent",
+                "bash", "-lc", command,
+            ]
     return ["bash", "-lc", command]
 
 class BackgroundSubtaskRunner:
@@ -86,9 +105,17 @@ class BackgroundSubtaskRunner:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             allowed_cwd = os.environ.get("QWENDIVE_SUBTASK_DIR") or cwd
+            argv = _build_subtask_argv(command, allowed_cwd)
+            env = os.environ.copy()
+            if sys.platform.startswith("linux") and argv and os.path.basename(argv[0]) != "bwrap":
+                iso_home = "/tmp/qwendive_subtask_home"
+                os.makedirs(iso_home, exist_ok=True)
+                env["HOME"] = iso_home
+                env.pop("SSH_AUTH_SOCK", None)
             proc = subprocess.Popen(
-                _build_subtask_argv(command, allowed_cwd),
+                argv,
                 cwd=allowed_cwd,
+                env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

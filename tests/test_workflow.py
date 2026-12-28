@@ -54,12 +54,33 @@ class ConfigTests(unittest.TestCase):
 @unittest.skipIf(sys.platform == "win32", "Linux bwrap & shortcut APIs")
 class LinuxIsolationTests(unittest.TestCase):
     def test_subtask_uses_bwrap_sandbox_when_available(self):
-        with patch("shutil.which", return_value="/usr/bin/bwrap"):
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("client.subtask_runner._can_use_bwrap", return_value=True):
             argv = _build_subtask_argv("ls -la", "/tmp")
             self.assertEqual(argv[0], "/usr/bin/bwrap")
             self.assertIn("--unshare-pid", argv)
             self.assertIn("--tmpfs", argv)
             self.assertEqual(argv[-3:], ["bash", "-lc", "ls -la"])
+
+    def test_linux_meta_key_mapped_to_super(self):
+        from client.linux_x11 import KEYSYM_NAME_MAP
+
+        self.assertEqual(KEYSYM_NAME_MAP["meta"], "Super_L")
+        self.assertEqual(KEYSYM_NAME_MAP["super"], "Super_L")
+
+    def test_linux_unicode_uses_clipboard_without_keymap_mutation(self):
+        from client import linux_x11
+
+        pasted = []
+        hotkeys = []
+        linux_x11.register_clipboard_setter(pasted.append)
+        try:
+            with patch.object(linux_x11, "_is_terminal_focused", return_value=False), \
+                 patch.object(linux_x11, "press_hotkey", side_effect=hotkeys.append):
+                linux_x11.type_unicode_direct("UMI电机")
+            self.assertEqual(pasted, ["UMI电机"])
+            self.assertEqual(hotkeys, [["ctrl", "v"]])
+        finally:
+            linux_x11.register_clipboard_setter(None)
 
     def test_linux_known_app_and_url_launcher(self):
         from client.local_shortcuts import launch_known_app

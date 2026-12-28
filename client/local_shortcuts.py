@@ -218,6 +218,84 @@ if sys.platform == "darwin":
     FAST_APP_MAP, _tap_vk, _hotkey, _scroll = mac.FAST_APP_MAP, mac.tap_vk, mac.press_hotkey, mac.scroll
 
 
+def _launch_linux_desktop_app(spec: str) -> bool:
+    """Resolve Ubuntu .desktop launchers (ignoring NoDisplay=true) or hyphenated binaries."""
+    import shlex
+    from pathlib import Path
+
+    norm = re.sub(r"[\s\-_\.]+", "", spec.strip().lower())
+    if not norm:
+        return False
+    desktop_dirs = (
+        Path.home() / ".local/share/applications",
+        Path("/usr/local/share/applications"),
+        Path("/usr/share/applications"),
+        Path("/var/lib/snapd/desktop/applications"),
+        Path("/var/lib/flatpak/exports/share/applications"),
+    )
+    gtk_launch = shutil.which("gtk-launch")
+    best_desktop: Path | None = None
+    best_exec: str = ""
+    for d in desktop_dirs:
+        if not d.is_dir():
+            continue
+        for df in d.glob("*.desktop"):
+            stem_norm = re.sub(r"[\s\-_\.]+", "", df.stem.lower())
+            matched = norm == stem_norm or norm in stem_norm
+            exec_line = ""
+            no_display = False
+            try:
+                for line in df.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.strip().lower() == "nodisplay=true":
+                        no_display = True
+                        break
+                    if line.startswith(("Name=", "Name[zh_CN]=", "GenericName=")):
+                        val_norm = re.sub(r"[\s\-_\.]+", "", line.split("=", 1)[1].strip().lower())
+                        if norm == val_norm or (len(norm) >= 3 and norm in val_norm):
+                            matched = True
+                    elif line.startswith("Exec=") and not exec_line:
+                        exec_line = line.split("=", 1)[1].strip()
+                        bin_base = os.path.basename(exec_line.split()[0].strip('"\''))
+                        bin_norm = re.sub(r"[\s\-_\.]+", "", bin_base.lower())
+                        if norm == bin_norm or (len(norm) >= 3 and norm in bin_norm):
+                            matched = True
+            except OSError:
+                continue
+            if no_display:
+                continue
+            if matched:
+                best_desktop = df
+                best_exec = exec_line
+                if norm == stem_norm:
+                    break
+        if best_desktop is not None:
+            break
+
+    if best_desktop is not None:
+        if gtk_launch:
+            subprocess.Popen([gtk_launch, best_desktop.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        if best_exec:
+            parts = [p for p in shlex.split(best_exec) if not p.startswith("%")]
+            if parts and shutil.which(parts[0]):
+                subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+
+    for pdir in os.environ.get("PATH", "").split(os.pathsep):
+        if not pdir or not os.path.isdir(pdir):
+            continue
+        try:
+            for entry in os.listdir(pdir):
+                if re.sub(r"[\s\-_\.]+", "", entry.lower()) == norm:
+                    full = os.path.join(pdir, entry)
+                    if os.path.isfile(full) and os.access(full, os.X_OK):
+                        subprocess.Popen([full], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        return True
+        except OSError:
+            continue
+    return False
+
+
 def launch_known_app(spec: str) -> bool:
     """Handle fixed aliases and explicit web navigation; never accept arbitrary URI schemes."""
     key = spec.strip().lower()
@@ -241,7 +319,7 @@ def launch_known_app(spec: str) -> bool:
             if shutil.which(argv[0]):
                 subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return True
-        return False
+        return _launch_linux_desktop_app(spec)
     if target is None:
         return False
     if isinstance(target, str):

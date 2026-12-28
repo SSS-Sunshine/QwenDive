@@ -1151,8 +1151,14 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         self._base_flags = (
             QtCore.Qt.FramelessWindowHint
             | QtCore.Qt.WindowStaysOnTopHint
-            | QtCore.Qt.Tool
+            | (
+                (QtCore.Qt.Window | QtCore.Qt.WindowDoesNotAcceptFocus)
+                if IS_LINUX
+                else QtCore.Qt.Tool
+            )
         )
+        if IS_LINUX:
+            self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
         self.draw_mode = False
         self.setWindowFlags(self._base_flags | QtCore.Qt.WindowTransparentForInput)
         self.setAttribute(QtCore.Qt.WA_TranslucentBackground, True)
@@ -1658,6 +1664,7 @@ class QwenDiveWorker(QtCore.QObject):
     sig_toggle_draw = QtCore.pyqtSignal()
     sig_cancel_draw = QtCore.pyqtSignal()
     sig_voiceprint_status = QtCore.pyqtSignal(bool, str)
+    sig_set_clipboard = QtCore.pyqtSignal(str)
 
     def __init__(self, server_wss: str, token: str, overlay: QwenDiveOverlay):
         super().__init__()
@@ -2289,14 +2296,16 @@ class QwenDiveWorker(QtCore.QObject):
                                     "-f", "x11grab", "-framerate", "2", "-draw_mouse", "1",
                                     "-video_size", f"{sw}x{sh}", "-i", disp,
                                 ]
+                                v_qual = ["-crf", "22", "-maxrate", "600k", "-bufsize", "600k"]
                             else:
                                 cap_args = ["-f", "gdigrab", "-framerate", "2", "-draw_mouse", "1", "-i", "desktop"]
+                                v_qual = ["-crf", "27", "-maxrate", "130k", "-bufsize", "130k"]
                             cmd = [
                                 ff_bin, "-hide_banner", "-loglevel", "error",
                                 *cap_args,
                                 "-vf", "scale=1920:1080:flags=bilinear",
                                 "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                                "-pix_fmt", "yuv420p", "-crf", "27", "-maxrate", "130k", "-bufsize", "130k",
+                                "-pix_fmt", "yuv420p", *v_qual,
                                 "-x264-params", "repeat-headers=1:annexb=1:aud=1", "-g", "60", "-bf", "0",
                                 "-flush_packets", "1", "-f", "h264", "pipe:1",
                             ]
@@ -2729,7 +2738,16 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._drag_pos: QtCore.QPoint | None = None
 
         self.setWindowTitle("QwenDive")
-        self.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
+        if IS_LINUX:
+            self.setWindowFlags(
+                QtCore.Qt.Window
+                | QtCore.Qt.FramelessWindowHint
+                | QtCore.Qt.WindowStaysOnTopHint
+                | QtCore.Qt.WindowDoesNotAcceptFocus
+            )
+            self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+        else:
+            self.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
         if IS_MAC:
             # Stay visible, and never take the focus from the app being controlled.
             self.setWindowFlag(QtCore.Qt.WindowDoesNotAcceptFocus)
@@ -2816,6 +2834,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         worker.sig_toggle_draw.connect(self.toggle_draw_mode)
         worker.sig_cancel_draw.connect(overlay.cancel_drawing)
         worker.sig_voiceprint_status.connect(self._on_vp_status)
+        if IS_LINUX:
+            worker.sig_set_clipboard.connect(self._on_set_clipboard, QtCore.Qt.BlockingQueuedConnection)
+            _lx.register_clipboard_setter(lambda s: worker.sig_set_clipboard.emit(s))
         overlay.sig_user_drew.connect(self._on_user_drew)
 
         self._position_top_center()
@@ -2987,6 +3008,11 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_vp_act.setText(f"🔐 自适应声纹：{msg}")
         self._refresh_sub_info()
 
+    def _on_set_clipboard(self, text: str):
+        cb = QtWidgets.QApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+
     def _on_tray_activated(self, reason):
         if reason == QtWidgets.QSystemTrayIcon.Trigger:
             self.toggle_session()
@@ -3056,8 +3082,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
     def _position_top_center(self):
         self.adjustSize()
         geo = QtWidgets.QApplication.primaryScreen().availableGeometry()
-        x = geo.x() + (geo.width() - self.FIXED_WIDTH) // 2
-        y = geo.y() + 8
+        if IS_LINUX:
+            x = geo.right() - self.FIXED_WIDTH - 14
+            y = geo.bottom() - max(118, self.sizeHint().height()) - 14
+        else:
+            x = geo.x() + (geo.width() - self.FIXED_WIDTH) // 2
+            y = geo.y() + 8
         self.move(x, y)
 
     def recenter_top(self):

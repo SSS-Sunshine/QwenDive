@@ -373,10 +373,11 @@ _SKYDIVE_LINUX_SYSTEM_BASE = (
     .replace("Windows voice-and-screen co-pilot", "Ubuntu Linux (X11) voice-and-screen co-pilot")
     .replace(
         '"app":"notepad|calc|msedge|chrome|explorer|cmd|powershell|settings|https://..."',
-        '"app":"chrome|firefox|code|calc|notepad|explorer|terminal|settings|https://..."',
+        '"app":"chrome|firefox|code|calc|notepad|explorer|terminal|settings|<any-installed-app>|https://..."',
     )
     .replace('"cmd":"PowerShell只读/诊断命令"', '"cmd":"Linux bash只读/诊断命令"')
     .replace("ProcessName.exe | WindowTitle", "WM_CLASS | WindowTitle")
+    + "\n8. UBUNTU X11 RULES: NEVER click QwenDive's own floating cloud orb / dark status pill! To launch ANY Ubuntu app (even tray apps like cc-switch / Feishu / VS Code), call `open_app` with the app name first; if using the Ubuntu Activities launcher, use `hotkey:[\"super\"]` (NOT clicking random screen spots)."
 )
 SKYDIVE_LINUX_SYSTEM_CONTROL = _SKYDIVE_LINUX_SYSTEM_BASE + "\nMODE: LIVE CONTROL — act fast with 1-4 batched actions when addressed=true."
 SKYDIVE_LINUX_SYSTEM_ANNOTATE = _SKYDIVE_LINUX_SYSTEM_BASE + "\nMODE: ANNOTATE-ONLY — DO NOT click or type! Only use `annotate` and `speak` when addressed=true."

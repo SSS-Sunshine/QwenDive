@@ -19,8 +19,19 @@ except ImportError:
     X = XK = display = protocol = xtest = None  # type: ignore[assignment]
 
 _X_LOCK = threading.RLock()
-_DSP: display.Display | None = None
-_SCRATCH_KEYCODES: list[int] = []
+_DSP: Any = None
+_TS_WIN: Any = None
+_CLIPBOARD_SETTER: Any = None
+
+TERMINAL_CLASSES = (
+    "gnome-terminal", "xterm", "terminator", "konsole", "kitty", "alacritty", "tilix", "urxvt", "st-256color",
+)
+
+
+def register_clipboard_setter(fn) -> None:
+    """Register a thread-safe clipboard setter (e.g. PyQt5 BlockingQueuedConnection)."""
+    global _CLIPBOARD_SETTER
+    _CLIPBOARD_SETTER = fn
 
 KEYSYM_NAME_MAP: dict[str, str] = {
     "backspace": "BackSpace",
@@ -48,7 +59,11 @@ KEYSYM_NAME_MAP: dict[str, str] = {
     "del": "Delete",
     "win": "Super_L",
     "lwin": "Super_L",
+    "rwin": "Super_R",
+    "windows": "Super_L",
     "super": "Super_L",
+    "meta": "Super_L",
+    "os": "Super_L",
     "cmd": "Super_L",
     "prtsc": "Print",
     "media_play": "XF86AudioPlay",
@@ -70,38 +85,50 @@ ASCII_SYMBOL_KEYSYMS: dict[str, str] = {
 
 
 def _get_display() -> Any:
-    global _DSP, _SCRATCH_KEYCODES
+    global _DSP, _TS_WIN
     if display is None:
         raise RuntimeError("python-xlib is not installed; install requirements-client-linux.txt in .venv")
     if _DSP is None:
         _DSP = display.Display(os.environ.get("DISPLAY"))
-        _SCRATCH_KEYCODES = _discover_scratch_keycodes(_DSP, limit=12)
+        _TS_WIN = None
     return _DSP
 
 
 def _reset_display() -> None:
-    global _DSP, _SCRATCH_KEYCODES
+    global _DSP, _TS_WIN
     if _DSP is not None:
         try:
             _DSP.close()
         except Exception:
             pass
     _DSP = None
-    _SCRATCH_KEYCODES = []
+    _TS_WIN = None
 
 
-def _discover_scratch_keycodes(d: display.Display, limit: int = 12) -> list[int]:
-    lo = int(d.display.info.min_keycode)
-    hi = int(d.display.info.max_keycode)
-    mapping = d.get_keyboard_mapping(lo, hi - lo + 1)
-    unused: list[int] = []
-    for offset in range(len(mapping) - 1, -1, -1):
-        row = mapping[offset]
-        if all(int(v) == 0 for v in row):
-            unused.append(lo + offset)
-            if len(unused) >= limit:
-                break
-    return unused
+def _get_x11_server_time(d: Any) -> int:
+    """Obtain an authoritative X11 server timestamp via ICCCM PropertyNotify (avoids Mutter 'no timestamp' warnings)."""
+    global _TS_WIN
+    try:
+        if _TS_WIN is None:
+            scr = d.screen()
+            _TS_WIN = scr.root.create_window(
+                0, 0, 1, 1, 0, X.CopyFromParent, X.InputOnly, X.CopyFromParent,
+                event_mask=X.PropertyChangeMask,
+            )
+        atom = d.intern_atom("_QWENDIVE_TIMESTAMP_PROP")
+        _TS_WIN.change_property(atom, d.intern_atom("STRING"), 8, b"")
+        d.sync()
+        deadline = time.perf_counter() + 0.05
+        while time.perf_counter() < deadline:
+            if d.pending_events():
+                ev = d.next_event()
+                if getattr(ev, "type", None) == X.PropertyNotify and getattr(ev, "time", 0):
+                    return int(ev.time)
+            else:
+                time.sleep(0.002)
+    except Exception:
+        pass
+    return X.CurrentTime
 
 
 def exclude_hwnd_from_capture(_hwnd: int) -> None:
@@ -280,17 +307,21 @@ def focus_open_window(query: str) -> tuple[bool, str]:
             matches.sort(key=lambda x: x[0], reverse=True)
             _, target_win, desc = matches[0]
             net_active = d.intern_atom("_NET_ACTIVE_WINDOW")
+            srv_ts = _get_x11_server_time(d)
             ev = protocol.event.ClientMessage(
                 window=target_win,
                 client_type=net_active,
-                data=(32, [2, X.CurrentTime, 0, 0, 0]),
+                data=(32, [2, srv_ts, 0, 0, 0]),
             )
             root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-            try:
-                target_win.configure(stack_mode=X.Above)
-                d.set_input_focus(target_win, X.RevertToParent, X.CurrentTime)
-            except Exception:
-                pass
+            # Only force raw XSetInputFocus when no EWMH WM (e.g., bare Xephyr) is managing focus
+            has_ewmh = bool(root.get_full_property(d.intern_atom("_NET_SUPPORTING_WM_CHECK"), X.AnyPropertyType))
+            if not has_ewmh:
+                try:
+                    target_win.configure(stack_mode=X.Above)
+                    d.set_input_focus(target_win, X.RevertToParent, srv_ts)
+                except Exception:
+                    pass
             d.sync()
             return True, desc
         except Exception as e:
@@ -360,12 +391,12 @@ def press_hotkey(keys: list[str]) -> None:
         for kc in keycodes:
             xtest.fake_input(d, X.KeyPress, kc)
             d.sync()
-            time.sleep(0.008)
-        time.sleep(0.016)
+            time.sleep(0.012)
+        time.sleep(0.030 if len(keycodes) == 1 else 0.018)
         for kc in reversed(keycodes):
             xtest.fake_input(d, X.KeyRelease, kc)
             d.sync()
-            time.sleep(0.008)
+            time.sleep(0.010)
 
 
 def _char_to_keysym(ch: str) -> int:
@@ -379,41 +410,47 @@ def _char_to_keysym(ch: str) -> int:
     return code
 
 
+def _set_clipboard_fallback(text: str) -> bool:
+    if _CLIPBOARD_SETTER is not None:
+        try:
+            _CLIPBOARD_SETTER(text)
+            return True
+        except Exception:
+            pass
+    for cmd in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        if shutil.which(cmd[0]):
+            try:
+                subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+                return True
+            except Exception:
+                continue
+    return False
+
+
+def _is_terminal_focused() -> bool:
+    fg, _ = list_and_active_windows()
+    low = (fg or "").lower()
+    return any(tc in low for tc in TERMINAL_CLASSES)
+
+
 def type_unicode_direct(text: str) -> None:
-    """Direct X11 Unicode + ASCII typing without touching the user's clipboard."""
+    """Mutter-safe X11 text input: XTEST for ASCII, clipboard paste for Unicode/Chinese (NEVER modifies Xorg keymap)."""
+    if not text:
+        return
+    has_non_ascii = any(ord(ch) > 0x7E for ch in text)
+    if has_non_ascii:
+        if _set_clipboard_fallback(text):
+            time.sleep(0.03)
+            press_hotkey(["ctrl", "shift", "v"] if _is_terminal_focused() else ["ctrl", "v"])
+            time.sleep(0.03)
+            return
+
     with _X_LOCK:
         d = _get_display()
         shift_kc = d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
         ret_kc = d.keysym_to_keycode(XK.string_to_keysym("Return"))
-        pending_unicode: list[int] = []
-
-        def _flush_unicode() -> None:
-            if not pending_unicode:
-                return
-            if not _SCRATCH_KEYCODES:
-                pending_unicode.clear()
-                return
-            idx = 0
-            while idx < len(pending_unicode):
-                chunk = pending_unicode[idx : idx + len(_SCRATCH_KEYCODES)]
-                idx += len(chunk)
-                for slot_i, uks in enumerate(chunk):
-                    kc_s = _SCRATCH_KEYCODES[slot_i]
-                    d.change_keyboard_mapping(kc_s, [(uks, uks)])
-                d.sync()
-                time.sleep(0.016)
-                for slot_i in range(len(chunk)):
-                    kc_s = _SCRATCH_KEYCODES[slot_i]
-                    xtest.fake_input(d, X.KeyPress, kc_s)
-                    xtest.fake_input(d, X.KeyRelease, kc_s)
-                    d.sync()
-                    time.sleep(0.006)
-                time.sleep(0.012)
-            pending_unicode.clear()
-
         for ch in text:
             if ch == "\n":
-                _flush_unicode()
                 if ret_kc:
                     xtest.fake_input(d, X.KeyPress, ret_kc)
                     xtest.fake_input(d, X.KeyRelease, ret_kc)
@@ -423,7 +460,6 @@ def type_unicode_direct(text: str) -> None:
             ks = _char_to_keysym(ch)
             kc = d.keysym_to_keycode(ks) if ks else 0
             if kc:
-                _flush_unicode()
                 unshifted = d.keycode_to_keysym(kc, 0)
                 shifted = d.keycode_to_keysym(kc, 1)
                 need_shift = (unshifted != ks) and (shifted == ks) and bool(shift_kc)
@@ -435,9 +471,6 @@ def type_unicode_direct(text: str) -> None:
                     xtest.fake_input(d, X.KeyRelease, shift_kc)
                 d.sync()
                 time.sleep(0.004)
-            else:
-                pending_unicode.append(ks)
-        _flush_unicode()
 
 
 def poll_hotkey_state() -> tuple[bool, bool]:
