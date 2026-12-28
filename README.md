@@ -72,7 +72,7 @@ python scripts/download_models.py
 .\client\start_qwendive.bat
 ```
 
-Click the tray icon to wake or sleep. Right-click for listening and approval settings. Press `Esc` to clear annotations or stop an action, or move the pointer to the top-left corner to stop.
+Click the tray icon to wake or sleep. Right-click for listening and approval settings; prefer not to edit `.env` by hand? Double-click `.\client\open_settings.bat` (or open **⚙️ Visual Settings Center** from the tray menu / console / `python -m client.settings_ui`) to pick presets, validate fields, and test connectivity cleanly. Press `Esc` to clear annotations or stop an action, or move the pointer to the top-left corner to stop.
 
 ### Zero-GPU Quick Start · Cloud API (Alibaba Cloud Bailian / DashScope & OpenAI-Compatible)
 

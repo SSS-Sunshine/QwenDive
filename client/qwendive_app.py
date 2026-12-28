@@ -87,6 +87,8 @@ from edge_audio import EdgeTranscript, LocalSenseVoiceEngine, LocalSileroVAD
 from local_shortcuts import launch_known_app, launch_local_app, prewarm_app_catalog, try_execute_local_shortcut, parse_open_request
 from feedback import FeedbackStore, feedback_signal, command_after_feedback
 from feedback_ui import FeedbackDialog
+from env_config import GATEWAY_ONLY_KEYS
+from settings_ui import SettingsDialog
 from stop_intent import is_stop_intent
 from memory_store import LocalMemoryStore
 from subtask_runner import BackgroundSubtaskRunner
@@ -2749,7 +2751,7 @@ def make_qwendive_tray_icon(active: bool = False) -> QtGui.QIcon:
 
 # ---- QwenDive Background Control & Telemetry Console ----
 class QwenDiveConsole(QtWidgets.QWidget):
-    def __init__(self, on_toggle_active, on_enroll_vp, on_toggle_draw, on_recenter, on_quit):
+    def __init__(self, on_toggle_active, on_enroll_vp, on_toggle_draw, on_recenter, on_quit, on_open_settings=None):
         super().__init__()
         self.setWindowTitle("QwenDive (千跃) · 后台控制台")
         self.setWindowIcon(make_qwendive_tray_icon(False))
@@ -2809,11 +2811,19 @@ class QwenDiveConsole(QtWidgets.QWidget):
         btn_center = QtWidgets.QPushButton("🎯 居中")
         btn_center.clicked.connect(on_recenter)
 
+        row_btns = [self.btn_toggle, self.btn_vp, btn_draw, btn_center]
+        if on_open_settings is not None:
+            btn_settings = QtWidgets.QPushButton("⚙️ 配置")
+            btn_settings.setToolTip("打开可视化配置中心（无需手动编辑 .env）")
+            btn_settings.clicked.connect(on_open_settings)
+            row_btns.append(btn_settings)
+
         btn_quit = QtWidgets.QPushButton("✕ 退出")
         btn_quit.setStyleSheet("background:#DC2626; color:#FFFFFF; border:none; border-radius:8px; padding:6px 12px; font:600 12px 'Microsoft YaHei UI';")
         btn_quit.clicked.connect(on_quit)
+        row_btns.append(btn_quit)
 
-        for b in (self.btn_toggle, self.btn_vp, btn_draw, btn_center, btn_quit):
+        for b in row_btns:
             row.addWidget(b)
         lay.addLayout(row)
 
@@ -2930,6 +2940,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.toggle_draw_mode,
             self.recenter_top,
             self.quit_app,
+            on_open_settings=self._show_settings,
         )
         self._icon_standby = make_qwendive_tray_icon(active=False)
         self._icon_active = make_qwendive_tray_icon(active=True)
@@ -3004,6 +3015,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         tmenu.addAction("✏️ 屏幕画笔圈选 (⌥D)" if IS_MAC else "✏️ 屏幕画笔圈选 (Alt+D)").triggered.connect(self.toggle_draw_mode)
         tmenu.addAction("🎯 悬浮球回顶部居中").triggered.connect(self.recenter_top)
         tmenu.addAction("📊 打开后台控制台").triggered.connect(self._show_console)
+        tmenu.addAction("⚙️ 可视化配置中心 (.env)…").triggered.connect(self._show_settings)
         tmenu.addAction("本机反馈记录…").triggered.connect(self._show_feedback)
         tmenu.addSeparator()
         self._tray_tts_act = tmenu.addAction("🔇 语音播报：已关闭(默认不说话 · 点此开启)")
@@ -3134,6 +3146,41 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         elif reason == QtWidgets.QSystemTrayIcon.DoubleClick:
             self._show_console()
 
+    def _show_settings(self):
+        dialog = SettingsDialog(on_saved=self._on_settings_saved, parent=self)
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def _on_settings_saved(self, vals: dict[str, str], changed: set[str]):
+        if not changed:
+            return
+        new_server = vals.get("QWENDIVE_SERVER", "").strip()
+        new_token = vals.get("QWENDIVE_TOKEN", "").strip()
+        conn_changed = False
+        if new_server and new_server != self.worker.server_wss:
+            self.worker.server_wss = new_server
+            conn_changed = True
+        if new_token and new_token != self.worker.token:
+            self.worker.token = new_token
+            conn_changed = True
+        if "QWENDIVE_MAX_LANES" in changed:
+            try:
+                lanes = max(1, min(8, int(vals["QWENDIVE_MAX_LANES"])))
+                self.worker.max_lanes = lanes
+                self.worker.enqueue({"type": "config", "max_lanes": lanes})
+                self._tray_lanes_act.setText(f"🔀 自动并发上限：{lanes} 路 (自动按需扩容)")
+                self._refresh_sub_info()
+            except ValueError:
+                pass
+        if conn_changed and self.worker.is_active:
+            self.console.append_log("⚙️ 检测到网关地址/密钥变更，正在自动重连新配置…")
+            self.worker.set_active(False)
+            QtCore.QTimer.singleShot(250, lambda: self.worker.set_active(True))
+        if changed & GATEWAY_ONLY_KEYS:
+            self.console.append_log("⚙️ 配置已写入 .env（修改了网关/模型参数，若网关正在运行请重启网关使其加载新配置）。")
+        else:
+            self.console.append_log("⚙️ 配置已写入 .env 并已热更新到当前客户端。")
+
     def _show_feedback(self):
         dialog = FeedbackDialog(self.worker.feedback, self)
         dialog.exec_()
@@ -3243,6 +3290,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_draw = menu.addAction("✏️ 屏幕红笔圈选 (⌥D)" if IS_MAC else "✏️ 屏幕红笔圈选 (Alt+D)")
         act_center = menu.addAction("🎯 回到顶部居中")
         act_console = menu.addAction("📊 打开后台控制台")
+        act_settings = menu.addAction("⚙️ 可视化配置中心 (.env)…")
         act_feedback = menu.addAction("本机反馈记录…")
         menu.addSeparator()
         act_tts = menu.addAction("🔊 关闭语音播报(切回静音)" if self.worker.voice_reply_enabled else "🔇 开启语音播报(默认静音)")
@@ -3269,6 +3317,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.recenter_top()
         elif chosen == act_console:
             self._show_console()
+        elif chosen == act_settings:
+            self._show_settings()
         elif chosen == act_feedback:
             self._show_feedback()
         elif chosen == act_tts:
@@ -3426,11 +3476,16 @@ def main() -> None:
     else:
         overlay.hide()
         head.hide()
+        tray_msg = (
+            "首次使用请右键右下角云朵图标 →「⚙️ 可视化配置中心」填入百炼 API Key 或服务器地址，无需手动改 .env。"
+            if "your_server_host" in args.server.lower()
+            else "默认已关麦关屏（0隐私占用）。左键单击右下角云朵图标唤醒，右键可打开「⚙️ 可视化配置中心」。"
+        )
         head.tray.showMessage(
             "QwenDive (千跃) 已在右下角待机",
-            "默认已关麦关屏（0隐私占用）。左键单击右下角云朵图标唤醒，Alt+D 可屏幕红笔圈选。",
+            tray_msg,
             QtWidgets.QSystemTrayIcon.Information,
-            3500,
+            4000,
         )
     sys.exit(app.exec_())
 

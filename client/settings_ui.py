@@ -1,0 +1,679 @@
+"""PyQt5 Visual Settings Center for QwenDive (no manual `.env` editing required).
+
+Launch directly via `python -m client.settings_ui` or from QwenDive's tray menu,
+floating orb menu, or background console toolbar.
+"""
+from __future__ import annotations
+
+import ctypes
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from PyQt5 import QtCore, QtWidgets
+
+if __package__:
+    from .env_config import (
+        DEFAULT_ENV_PATH,
+        GATEWAY_ONLY_KEYS,
+        PRESETS,
+        ProbeStatus,
+        detect_preset,
+        generate_random_token,
+        load_effective_settings,
+        normalize_server_url,
+        probe_connections,
+        save_env_file,
+        validate_settings,
+    )
+else:
+    from env_config import (
+        DEFAULT_ENV_PATH,
+        GATEWAY_ONLY_KEYS,
+        PRESETS,
+        ProbeStatus,
+        detect_preset,
+        generate_random_token,
+        load_effective_settings,
+        normalize_server_url,
+        probe_connections,
+        save_env_file,
+        validate_settings,
+    )
+
+_FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else ("PingFang SC" if sys.platform == "darwin" else "Noto Sans CJK SC")
+
+_DIALOG_QSS = f"""
+QDialog, QWidget {{
+    font-family: "{_FONT_FAMILY}";
+    font-size: 13px;
+}}
+QDialog {{
+    background: #0B0F19;
+    color: #E2E8F0;
+}}
+QLabel {{
+    color: #E2E8F0;
+}}
+QLabel#TitleLbl {{
+    font-size: 16px;
+    font-weight: 700;
+    color: #38BDF8;
+}}
+QLabel#SubLbl {{
+    font-size: 11.5px;
+    color: #94A3B8;
+}}
+QLabel#HintLbl {{
+    font-size: 11px;
+    color: #64748B;
+}}
+QTabWidget::pane {{
+    border: 1px solid #1E293B;
+    border-radius: 10px;
+    background: #111827;
+    top: -1px;
+}}
+QTabBar::tab {{
+    background: #0F172A;
+    color: #94A3B8;
+    border: 1px solid #1E293B;
+    border-bottom: none;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 7px 16px;
+    margin-right: 4px;
+    font-weight: 600;
+}}
+QTabBar::tab:selected {{
+    background: #111827;
+    color: #38BDF8;
+    border-color: #334155;
+}}
+QGroupBox {{
+    border: 1px solid #1E293B;
+    border-radius: 8px;
+    margin-top: 10px;
+    padding: 12px 12px 10px 12px;
+    font-weight: 700;
+    color: #CBD5E1;
+}}
+QGroupBox::title {{
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 6px;
+}}
+QLineEdit, QComboBox, QSpinBox {{
+    background: #0B1220;
+    color: #F8FAFC;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    padding: 6px 9px;
+    min-height: 20px;
+}}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
+    border-color: #38BDF8;
+}}
+QComboBox QAbstractItemView {{
+    background: #0F172A;
+    color: #F8FAFC;
+    selection-background-color: #0284C7;
+    border: 1px solid #334155;
+}}
+QCheckBox {{
+    spacing: 8px;
+    color: #E2E8F0;
+    font-weight: 600;
+}}
+QCheckBox::indicator {{
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid #475569;
+    background: #0B1220;
+}}
+QCheckBox::indicator:checked {{
+    background: #0284C7;
+    border-color: #38BDF8;
+}}
+QPushButton {{
+    background: #1E293B;
+    color: #F8FAFC;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 7px 13px;
+    font-weight: 600;
+}}
+QPushButton:hover {{
+    background: #334155;
+}}
+QPushButton:disabled {{
+    color: #64748B;
+    background: #131B2E;
+}}
+QPushButton#PrimaryBtn {{
+    background: #0284C7;
+    border: none;
+    color: #FFFFFF;
+    padding: 7px 18px;
+}}
+QPushButton#PrimaryBtn:hover {{
+    background: #0369A1;
+}}
+QPushButton#PresetBtn {{
+    background: #0F172A;
+    border: 1px solid #334155;
+    border-radius: 9px;
+    padding: 8px 10px;
+    text-align: left;
+}}
+QPushButton#PresetBtn:checked {{
+    background: #0C253D;
+    border: 1.5px solid #38BDF8;
+    color: #E0F2FE;
+}}
+QFrame#BannerBox {{
+    background: #0F172A;
+    border: 1px solid #1E293B;
+    border-radius: 8px;
+}}
+"""
+
+
+class _ProbeWorker(QtCore.QThread):
+    finished_probe = QtCore.pyqtSignal(object, object)
+
+    def __init__(self, values: dict[str, str], parent=None):
+        super().__init__(parent)
+        self._values = dict(values)
+
+    def run(self) -> None:
+        gw, llm = probe_connections(self._values)
+        self.finished_probe.emit(gw, llm)
+
+
+class SettingsDialog(QtWidgets.QDialog):
+    """User-friendly Visual Settings Center managing `.env` safely without manual text editing."""
+
+    def __init__(
+        self,
+        env_path: Path | None = None,
+        *,
+        on_saved: Callable[[dict[str, str], set[str]], None] | None = None,
+        parent: QtWidgets.QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.env_path = Path(env_path) if env_path is not None else DEFAULT_ENV_PATH
+        self._on_saved = on_saved
+        self._probe_thread: _ProbeWorker | None = None
+        self._last_remote_server: str = ""
+        self._preset_buttons: dict[str, QtWidgets.QPushButton] = {}
+        self.saved_values: dict[str, str] | None = None
+        self.changed_keys: set[str] = set()
+
+        self.setWindowTitle("QwenDive (千跃) · 可视化配置中心")
+        self.resize(780, 660)
+        self.setMinimumWidth(720)
+        self.setStyleSheet(_DIALOG_QSS)
+
+        self._build_ui()
+        self.load_from_disk()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(self.winId())), 0x11)
+            except Exception:
+                pass
+
+    def closeEvent(self, event) -> None:
+        if self._probe_thread is not None and self._probe_thread.isRunning():
+            self._probe_thread.wait(800)
+        super().closeEvent(event)
+
+    def _build_ui(self) -> None:
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        # Header
+        hdr = QtWidgets.QHBoxLayout()
+        title_col = QtWidgets.QVBoxLayout()
+        title_col.setSpacing(2)
+        title = QtWidgets.QLabel("⚙️ QwenDive 可视化配置中心")
+        title.setObjectName("TitleLbl")
+        sub = QtWidgets.QLabel(
+            f"配置文件：{self.env_path}（保存前自动校验格式，保留原有注释与其他自定义项）"
+        )
+        sub.setObjectName("SubLbl")
+        sub.setWordWrap(True)
+        title_col.addWidget(title)
+        title_col.addWidget(sub)
+        hdr.addLayout(title_col, 1)
+        root.addLayout(hdr)
+
+        # Tabs
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.addTab(self._build_connection_tab(), "🔌 连接与模型（常用）")
+        self.tabs.addTab(self._build_behavior_tab(), "⚡ 推理与高级参数")
+        root.addWidget(self.tabs, 1)
+
+        # Diagnostic / validation / probe banner
+        self.banner_frame = QtWidgets.QFrame()
+        self.banner_frame.setObjectName("BannerBox")
+        bf_lay = QtWidgets.QVBoxLayout(self.banner_frame)
+        bf_lay.setContentsMargins(12, 8, 12, 8)
+        bf_lay.setSpacing(2)
+        self.banner_title = QtWidgets.QLabel("就绪：选择上方模式并填写参数后，可先点「测试连接」再保存。")
+        self.banner_title.setStyleSheet("font-weight: 700; color: #CBD5E1;")
+        self.banner_detail = QtWidgets.QLabel("提示：修改网关/模型配置保存后，若本机网关正在运行请重启网关使其加载新参数。")
+        self.banner_detail.setObjectName("SubLbl")
+        self.banner_detail.setWordWrap(True)
+        bf_lay.addWidget(self.banner_title)
+        bf_lay.addWidget(self.banner_detail)
+        root.addWidget(self.banner_frame)
+
+        # Footer buttons
+        footer = QtWidgets.QHBoxLayout()
+        footer.setSpacing(8)
+        self.btn_probe = QtWidgets.QPushButton("🔍 测试连接")
+        self.btn_probe.clicked.connect(self._run_probe)
+        self.btn_reload = QtWidgets.QPushButton("↺ 重新读取 .env")
+        self.btn_reload.clicked.connect(self.load_from_disk)
+        self.btn_cancel = QtWidgets.QPushButton("关闭")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_save = QtWidgets.QPushButton("💾 校验并保存")
+        self.btn_save.setObjectName("PrimaryBtn")
+        self.btn_save.clicked.connect(self._on_save_clicked)
+
+        footer.addWidget(self.btn_probe)
+        footer.addWidget(self.btn_reload)
+        footer.addStretch(1)
+        footer.addWidget(self.btn_cancel)
+        footer.addWidget(self.btn_save)
+        root.addLayout(footer)
+
+        for btn in self.findChildren(QtWidgets.QPushButton):
+            btn.setAutoDefault(False)
+
+    def _build_connection_tab(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(10)
+
+        # Preset switcher
+        preset_box = QtWidgets.QGroupBox("1. 一键选择使用模式（自动填充推荐模板）")
+        p_lay = QtWidgets.QHBoxLayout(preset_box)
+        p_lay.setSpacing(8)
+        self._preset_group = QtWidgets.QButtonGroup(self)
+        self._preset_group.setExclusive(True)
+        short_titles = {
+            "dashscope": "☁️ 阿里百炼（零显卡）\nqwen3.8-flash / vl-plus",
+            "openai": "🌐 OpenAI 兼容 API\n自定义云端视觉接口",
+            "remote_gpu": "🖥️ 远端 GPU 服务器\n自建 vLLM · Qwen4",
+        }
+        for key in ("dashscope", "openai", "remote_gpu"):
+            btn = QtWidgets.QPushButton(short_titles[key])
+            btn.setObjectName("PresetBtn")
+            btn.setCheckable(True)
+            btn.setCursor(QtCore.Qt.PointingHandCursor)
+            btn.setToolTip(PRESETS[key]["subtitle"])
+            btn.clicked.connect(lambda _checked=False, k=key: self.apply_preset(k))
+            self._preset_group.addButton(btn)
+            self._preset_buttons[key] = btn
+            p_lay.addWidget(btn, 1)
+        lay.addWidget(preset_box)
+
+        # Gateway settings
+        gw_box = QtWidgets.QGroupBox("2. 客户端与网关连接")
+        gw_form = QtWidgets.QFormLayout(gw_box)
+        gw_form.setSpacing(8)
+        gw_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+
+        self.ed_server = QtWidgets.QLineEdit()
+        self.ed_server.setPlaceholderText("例如：ws://127.0.0.1:8151/ws/skydive-native")
+        gw_form.addRow("网关地址：", self.ed_server)
+
+        srv_hint = QtWidgets.QLabel("本机零显卡模式填 ws://127.0.0.1:8151/ws/skydive-native；连远端服务器填 wss://IP:8151/ws/skydive-native")
+        srv_hint.setObjectName("HintLbl")
+        srv_hint.setWordWrap(True)
+        gw_form.addRow("", srv_hint)
+
+        tok_row = QtWidgets.QHBoxLayout()
+        tok_row.setSpacing(6)
+        self.ed_token = QtWidgets.QLineEdit()
+        self.ed_token.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.ed_token.setPlaceholderText("客户端与网关一致的共享密钥")
+        self.btn_show_token = QtWidgets.QPushButton("👁")
+        self.btn_show_token.setFixedWidth(38)
+        self.btn_show_token.setCheckable(True)
+        self.btn_show_token.setToolTip("显示/隐藏密钥")
+        self.btn_show_token.toggled.connect(
+            lambda on: self.ed_token.setEchoMode(QtWidgets.QLineEdit.Normal if on else QtWidgets.QLineEdit.Password)
+        )
+        btn_gen_tok = QtWidgets.QPushButton("🎲 随机生成")
+        btn_gen_tok.setToolTip("生成强随机共享密钥")
+        btn_gen_tok.clicked.connect(self._generate_token)
+        tok_row.addWidget(self.ed_token, 1)
+        tok_row.addWidget(self.btn_show_token)
+        tok_row.addWidget(btn_gen_tok)
+        gw_form.addRow("共享密钥：", tok_row)
+        lay.addWidget(gw_box)
+
+        # LLM Backend settings
+        llm_box = QtWidgets.QGroupBox("3. 视觉大模型后端（本地 vLLM 或云端 API）")
+        llm_form = QtWidgets.QFormLayout(llm_box)
+        llm_form.setSpacing(8)
+        llm_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+
+        self.ed_vlm_url = QtWidgets.QLineEdit()
+        self.ed_vlm_url.setPlaceholderText("例如：https://dashscope.aliyuncs.com/compatible-mode/v1")
+        llm_form.addRow("模型接口 URL：", self.ed_vlm_url)
+
+        self.cb_model = QtWidgets.QComboBox()
+        self.cb_model.setEditable(True)
+        self.cb_model.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
+        llm_form.addRow("模型名称：", self.cb_model)
+
+        key_row = QtWidgets.QHBoxLayout()
+        key_row.setSpacing(6)
+        self.ed_api_key = QtWidgets.QLineEdit()
+        self.ed_api_key.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.ed_api_key.setPlaceholderText("云端 API 必填（如 sk-...），本地自建 vLLM 可留空")
+        self.btn_show_key = QtWidgets.QPushButton("👁")
+        self.btn_show_key.setFixedWidth(38)
+        self.btn_show_key.setCheckable(True)
+        self.btn_show_key.setToolTip("显示/隐藏 API Key")
+        self.btn_show_key.toggled.connect(
+            lambda on: self.ed_api_key.setEchoMode(QtWidgets.QLineEdit.Normal if on else QtWidgets.QLineEdit.Password)
+        )
+        key_row.addWidget(self.ed_api_key, 1)
+        key_row.addWidget(self.btn_show_key)
+        llm_form.addRow("云端 API Key：", key_row)
+
+        self.cb_api_style = QtWidgets.QComboBox()
+        for code, label in (
+            ("auto", "auto — 自动识别协议（推荐）"),
+            ("dashscope", "dashscope — 阿里百炼兼容接口"),
+            ("vllm", "vllm — 本地自建 vLLM"),
+            ("openai", "openai — 通用 OpenAI 兼容接口"),
+        ):
+            self.cb_api_style.addItem(label, code)
+        llm_form.addRow("API 协议方言：", self.cb_api_style)
+        lay.addWidget(llm_box)
+        lay.addStretch(1)
+        return page
+
+    def _build_behavior_tab(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(10)
+
+        # Reasoning & Reliability
+        think_box = QtWidgets.QGroupBox("1. 规划思考档位与可靠性（v0.3.1）")
+        tf = QtWidgets.QFormLayout(think_box)
+        tf.setSpacing(9)
+        tf.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+
+        self.cb_effort = QtWidgets.QComboBox()
+        for code, label in (
+            ("none", "none — 极速默认（~1-3s，日常语音首选）"),
+            ("auto", "auto — 智能升档（常规极速，保存/纠偏自动思考）"),
+            ("low", "low — 轻度思考（较快且提升复杂规划）"),
+            ("medium", "medium — 中度思考"),
+            ("high", "high — 深度思考（较慢，极复杂任务专用）"),
+        ):
+            self.cb_effort.addItem(label, code)
+        self.cb_effort.currentIndexChanged.connect(self._sync_thinking_controls)
+        tf.addRow("推理思考档位：", self.cb_effort)
+
+        self.cb_complex_effort = QtWidgets.QComboBox()
+        for code, label in (
+            ("low", "low — 轻度思考（推荐平衡速度与准确度）"),
+            ("medium", "medium — 中度思考"),
+            ("high", "high — 深度思考"),
+        ):
+            self.cb_complex_effort.addItem(label, code)
+        tf.addRow("auto 升档目标：", self.cb_complex_effort)
+
+        self.sp_thinking_tokens = QtWidgets.QSpinBox()
+        self.sp_thinking_tokens.setRange(600, 4096)
+        self.sp_thinking_tokens.setSingleStep(100)
+        self.sp_thinking_tokens.setSuffix(" tokens")
+        tf.addRow("思考输出上限：", self.sp_thinking_tokens)
+
+        self.chk_self_verify = QtWidgets.QCheckBox("开启操作后视觉自我验证（点偏或未生效时自动纠偏 1 次）")
+        self.chk_self_verify.setToolTip("对应 QWENDIVE_SELF_VERIFY=1")
+        tf.addRow(self.chk_self_verify)
+        lay.addWidget(think_box)
+
+        # Performance & Paths
+        perf_box = QtWidgets.QGroupBox("2. 并发性能与端侧语音模型目录")
+        pf = QtWidgets.QFormLayout(perf_box)
+        pf.setSpacing(9)
+        pf.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+
+        self.sp_max_lanes = QtWidgets.QSpinBox()
+        self.sp_max_lanes.setRange(1, 8)
+        self.sp_max_lanes.setSuffix(" 路并行")
+        pf.addRow("最大并发通道：", self.sp_max_lanes)
+
+        self.chk_cpu_gateway = QtWidgets.QCheckBox("0 显存 CPU 网关模式（语音识别与声纹全部留在端侧 CPU，推荐开启）")
+        self.chk_cpu_gateway.setToolTip("对应 QWENDIVE_CPU_GATEWAY=1")
+        pf.addRow(self.chk_cpu_gateway)
+
+        mdir_row = QtWidgets.QHBoxLayout()
+        mdir_row.setSpacing(6)
+        self.ed_models_dir = QtWidgets.QLineEdit()
+        self.ed_models_dir.setPlaceholderText("留空使用默认 ./client/models")
+        btn_browse = QtWidgets.QPushButton("📂 浏览…")
+        btn_browse.clicked.connect(self._browse_models_dir)
+        btn_clear_mdir = QtWidgets.QPushButton("默认")
+        btn_clear_mdir.clicked.connect(lambda: self.ed_models_dir.clear())
+        mdir_row.addWidget(self.ed_models_dir, 1)
+        mdir_row.addWidget(btn_browse)
+        mdir_row.addWidget(btn_clear_mdir)
+        pf.addRow("端侧模型目录：", mdir_row)
+
+        mdir_hint = QtWidgets.QLabel("存放本地 SenseVoice-int8 / Silero VAD / CAM++ ONNX 权重，未自定义时请留空。")
+        mdir_hint.setObjectName("HintLbl")
+        mdir_hint.setWordWrap(True)
+        pf.addRow("", mdir_hint)
+        lay.addWidget(perf_box)
+        lay.addStretch(1)
+        return page
+
+    def _set_combo_by_data(self, combo: QtWidgets.QComboBox, data_val: str) -> None:
+        idx = combo.findData(data_val)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
+    def _populate_model_choices(self, preset_key: str, current_model: str) -> None:
+        models = list(PRESETS.get(preset_key, {}).get("suggested_models", []))
+        if current_model and current_model not in models:
+            models.insert(0, current_model)
+        self.cb_model.blockSignals(True)
+        self.cb_model.clear()
+        for m in models:
+            self.cb_model.addItem(m)
+        self.cb_model.setEditText(current_model)
+        self.cb_model.blockSignals(False)
+
+    def _sync_thinking_controls(self) -> None:
+        effort = str(self.cb_effort.currentData() or "none")
+        self.cb_complex_effort.setEnabled(effort == "auto")
+        self.sp_thinking_tokens.setEnabled(effort != "none")
+
+    def _generate_token(self) -> None:
+        self.ed_token.setText(generate_random_token())
+        self.btn_show_token.setChecked(True)
+        self._set_banner("info", "已生成新的强随机共享密钥", "记得点击下方「校验并保存」，如连远端服务器请确保服务端 .env 使用相同密钥。")
+
+    def _browse_models_dir(self) -> None:
+        start_dir = self.ed_models_dir.text().strip() or str(self.env_path.parent)
+        picked = QtWidgets.QFileDialog.getExistingDirectory(self, "选择端侧语音模型目录", start_dir)
+        if picked:
+            self.ed_models_dir.setText(picked)
+
+    def _set_banner(self, level: str, title: str, detail: str) -> None:
+        palette = {
+            "info": ("#0F172A", "#1E293B", "#CBD5E1"),
+            "ok": ("#06281E", "#10B981", "#6EE7B7"),
+            "warn": ("#291E07", "#F59E0B", "#FCD34D"),
+            "error": ("#2D0E14", "#EF4444", "#FCA5A5"),
+        }
+        bg, border, fg = palette.get(level, palette["info"])
+        self.banner_frame.setStyleSheet(
+            f"QFrame#BannerBox {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
+        )
+        self.banner_title.setStyleSheet(f"font-weight: 700; color: {fg};")
+        self.banner_title.setText(title)
+        self.banner_detail.setText(detail)
+
+    def load_from_disk(self) -> None:
+        vals = load_effective_settings(self.env_path)
+        preset = detect_preset(vals)
+        if preset in self._preset_buttons:
+            self._preset_buttons[preset].setChecked(True)
+
+        srv = vals.get("QWENDIVE_SERVER", "")
+        if srv and "127.0.0.1" not in srv and "localhost" not in srv and "YOUR_SERVER_HOST" not in srv:
+            self._last_remote_server = srv
+
+        self.ed_server.setText(srv)
+        self.ed_token.setText(vals.get("QWENDIVE_TOKEN", ""))
+        self.ed_vlm_url.setText(vals.get("QWENDIVE_VLLM_URL", ""))
+        self._populate_model_choices(preset, vals.get("QWENDIVE_VLLM_MODEL", ""))
+        self.ed_api_key.setText(vals.get("QWENDIVE_API_KEY", ""))
+        self._set_combo_by_data(self.cb_api_style, vals.get("QWENDIVE_API_STYLE", "auto"))
+
+        self._set_combo_by_data(self.cb_effort, vals.get("QWENDIVE_REASONING_EFFORT", "none"))
+        self._set_combo_by_data(self.cb_complex_effort, vals.get("QWENDIVE_COMPLEX_REASONING_EFFORT", "low"))
+        try:
+            self.sp_thinking_tokens.setValue(int(vals.get("QWENDIVE_THINKING_MAX_TOKENS", "1800")))
+        except ValueError:
+            self.sp_thinking_tokens.setValue(1800)
+        self.chk_self_verify.setChecked(vals.get("QWENDIVE_SELF_VERIFY", "1") == "1")
+        try:
+            self.sp_max_lanes.setValue(max(1, min(8, int(vals.get("QWENDIVE_MAX_LANES", "8")))))
+        except ValueError:
+            self.sp_max_lanes.setValue(8)
+        self.chk_cpu_gateway.setChecked(vals.get("QWENDIVE_CPU_GATEWAY", "1") == "1")
+        self.ed_models_dir.setText(vals.get("QWENDIVE_MODELS_DIR", ""))
+        self._sync_thinking_controls()
+
+        if self.env_path.is_file():
+            self._set_banner("info", "已读取当前 .env 配置", f"当前模式：{PRESETS[preset]['title']}。修改后点击「校验并保存」即可生效。")
+        else:
+            self._set_banner("warn", "尚未创建 .env 文件", "选择一个上方模式并填入参数后点击「校验并保存」，程序会自动为你生成标准 .env。")
+
+    def apply_preset(self, preset_key: str) -> None:
+        preset = PRESETS.get(preset_key)
+        if not preset:
+            return
+        if preset_key in self._preset_buttons:
+            self._preset_buttons[preset_key].setChecked(True)
+        cur_srv = self.ed_server.text().strip()
+        if cur_srv and "127.0.0.1" not in cur_srv and "localhost" not in cur_srv and "YOUR_SERVER_HOST" not in cur_srv:
+            self._last_remote_server = cur_srv
+
+        pv = preset["values"]
+        if preset_key == "remote_gpu" and self._last_remote_server:
+            self.ed_server.setText(self._last_remote_server)
+        else:
+            self.ed_server.setText(pv["QWENDIVE_SERVER"])
+        self.ed_vlm_url.setText(pv["QWENDIVE_VLLM_URL"])
+        self._populate_model_choices(preset_key, pv["QWENDIVE_VLLM_MODEL"])
+        self._set_combo_by_data(self.cb_api_style, pv["QWENDIVE_API_STYLE"])
+        self.chk_cpu_gateway.setChecked(pv.get("QWENDIVE_CPU_GATEWAY", "1") == "1")
+        self._set_banner("info", f"已套用预设：{preset['title']}", preset["subtitle"])
+
+    def collect_values(self) -> dict[str, str]:
+        return {
+            "QWENDIVE_SERVER": normalize_server_url(self.ed_server.text()),
+            "QWENDIVE_TOKEN": self.ed_token.text().strip(),
+            "QWENDIVE_VLLM_URL": self.ed_vlm_url.text().strip(),
+            "QWENDIVE_VLLM_MODEL": self.cb_model.currentText().strip(),
+            "QWENDIVE_API_KEY": self.ed_api_key.text().strip(),
+            "QWENDIVE_API_STYLE": str(self.cb_api_style.currentData() or "auto"),
+            "QWENDIVE_REASONING_EFFORT": str(self.cb_effort.currentData() or "none"),
+            "QWENDIVE_COMPLEX_REASONING_EFFORT": str(self.cb_complex_effort.currentData() or "low"),
+            "QWENDIVE_THINKING_MAX_TOKENS": str(self.sp_thinking_tokens.value()),
+            "QWENDIVE_SELF_VERIFY": "1" if self.chk_self_verify.isChecked() else "0",
+            "QWENDIVE_MAX_LANES": str(self.sp_max_lanes.value()),
+            "QWENDIVE_CPU_GATEWAY": "1" if self.chk_cpu_gateway.isChecked() else "0",
+            "QWENDIVE_MODELS_DIR": self.ed_models_dir.text().strip(),
+        }
+
+    def _run_probe(self) -> None:
+        vals = self.collect_values()
+        errors, _ = validate_settings(vals)
+        if errors:
+            self._set_banner("error", "请先修正以下格式错误再测试连接：", "；".join(errors[:2]))
+            return
+        if self._probe_thread is not None and self._probe_thread.isRunning():
+            return
+        self.btn_probe.setEnabled(False)
+        self._set_banner("info", "正在探测网关与模型接口连通性…", "请稍候（最长 4 秒），不会写入或修改 .env。")
+        self._probe_thread = _ProbeWorker(vals, self)
+        self._probe_thread.finished_probe.connect(self._on_probe_done)
+        self._probe_thread.start()
+
+    def _on_probe_done(self, gw: ProbeStatus, llm: ProbeStatus) -> None:
+        self.btn_probe.setEnabled(True)
+        if gw.ok and llm.ok:
+            self._set_banner("ok", f"✅ 全部连通 · {gw.title} | {llm.title}", f"网关：{gw.detail}\n模型：{llm.detail}")
+        elif gw.ok or llm.ok:
+            self._set_banner("warn", f"⚠️ 部分连通 · 网关：{gw.title} | 模型：{llm.title}", f"网关：{gw.detail}\n模型：{llm.detail}")
+        else:
+            self._set_banner("error", f"❌ 暂未连通 · 网关：{gw.title} | 模型：{llm.title}", f"网关：{gw.detail}\n模型：{llm.detail}")
+
+    def _on_save_clicked(self) -> None:
+        vals = self.collect_values()
+        errors, warnings = validate_settings(vals)
+        if errors:
+            self._set_banner("error", f"发现 {len(errors)} 项填写问题，已阻止写入以保护 .env：", "\n".join(f"• {e}" for e in errors[:3]))
+            return
+        try:
+            saved_path, changed = save_env_file(vals, env_path=self.env_path)
+        except OSError as exc:
+            self._set_banner("error", "保存 .env 失败", f"请检查文件权限或是否被其他程序占用：{exc}")
+            return
+
+        # Reflect any auto-normalized server URL cleanly back in the input box
+        self.ed_server.setText(vals["QWENDIVE_SERVER"])
+        self.saved_values = vals
+        self.changed_keys = changed
+
+        if self._on_saved is not None:
+            try:
+                self._on_saved(vals, changed)
+            except Exception:
+                pass
+
+        need_gw_restart = bool(changed & GATEWAY_ONLY_KEYS)
+        notes: list[str] = []
+        if not changed:
+            notes.append("配置未发生变化，文件格式已确认正常。")
+        else:
+            notes.append(f"已安全更新 {len(changed)} 项配置并写回 {saved_path.name}。")
+        if need_gw_restart:
+            notes.append("本次修改了网关/模型参数，如网关正在运行请重启网关使其立即生效。")
+        if warnings:
+            notes.append("注意：" + " ".join(warnings[:2]))
+        self._set_banner("ok" if not warnings else "warn", "✅ 配置已校验并保存", "\n".join(notes))
+
+
+def main() -> None:
+    QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling, True)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+    dlg = SettingsDialog()
+    dlg.exec_()
+
+
+if __name__ == "__main__":
+    main()
