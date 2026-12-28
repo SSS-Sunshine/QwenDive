@@ -16,7 +16,11 @@ from typing import Any
 
 from PIL import Image
 
-MEM_DIR = Path.home() / ".qwendive"
+if __package__:
+    from .config import PROFILE_DIR as MEM_DIR
+else:
+    from config import PROFILE_DIR as MEM_DIR
+
 DB_PATH = MEM_DIR / "memory.db"
 THUMB_DIR = MEM_DIR / "thumbs"
 

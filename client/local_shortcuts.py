@@ -1,10 +1,9 @@
 """Local desktop shortcuts and installed application launches."""
 from __future__ import annotations
 
-import ctypes
-import ctypes.wintypes as wt
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -22,14 +21,28 @@ else:
         is_app_name, parse_launch_goal, parse_open_request, resolve_web_search, resolve_web_site,
     )
 
-if sys.platform == "darwin":
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+IS_LINUX = not IS_WIN and not IS_MAC
+
+if IS_MAC:
     if __package__:
         from . import mac_desktop as mac
     else:
         import mac_desktop as mac
-else:
+    user32 = None
+elif IS_WIN:
+    import ctypes
+    import ctypes.wintypes as wt
+
     user32 = ctypes.windll.user32
-ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+    ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+else:
+    user32 = None
+    if __package__:
+        from . import linux_x11 as _lx
+    else:
+        import linux_x11 as _lx
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -70,6 +83,36 @@ FAST_APP_MAP: dict[str, list[str] | str] = {
     "画图": ["mspaint.exe"],
 }
 
+LINUX_APP_CANDIDATES: dict[str, tuple[list[str], ...]] = {
+    "notepad": (["gnome-text-editor"], ["gedit"], ["mousepad"], ["kate"]),
+    "记事本": (["gnome-text-editor"], ["gedit"], ["mousepad"], ["kate"]),
+    "calc": (["gnome-calculator"], ["kcalc"], ["galculator"]),
+    "calculator": (["gnome-calculator"], ["kcalc"], ["galculator"]),
+    "计算器": (["gnome-calculator"], ["kcalc"], ["galculator"]),
+    "msedge": (["microsoft-edge"], ["google-chrome"], ["chromium"], ["firefox"]),
+    "edge": (["microsoft-edge"], ["google-chrome"], ["chromium"], ["firefox"]),
+    "浏览器": (["google-chrome"], ["chromium"], ["firefox"]),
+    "chrome": (["google-chrome"], ["chromium"], ["firefox"]),
+    "谷歌浏览器": (["google-chrome"], ["chromium"], ["firefox"]),
+    "firefox": (["firefox"],),
+    "explorer": (["nautilus"], ["thunar"], ["dolphin"]),
+    "文件管理器": (["nautilus"], ["thunar"], ["dolphin"]),
+    "资源管理器": (["nautilus"], ["thunar"], ["dolphin"]),
+    "我的电脑": (["nautilus"], ["thunar"], ["dolphin"]),
+    "cmd": (["gnome-terminal"], ["xterm"], ["konsole"]),
+    "命令提示符": (["gnome-terminal"], ["xterm"], ["konsole"]),
+    "powershell": (["gnome-terminal"], ["xterm"], ["konsole"]),
+    "terminal": (["gnome-terminal"], ["xterm"], ["konsole"]),
+    "终端": (["gnome-terminal"], ["xterm"], ["konsole"]),
+    "code": (["code"],),
+    "vscode": (["code"],),
+    "settings": (["gnome-control-center"],),
+    "设置": (["gnome-control-center"],),
+    "系统设置": (["gnome-control-center"],),
+    "taskmgr": (["gnome-system-monitor"], ["htop"]),
+    "任务管理器": (["gnome-system-monitor"],),
+}
+
 VK_MAP: dict[str, int] = {
     "backspace": 0x08, "tab": 0x09, "enter": 0x0D, "shift": 0x10, "ctrl": 0x11,
     "alt": 0x12, "esc": 0x1B, "space": 0x20, "pageup": 0x21, "pagedown": 0x22,
@@ -82,27 +125,59 @@ for _c in "abcdefghijklmnopqrstuvwxyz0123456789":
     VK_MAP[_c] = ord(_c.upper())
 
 
-class _MOUSEINPUT(ctypes.Structure):
-    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+if IS_WIN:
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+    class _UNION(ctypes.Union):
+        _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", wt.DWORD), ("union", _UNION)]
 
 
-class _KEYBDINPUT(ctypes.Structure):
-    _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
-
-
-class _HARDWAREINPUT(ctypes.Structure):
-    _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
-
-
-class _UNION(ctypes.Union):
-    _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
-
-
-class _INPUT(ctypes.Structure):
-    _fields_ = [("type", wt.DWORD), ("union", _UNION)]
+def _linux_audio_cmd(action: str) -> bool:
+    wpctl = shutil.which("wpctl")
+    pactl = shutil.which("pactl")
+    if action == "mute":
+        cmd = [wpctl, "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"] if wpctl else ([pactl, "set-sink-mute", "@DEFAULT_SINK@", "toggle"] if pactl else None)
+    elif action == "up":
+        cmd = [wpctl, "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "10%+"] if wpctl else ([pactl, "set-sink-volume", "@DEFAULT_SINK@", "+10%"] if pactl else None)
+    elif action == "down":
+        cmd = [wpctl, "set-volume", "@DEFAULT_AUDIO_SINK@", "10%-"] if wpctl else ([pactl, "set-sink-volume", "@DEFAULT_SINK@", "-10%"] if pactl else None)
+    else:
+        cmd = None
+    if cmd:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    return False
 
 
 def _tap_vk(vk: int, repeat: int = 1) -> None:
+    if IS_LINUX:
+        if vk == VK_VOLUME_MUTE and _linux_audio_cmd("mute"):
+            return
+        if vk == VK_VOLUME_UP and _linux_audio_cmd("up"):
+            return
+        if vk == VK_VOLUME_DOWN and _linux_audio_cmd("down"):
+            return
+        name_map = {
+            VK_VOLUME_MUTE: "vol_mute",
+            VK_VOLUME_UP: "vol_up",
+            VK_VOLUME_DOWN: "vol_down",
+            VK_MEDIA_PLAY_PAUSE: "media_play",
+        }
+        kname = name_map.get(vk)
+        if kname:
+            for _ in range(repeat):
+                _lx.press_hotkey([kname])
+        return
     for _ in range(repeat):
         arr = (_INPUT * 2)(
             _INPUT(type=INPUT_KEYBOARD, union=_UNION(ki=_KEYBDINPUT(vk, 0, 0, 0, 0))),
@@ -114,6 +189,9 @@ def _tap_vk(vk: int, repeat: int = 1) -> None:
 
 
 def _hotkey(keys: list[str]) -> None:
+    if IS_LINUX:
+        _lx.press_hotkey(keys)
+        return
     vks = [VK_MAP[k] for k in keys if k in VK_MAP]
     if not vks:
         return
@@ -129,6 +207,9 @@ def _hotkey(keys: list[str]) -> None:
 
 
 def _scroll(dy: int) -> None:
+    if IS_LINUX:
+        _lx.send_scroll(dy)
+        return
     inp = _INPUT(type=INPUT_MOUSE, union=_UNION(mi=_MOUSEINPUT(0, 0, ctypes.c_uint32(dy).value, MOUSEEVENTF_WHEEL, 0, 0)))
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
 
@@ -149,6 +230,18 @@ def launch_known_app(spec: str) -> bool:
         except ValueError:
             return False
         target = spec.strip()
+        if IS_LINUX:
+            opener = shutil.which("xdg-open")
+            if opener:
+                subprocess.Popen([opener, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            return False
+    elif IS_LINUX:
+        for argv in LINUX_APP_CANDIDATES.get(key, ()):
+            if shutil.which(argv[0]):
+                subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+        return False
     if target is None:
         return False
     if isinstance(target, str):
@@ -163,12 +256,12 @@ def launch_local_app(name: str) -> LaunchResult:
     name = name.strip()
     if not is_app_name(name):
         return LaunchResult("blocked", "")
-    if name.lower() in FAST_APP_MAP:
+    if name.lower() in (LINUX_APP_CANDIDATES if IS_LINUX else FAST_APP_MAP):
         try:
-            launch_known_app(name)
+            if launch_known_app(name):
+                return LaunchResult("launched", name)
         except (OSError, ValueError):
             return LaunchResult("failed", name)
-        return LaunchResult("launched", name)
     res = installed_apps.launch(name)
     if res.status == "launched":
         return res

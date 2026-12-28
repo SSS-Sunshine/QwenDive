@@ -9,11 +9,13 @@ WITHOUT stealing the user's mouse or blocking ongoing voice conversation:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Callable
 
 MAC_DIAGNOSTICS = {
@@ -22,6 +24,40 @@ MAC_DIAGNOSTICS = {
     "df -h": ["/bin/df", "-h"],
     "uptime": ["/usr/bin/uptime"],
 }
+
+
+def _build_subtask_argv(command: str, cwd: str) -> list[str]:
+    if sys.platform == "darwin":
+        return MAC_DIAGNOSTICS[command]
+    if sys.platform == "win32":
+        return ["powershell", "-NoProfile", "-Command", command]
+
+    bwrap = shutil.which("bwrap")
+    if bwrap and os.environ.get("QWENDIVE_UNSANDBOXED_SUBTASKS", "0") != "1":
+        home = str(Path.home())
+        real_cwd = os.path.realpath(cwd)
+        argv = [
+            bwrap,
+            "--ro-bind", "/usr", "/usr",
+            "--ro-bind", "/bin", "/bin",
+            "--ro-bind", "/lib", "/lib",
+            "--ro-bind-try", "/lib64", "/lib64",
+            "--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
+            "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
+            "--ro-bind-try", "/etc/ssl", "/etc/ssl",
+            "--ro-bind-try", "/etc/localtime", "/etc/localtime",
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--tmpfs", "/tmp",
+            "--tmpfs", home,
+            "--ro-bind", real_cwd, real_cwd,
+            "--chdir", real_cwd,
+            "--unshare-pid",
+            "--die-with-parent",
+            "bash", "-lc", command,
+        ]
+        return argv
+    return ["bash", "-lc", command]
 
 class BackgroundSubtaskRunner:
     def __init__(self, on_done_cb: Callable[[str, str, bool, str], None]):
@@ -43,12 +79,16 @@ class BackgroundSubtaskRunner:
         return task_id
 
     def _run_worker(self, task_id: str, title: str, command: str, cwd: str, timeout_s: int) -> None:
+        if os.environ.get("QWENDIVE_DISABLE_SUBTASKS", "0") == "1":
+            self._on_done(task_id, title, False, "后台Shell子任务已被策略禁用(QWENDIVE_DISABLE_SUBTASKS=1)")
+            return
         t0 = time.perf_counter()
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
+            allowed_cwd = os.environ.get("QWENDIVE_SUBTASK_DIR") or cwd
             proc = subprocess.Popen(
-                MAC_DIAGNOSTICS[command] if sys.platform == "darwin" else ["powershell", "-NoProfile", "-Command", command],
-                cwd=cwd,
+                _build_subtask_argv(command, allowed_cwd),
+                cwd=allowed_cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

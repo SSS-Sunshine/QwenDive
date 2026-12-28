@@ -368,6 +368,19 @@ SKYDIVE_SYSTEM_PARALLEL_QA = (
     "3. Set `done=true`, `addressed=true`, and put a concise <=24 char summary in `speak`."
 )
 
+_SKYDIVE_LINUX_SYSTEM_BASE = (
+    _SKYDIVE_SYSTEM_BASE
+    .replace("Windows voice-and-screen co-pilot", "Ubuntu Linux (X11) voice-and-screen co-pilot")
+    .replace(
+        '"app":"notepad|calc|msedge|chrome|explorer|cmd|powershell|settings|https://..."',
+        '"app":"chrome|firefox|code|calc|notepad|explorer|terminal|settings|https://..."',
+    )
+    .replace('"cmd":"PowerShell只读/诊断命令"', '"cmd":"Linux bash只读/诊断命令"')
+    .replace("ProcessName.exe | WindowTitle", "WM_CLASS | WindowTitle")
+)
+SKYDIVE_LINUX_SYSTEM_CONTROL = _SKYDIVE_LINUX_SYSTEM_BASE + "\nMODE: LIVE CONTROL — act fast with 1-4 batched actions when addressed=true."
+SKYDIVE_LINUX_SYSTEM_ANNOTATE = _SKYDIVE_LINUX_SYSTEM_BASE + "\nMODE: ANNOTATE-ONLY — DO NOT click or type! Only use `annotate` and `speak` when addressed=true."
+
 
 def _normalize_actions(raw_actions: Any) -> list[dict[str, Any]]:
     """Normalize both canonical `{"act": ...}` and compact shorthand dicts safely."""
@@ -567,10 +580,13 @@ async def _plan_skydive_windows_batch(
     use_plan = _should_use_planning_mode(user_text, step=int(actx.get("step", 1)))
     track = "plan" if use_plan else "fast"
 
+    is_linux_client = str(win_ctx.get("client_os", os.environ.get("QWENDIVE_CLIENT_OS", ""))).lower() == "linux"
     if system_prompt:
         sys_prompt = system_prompt
     elif qa_lane_mode:
         sys_prompt = SKYDIVE_SYSTEM_PARALLEL_QA
+    elif is_linux_client:
+        sys_prompt = SKYDIVE_LINUX_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_LINUX_SYSTEM_CONTROL
     else:
         sys_prompt = SKYDIVE_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_SYSTEM_CONTROL
     step_num = int(actx.get("step", 1))

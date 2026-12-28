@@ -36,7 +36,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
+IS_LINUX = not IS_WIN and not IS_MAC
 # Start the Mac launcher before importing modules that open per-user storage.
 if __name__ == "__main__" and IS_MAC:
     if not __package__:
@@ -97,19 +99,25 @@ from win_os_interface import execute_browser_op, execute_system_op, execute_wind
 if IS_MAC:
     import mac_desktop as mac
     from mac_desktop import user32
+elif IS_LINUX:
+    import linux_x11 as _lx
+    user32 = None
+    gdi32 = None
+    kernel32 = None
 else:
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
     kernel32 = ctypes.windll.kernel32
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
-try:
-    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-except Exception:
+if user32 is not None:
     try:
-        user32.SetProcessDPIAware()
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
-        pass
+        try:
+            user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -421,7 +429,7 @@ def _inject(count: int, inputs: Any) -> None:
         raise OSError(f"SendInput {sent}/{count}，客户端管理员权限={admin}。请检查目标窗口权限及输入限制。")
 
 
-if not IS_MAC:
+if IS_WIN:
     _k32_err = ctypes.WinDLL("kernel32", use_last_error=True)
     _adv32_err = ctypes.WinDLL("advapi32", use_last_error=True)
 
@@ -1022,6 +1030,114 @@ if IS_MAC:
         move_cursor_smooth, press_hotkey, type_unicode_direct,
     )
     ImageGrab, WIN_OCR, InstantWindowsSpeaker = mac, mac.ScreenOCR, mac.MacSpeaker
+elif IS_LINUX:
+    _VK_TO_NAME = {v: k for k, v in VK_MAP.items() if len(k) > 1 or k.isalnum()}
+
+    class _LinuxUser32Shim:
+        @staticmethod
+        def GetForegroundWindow() -> int:
+            return 0
+
+        @staticmethod
+        def GetWindowTextW(_hwnd: int, buf: Any, _n: int) -> int:
+            if hasattr(buf, "value"):
+                buf.value = ""
+            return 0
+
+        @staticmethod
+        def AllowSetForegroundWindow(_pid: Any) -> int:
+            return 1
+
+        @staticmethod
+        def WindowFromPoint(_pt: Any) -> int:
+            return 0
+
+        @staticmethod
+        def GetAncestor(_hwnd: Any, _flags: int) -> int:
+            return 0
+
+        @staticmethod
+        def GetAsyncKeyState(vk: int) -> int:
+            esc, alt_d = _lx.poll_hotkey_state()
+            if vk == 0x1B:
+                return 0x8000 if esc else 0
+            if vk in (0x12, 0x44):
+                return 0x8000 if alt_d else 0
+            return 0
+
+    class _LinuxImageGrabShim:
+        @staticmethod
+        def grab(all_screens: bool = False) -> Image.Image:  # noqa: ARG004
+            return _lx.grab_screen_pil()
+
+    user32 = _LinuxUser32Shim()
+    ImageGrab = _LinuxImageGrabShim()
+    InstantWindowsSpeaker = _lx.LinuxSpeechSpeaker
+    exclude_hwnd_from_capture = _lx.exclude_hwnd_from_capture
+    get_screen_size = _lx.get_screen_size
+    get_cursor_pos = _lx.get_cursor_pos
+    is_failsafe_corner = _lx.is_failsafe_corner
+    move_cursor_smooth = _lx.move_cursor_smooth
+    press_hotkey = _lx.press_hotkey
+
+    def focus_open_window(query: str, exact: bool = False) -> tuple[bool, str]:  # noqa: ARG001
+        return _lx.focus_open_window(query)
+
+    def get_window_context(include_uia: bool = False) -> dict[str, Any]:
+        sw, sh = get_screen_size()
+        fg_title, wins = _lx.list_and_active_windows()
+        cx, cy = get_cursor_pos()
+        ctx: dict[str, Any] = {
+            "client_os": "linux",
+            "screen_w": sw,
+            "screen_h": sh,
+            "foreground_title": fg_title,
+            "open_windows": wins[:14],
+            "cursor_xy": [cx, cy],
+        }
+        if include_uia:
+            ctx["uia"] = extract_foreground_uia(max_elements=28, max_depth=12, time_budget_ms=90.0)
+        return ctx
+
+    def type_unicode_direct(text: str, check: Callable[[], None] | None = None) -> None:
+        if check:
+            check()
+        _lx.type_unicode_direct(text)
+
+    def _button(button: str, up: bool) -> None:
+        _lx.send_mouse_button(3 if button == "right" else 1, not up)
+
+    def _send_mouse(flags: int, abs_x: int = 0, abs_y: int = 0, data: int = 0) -> None:
+        if flags & MOUSEEVENTF_WHEEL:
+            _lx.send_scroll(ctypes.c_int32(data).value)
+        elif flags & MOUSEEVENTF_MOVE:
+            if flags & MOUSEEVENTF_ABSOLUTE:
+                sw, sh = get_screen_size()
+                move_cursor_smooth(round(abs_x * (sw - 1) / 65535), round(abs_y * (sh - 1) / 65535), steps=1)
+            else:
+                cx, cy = get_cursor_pos()
+                move_cursor_smooth(cx + abs_x, cy + abs_y, steps=1)
+        elif flags & MOUSEEVENTF_LEFTDOWN:
+            _lx.send_mouse_button(1, True)
+        elif flags & MOUSEEVENTF_LEFTUP:
+            _lx.send_mouse_button(1, False)
+        elif flags & MOUSEEVENTF_RIGHTDOWN:
+            _lx.send_mouse_button(3, True)
+        elif flags & MOUSEEVENTF_RIGHTUP:
+            _lx.send_mouse_button(3, False)
+
+    def _send_vk(vk: int, up: bool = False) -> None:
+        if up:
+            return
+        name = _VK_TO_NAME.get(vk)
+        if name:
+            _lx.press_hotkey([name])
+
+    def is_client_admin() -> bool:
+        return False
+
+    def is_uipi_blocked(_hwnd: Any) -> bool:
+        return False
 
 
 class QwenDiveOverlay(QtWidgets.QWidget):
@@ -1187,6 +1303,8 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         self.update()
 
     def _tick(self):
+        if not self.isVisible():
+            return
         now = time.perf_counter()
         self._items = [it for it in self._items if it["until"] > now]
         self._callouts = [c for c in self._callouts if c["until"] > now]
@@ -1391,6 +1509,8 @@ class QwenDiveOrb(QtWidgets.QWidget):
         t.start(33)
 
     def _anim(self):
+        if not self.isVisible():
+            return
         self._phase += 0.09
         self.update()
 
@@ -1912,6 +2032,8 @@ class QwenDiveWorker(QtCore.QObject):
           - NEVER drops user speech while QwenDive is thinking, clicking, typing, or running subtasks!
           - Even if optional voice playback is enabled, loud user barge-in immediately ducks TTS & keeps recording!
         """
+        MAX_UTT_FRAMES = 375  # ~12.0s at 512 samples / 16kHz (prevents unbounded SenseVoice O(T^2) RAM growth)
+        MAX_PARTIAL_FRAMES = 188  # ~6.0s tail for mid-utterance stop-word partials
         partial_busy = threading.Lock()
         while not self._stop_all:
             if not self.session_active.wait(timeout=0.15):
@@ -1930,16 +2052,19 @@ class QwenDiveWorker(QtCore.QObject):
             barge_frames = [0]
             capture_epoch = self._speech_epoch
             discard_until = 0.0
-            vad_only = IS_MAC and self.local_vad.ready
+            vad_only = (IS_MAC or IS_LINUX) and self.local_vad.ready
             self.local_vad.reset()
 
             def _dispatch_final(chunks: list[np.ndarray], peak_r: float, epoch: int) -> None:
-                audio_f32 = np.concatenate(chunks).astype(np.float32)
+                audio_f32 = np.concatenate(chunks[-MAX_UTT_FRAMES:] if IS_LINUX else chunks).astype(np.float32)
                 try:
                     if self.is_active and epoch == self._speech_epoch:
                         self._asr_q.put_nowait((epoch, audio_f32, peak_r))
                 except queue.Full:
-                    self.sig_caption.emit("语音处理繁忙，请再说一次")
+                    try:
+                        self.sig_caption.emit("语音处理繁忙，请再说一次")
+                    except RuntimeError:
+                        pass
 
             last_partial_sent = [""]
 
@@ -1947,17 +2072,20 @@ class QwenDiveWorker(QtCore.QObject):
                 # Each partial decodes the whole utterance. Retry on a later frame rather than queue behind one.
                 if not self.edge_asr.ready or not partial_busy.acquire(blocking=False):
                     return False
-                audio_f32 = np.concatenate(chunks).astype(np.float32)
+                audio_f32 = np.concatenate(chunks[-MAX_PARTIAL_FRAMES:] if IS_LINUX else chunks).astype(np.float32)
 
                 def _run_p():
                     try:
                         et = self.edge_asr.transcribe_and_verify(audio_f32, 16000, is_partial=True)
                     finally:
                         partial_busy.release()
-                    if not self.is_active or epoch != self._speech_epoch:
+                    if not self.is_active or epoch != self._speech_epoch or self._stop_all:
                         return
                     if et.text and not et.is_non_speech_event:
-                        self.sig_partial.emit(et.text)
+                        try:
+                            self.sig_partial.emit(et.text)
+                        except RuntimeError:
+                            return
                         if is_stop_intent(et.text, partial=True):
                             self.trigger_stop(epoch=epoch)
                             return
@@ -2020,8 +2148,8 @@ class QwenDiveWorker(QtCore.QObject):
                     if is_sp:
                         discard_until = now + 0.20
                     return
-                # Steady noise can stay above the volume gates, so on a Mac only the VAD keeps a sentence open.
-                full = IS_MAC and len(utt_chunks) >= MAC_MAX_UTT_FRAMES
+                # Steady noise can stay above the volume gates, so on Mac/Linux only the VAD keeps a sentence open.
+                full = (IS_MAC and len(utt_chunks) >= MAC_MAX_UTT_FRAMES) or (IS_LINUX and len(utt_chunks) >= MAX_UTT_FRAMES)
                 if not full and (is_sp or (in_utt[0] and rms > 0.012 and not vad_only)):
                     if not in_utt[0]:
                         in_utt[0] = True
@@ -2154,9 +2282,18 @@ class QwenDiveWorker(QtCore.QObject):
                         if IS_MAC:
                             await self._mac_stream(vws)
                         elif ff_bin:
+                            if IS_LINUX:
+                                sw, sh = get_screen_size()
+                                disp = os.environ.get("QWENDIVE_CAPTURE_DISPLAY") or os.environ.get("DISPLAY", ":0")
+                                cap_args = [
+                                    "-f", "x11grab", "-framerate", "2", "-draw_mouse", "1",
+                                    "-video_size", f"{sw}x{sh}", "-i", disp,
+                                ]
+                            else:
+                                cap_args = ["-f", "gdigrab", "-framerate", "2", "-draw_mouse", "1", "-i", "desktop"]
                             cmd = [
                                 ff_bin, "-hide_banner", "-loglevel", "error",
-                                "-f", "gdigrab", "-framerate", "2", "-draw_mouse", "1", "-i", "desktop",
+                                *cap_args,
                                 "-vf", "scale=1920:1080:flags=bilinear",
                                 "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
                                 "-pix_fmt", "yuv420p", "-crf", "27", "-maxrate", "130k", "-bufsize", "130k",
@@ -2973,7 +3110,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_ann = menu.addAction("🎯 切回实控电脑" if self.worker.annotate_only else "⭕ 仅画圈指路 (不碰鼠标)")
         act_safe = menu.addAction("🛡️ 切回智能安全" if self.worker.safety_mode == "strict" else "🛡️ 切为每步确认")
         act_admin = None
-        if not IS_MAC and not is_client_admin():
+        if IS_WIN and not is_client_admin():
             act_admin = menu.addAction("🛡️ 以管理员身份重启（支持控制管理员窗口）")
         menu.addSeparator()
         act_quit = menu.addAction("✕ 退出 QwenDive")
@@ -3095,6 +3232,7 @@ def client_parser() -> argparse.ArgumentParser:
         help="Shared gateway auth token (or set QWENDIVE_TOKEN in .env)",
     )
     ap.add_argument("--wake", action="store_true", help="Wake immediately instead of starting in tray standby")
+    ap.add_argument("--display", default="", help="Optional X11 DISPLAY override on Linux (e.g. :1 or :2 for Xephyr sandbox)")
     ap.add_argument("--models-dir", default="", help="Override local edge ONNX models directory (preserved across UAC)")
     ap.add_argument("--max-lanes", type=int, default=0, help="Override max concurrent full-duplex lanes")
     ap.add_argument("--admin", action="store_true", help="Request Windows UAC elevation if not already Administrator")
@@ -3104,11 +3242,13 @@ def client_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = client_parser().parse_args()
 
+    if args.display and IS_LINUX:
+        os.environ["DISPLAY"] = args.display
     if args.models_dir:
         os.environ["QWENDIVE_MODELS_DIR"] = args.models_dir
     if args.max_lanes > 0:
         os.environ["QWENDIVE_MAX_LANES"] = str(args.max_lanes)
-    if args.admin and not is_client_admin():
+    if args.admin and IS_WIN and not is_client_admin():
         cmd_parts = [str(Path(__file__).resolve()), "--server", args.server, "--token", args.token]
         if args.wake:
             cmd_parts.append("--wake")
