@@ -1473,6 +1473,18 @@ def _find_ffmpeg() -> str | None:
         matches = sorted(glob.glob(pattern), reverse=True)
         if matches:
             return matches[0]
+    candidates = []
+    for env_var in ("ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+        base = os.environ.get(env_var)
+        if base:
+            candidates.append(os.path.join(base, "ffmpeg", "bin", "ffmpeg.exe"))
+            candidates.append(os.path.join(base, "chocolatey", "bin", "ffmpeg.exe"))
+    user_profile = os.environ.get("USERPROFILE")
+    if user_profile:
+        candidates.append(os.path.join(user_profile, "scoop", "shims", "ffmpeg.exe"))
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
     return None
 
 
@@ -1908,7 +1920,10 @@ class QwenDiveWorker(QtCore.QObject):
                     utt_rms_peak[0] = 0.0
                     active_until[0] = 0.0
                     barge_frames[0] = 0
-                    self.sig_rms.emit(0.0)
+                    try:
+                        self.sig_rms.emit(0.0)
+                    except RuntimeError:
+                        pass  # Qt object already deleted during shutdown
                     if not self.is_active or self.mic_muted:
                         return
 
@@ -1985,7 +2000,10 @@ class QwenDiveWorker(QtCore.QObject):
                 time.sleep(1.0)
             finally:
                 self.mic_stream_open = False
-                self.sig_rms.emit(0.0)
+                try:
+                    self.sig_rms.emit(0.0)
+                except RuntimeError:
+                    pass  # Qt object already deleted during shutdown
 
     async def _ws_video_channel(self) -> None:
         """Dedicated Parallel Full-HD 1920x1080 AUD H.264 + Windows UIA Channel (Active ONLY when woken!)."""
@@ -1997,14 +2015,29 @@ class QwenDiveWorker(QtCore.QObject):
         url = f"{video_wss.rstrip('/')}?session={self.session_id}&token={self.token}"
         ff_bin = _find_ffmpeg()
         AUD = b"\x00\x00\x00\x01\x09"
+        ff_warned = False
 
         while not self._stop_all:
             if not self.session_active.is_set():
                 await asyncio.sleep(0.15)
                 continue
+            if ff_bin is None:
+                ff_bin = _find_ffmpeg()
+            if ff_bin is None:
+                if not ff_warned:
+                    ff_warned = True
+                    try:
+                        self.sig_log.emit(
+                            "[ffmpeg] 未找到 ffmpeg，屏幕流已暂停；安装并加入 PATH 后会自动恢复。"
+                            " (ffmpeg not found - screen streaming paused until it is on PATH.)"
+                        )
+                    except RuntimeError:
+                        pass
+                await asyncio.sleep(5.0)
+                continue
             proc = None
             try:
-                async with websockets.connect(url, ssl=ssl_ctx, max_size=16 * 1024 * 1024, ping_interval=20, compression=None) as vws:
+                async with websockets.connect(url, ssl=(ssl_ctx if url.startswith("wss") else None), max_size=16 * 1024 * 1024, ping_interval=20, compression=None) as vws:
                     self._video_ws = vws
 
                     async def _ctx_pump():
@@ -2073,6 +2106,7 @@ class QwenDiveWorker(QtCore.QObject):
                             if self._ff_proc is proc:
                                 self._ff_proc = None
             except Exception:
+                import traceback; traceback.print_exc()
                 self._video_ws = None
                 if self.session_active.is_set():
                     await asyncio.sleep(1.5)
@@ -2091,7 +2125,7 @@ class QwenDiveWorker(QtCore.QObject):
             try:
                 async with websockets.connect(
                     url,
-                    ssl=ssl_ctx,
+                    ssl=(ssl_ctx if url.startswith("wss") else None),
                     max_size=16 * 1024 * 1024,
                     ping_interval=20,
                     compression=None,
@@ -2289,6 +2323,7 @@ class QwenDiveWorker(QtCore.QObject):
                         stask.cancel()
                         self._main_ws = None
             except Exception:
+                import traceback; traceback.print_exc()
                 self._main_ws = None
                 if self.session_active.is_set():
                     self.sig_state.emit("idle", "重连中...")
@@ -2669,6 +2704,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         dialog.deleteLater()
 
     def _show_console(self):
+        self.console.showNormal()
         self.console.show()
         self.console.raise_()
         self.console.activateWindow()
