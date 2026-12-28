@@ -5,6 +5,7 @@ import asyncio
 from contextlib import ExitStack
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 from typing import Any, Callable
 from unittest.mock import patch
@@ -18,13 +19,14 @@ from server import gateway
 
 
 def synthetic_audio() -> np.ndarray:
-    path = Path.home() / "test.wav"
-    subprocess.run(["/usr/bin/say", "-v", "Tingting", "--data-format=LEI16@16000",
-                    "-o", str(path), "请点击蓝色按钮"], check=True, timeout=20)
-    with wave.open(str(path), "rb") as wav:
-        if wav.getparams()[:3] != (1, 2, 16000) or not wav.getnframes():
-            raise RuntimeError("请检查本机是否已有可用的婷婷语音")
-        return np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "test.wav"
+        subprocess.run(["/usr/bin/say", "-v", "Tingting", "--data-format=LEI16@16000",
+                        "-o", str(path), "请点击蓝色按钮"], check=True, timeout=20)
+        with wave.open(str(path), "rb") as wav:
+            if wav.getparams()[:3] != (1, 2, 16000) or not wav.getnframes():
+                raise RuntimeError("请检查本机是否已有可用的婷婷语音")
+            return np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
 
 
 def verify(app: Any, head: Any, model: bool) -> None:

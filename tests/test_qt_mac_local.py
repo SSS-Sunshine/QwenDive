@@ -168,3 +168,23 @@ class LocalSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(m["x"], m["y"]) for m in sent if m["type"] == "annotate"], [(3, 4)])
         self.assertIn("不会动手", [m["text"] for m in sent if m["type"] == "speak_text"][0])
         self.assertNotIn("exec_batch", [m["type"] for m in sent])
+
+    async def test_closing_restores_the_shared_gateway(self):
+        from macos.qt import local
+        gateway = local.gateway
+        before, urls = dict(vars(gateway)), list(gateway.SYSTEM2_VLLM_URLS)
+        for _ in range(2):  # A second gateway must also start in the same process.
+            running = local.LocalGateway()
+            running.start()
+            try:
+                self.assertEqual(gateway.LAPTOP_AGENT_TOKEN, running.token)
+                self.assertEqual(gateway.SYSTEM2_VLLM_URLS, ["http://127.0.0.1:0/v1"])
+                # What LocalModel does once the model has an address.
+                gateway.SYSTEM2_VLLM_URL = gateway.SYSTEM2_VLLM_URLS[0] = "http://127.0.0.1:1/v1"
+                gateway.SYSTEM2_MODEL = "Qwen4-local"
+            finally:
+                running.close()
+            changed = [name for name, value in vars(gateway).items() if before.get(name) is not value]
+            self.assertEqual((changed, gateway.SYSTEM2_VLLM_URLS), ([], urls))
+            self.assertFalse(gateway._http.is_closed)
+            self.assertFalse(hasattr(gateway.app.state, "session_factory"))

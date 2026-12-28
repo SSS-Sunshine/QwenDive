@@ -40,16 +40,11 @@ class LocalModel:
         if not os.environ.get("QWENDIVE_LLAMA"):
             raise RuntimeError("请设置 QWENDIVE_LLAMA 或用 --server 连接已有网关")
         server = Path(os.environ["QWENDIVE_LLAMA"]).expanduser()
-        if os.environ.get("QWENDIVE_MODEL") and os.environ.get("QWENDIVE_MMPROJ"):
-            parts = [Path(os.environ["QWENDIVE_MODEL"]).expanduser()]
-            vision = Path(os.environ["QWENDIVE_MMPROJ"]).expanduser()
-        elif os.environ.get("QWENDIVE_SNAPSHOT"):
-            folder = Path(os.environ["QWENDIVE_SNAPSHOT"]).expanduser()
-            parts = [folder / "UD-Q4_K_M" / f"Qwen4-35B-A3B-UD-Q4_K_M-0000{i}-of-00002.gguf" for i in (1, 2)]
-            vision = folder / "mmproj-BF16.gguf"
-        else:
+        if not (os.environ.get("QWENDIVE_MODEL") and os.environ.get("QWENDIVE_MMPROJ")):
             raise RuntimeError("请指定 QWENDIVE_MODEL 和 QWENDIVE_MMPROJ，或配置 QWENDIVE_SERVER")
-        for file in (server, *parts, vision):
+        weights = Path(os.environ["QWENDIVE_MODEL"]).expanduser()
+        vision = Path(os.environ["QWENDIVE_MMPROJ"]).expanduser()
+        for file in (server, weights, vision):
             if not file.is_file():
                 raise FileNotFoundError(f"本地文件缺失：{file.name}")
         key = secrets.token_urlsafe(32)
@@ -60,7 +55,7 @@ class LocalModel:
         alias = "Qwen4-local"
         self.process = await asyncio.create_subprocess_exec(
             str(server), "--offline", "--no-ui", "--no-agent", "--host", "127.0.0.1",
-            "--port", str(port), "--alias", alias, "-m", str(parts[0]), "--mmproj", str(vision),
+            "--port", str(port), "--alias", alias, "-m", str(weights), "--mmproj", str(vision),
             "-c", "8192", "-np", "1", "-b", "512", "-ub", "512", "--cache-ram", "0",
             # Halves a step on an M1 Max. Controls still come with exact positions from the AX tree.
             "--image-max-tokens", "1024",

@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any
 
+import httpx
 import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -202,6 +203,11 @@ def certificate(folder: Path) -> tuple[Path, Path]:
     return crt, private
 
 
+# What this mode and LocalModel replace in the shared gateway module. Put back when it closes.
+REPLACED = ("CPU_GATEWAY_ONLY", "QWENDIVE_STEP_SCHEMA", "LAPTOP_AGENT_TOKEN", "SYSTEM2_VLLM_URL",
+            "SYSTEM2_VLLM_URLS", "SYSTEM2_MODEL", "_vllm_pool", "_http")
+
+
 class LocalGateway:
     def __init__(self) -> None:
         self.model = LocalModel()
@@ -220,18 +226,24 @@ class LocalGateway:
         self.thread = threading.Thread(target=lambda: asyncio.run(self.run()), name="QwenDive gateway", daemon=True)
 
     async def run(self) -> None:
+        saved = {name: getattr(gateway, name) for name in REPLACED}
         gateway.CPU_GATEWAY_ONLY = True
         gateway.QWENDIVE_STEP_SCHEMA = STRICT_SCHEMA
         gateway.LAPTOP_AGENT_TOKEN = self.token
         # Until the local model has an address, nothing may reach a server configured for the remote mode.
-        gateway.SYSTEM2_VLLM_URL = gateway.SYSTEM2_VLLM_URLS[0] = "http://127.0.0.1:0/v1"
+        gateway.SYSTEM2_VLLM_URL = "http://127.0.0.1:0/v1"
+        gateway.SYSTEM2_VLLM_URLS = [gateway.SYSTEM2_VLLM_URL]
         gateway._vllm_pool = gateway.VllmBackendPool([gateway.SYSTEM2_VLLM_URL])
+        gateway._http = httpx.AsyncClient(trust_env=False)  # Ours to close. The original stays open.
         gateway.app.state.session_factory = lambda *args: LocalSession(*args, model=self.model)
         try:
             await self.server.serve(sockets=[self.sock])
         finally:
             await self.model.close()
             self.sock.close()
+            del gateway.app.state.session_factory
+            for name, value in saved.items():
+                setattr(gateway, name, value)
 
     def start(self) -> None:
         self.thread.start()

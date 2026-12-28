@@ -88,8 +88,7 @@ def main() -> None:
     paths = root / "runtime/model.paths"
     if paths.is_file():
         for name, value in zip(("QWENDIVE_MODEL", "QWENDIVE_MMPROJ"), paths.read_text().splitlines()):
-            if not os.environ.get("QWENDIVE_SNAPSHOT"):
-                os.environ.setdefault(name, value)
+            os.environ.setdefault(name, value)
     if "--self-test" in sys.argv or "--model-test" in sys.argv:
         with tempfile.TemporaryDirectory(prefix="qd-test-") as home:
             os.environ["HOME"] = home
