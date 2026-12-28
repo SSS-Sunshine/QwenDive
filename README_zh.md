@@ -91,6 +91,29 @@ python scripts/download_models.py
 .\client\start_qwendive.bat              # 启动右下角托盘客户端
 ```
 
+### 可插拔端侧 ASR / VAD 后端（`.env` 切换，零代码改动）
+
+Windows 客户端语音前端不再写死 SenseVoice-Small int8 + Silero VAD，已抽象为可插拔后端层（issue #8），全程 `.env` 切换：
+
+| `QWENDIVE_ASR_BACKEND` | 引擎 | 硬件 | 说明 |
+|---|---|---|---|
+| `sherpa`（默认） | SenseVoice-Small int8（sherpa-onnx） | CPU、零显存 | 单句 ~40-140 ms、纯离线；`TECH_HOMOPHONE_MAP` 同音字兜底降级为该后端私货 |
+| `faster-whisper` | faster-whisper `large-v3`（默认） | CPU int8 或 GPU fp16 | `QWENDIVE_WHISPER_MODEL_DIR` 指本地快照，否则首次自动下载权重 |
+| `qwen3-asr` | Qwen3-ASR-0.6B / 1.7B | GPU（bf16） | 中英混说与技术词最强；需隔离环境 `pip install -U qwen-asr` + 权重（HF/ModelScope，命令见 `scripts/download_models.py` 输出） |
+| `cloud` | OpenAI 兼容 `/audio/transcriptions`（含 DashScope） | 无 | 复用 `QWENDIVE_API_KEY`，零显卡直接上高准确率 |
+| `funasr` / `firered` | Fun-ASR-Nano / FireRedASR2 | — | 预留位：代码骨架 + 文档，权重未内置 |
+
+```powershell
+# 例：本地 GPU 跑 Qwen3-ASR
+# .env:
+#   QWENDIVE_ASR_BACKEND=qwen3-asr
+#   QWENDIVE_QWEN3_ASR_MODEL_DIR=client/models/Qwen3-ASR-1.7B
+#   QWENDIVE_QWEN3_ASR_DEVICE=cuda:0
+python scripts/asr_backend_smoke.py --backend qwen3-asr --audio 某条样本.wav   # 用前先冒烟
+```
+
+VAD 同样解耦：`QWENDIVE_VAD_BACKEND=silero`（默认，280 ms 级低延迟，`QWENDIVE_VAD_THRESHOLD` / `QWENDIVE_VAD_MIN_SILENCE` 可调）或 `energy`（零依赖 RMS 兜底）。自适应声纹锁与 AED 门控对全部 ASR 后端通用。
+
 ### macOS 14+ · Apple Silicon（实验性）
 
 ```bash
