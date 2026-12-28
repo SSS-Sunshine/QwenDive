@@ -998,11 +998,36 @@ def _execute(
     return out
 
 
+def _decode_tts_audio(raw: bytes, mime: str):
+    """Decode server-synthesized tts_audio bytes (WAV or MP3) into (float32 mono, sample_rate)."""
+    import io as _io
+    import wave as _wave
+    is_mp3 = bool(mime and "mpeg" in mime) or raw[:3] == b"ID3" or (len(raw) >= 2 and raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0)
+    if is_mp3:
+        import av
+        container = av.open(_io.BytesIO(raw))
+        stream = container.streams.audio[0]
+        resampler = av.AudioResampler(format="s16", layout="mono")
+        chunks = []
+        sr = 24000
+        for frame in container.decode(stream):
+            for rf in resampler.resample(frame):
+                chunks.append(rf.to_ndarray().flatten())
+                sr = rf.sample_rate
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), sr
+        return np.concatenate(chunks).astype(np.float32) / 32768.0, sr
+    with _wave.open(_io.BytesIO(raw), "rb") as w:
+        sr = w.getframerate()
+        pcm = w.readframes(w.getnframes())
+    return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0, sr
+
+
 # ---- Instant Native Windows SAPI5 Speaker (<20 ms Chinese voice, zero garble!) ----
 class InstantWindowsSpeaker:
     def __init__(self, on_state_cb):
         self._on_state = on_state_cb
-        self._q: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._q: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._voice: Any = None
         self._stop_playback = threading.Event()
         self._speaking = False
@@ -1026,19 +1051,23 @@ class InstantWindowsSpeaker:
             self._voice = v
         except Exception:
             self._voice = None
-            return
+        # The queue loop also serves server-synthesized audio (tts_audio) via sounddevice,
+        # which does not need SAPI — keep it alive even when SAPI is unavailable.
 
         while True:
             cmd, text = self._q.get()
             if cmd == "stop":
                 try:
-                    self._voice.Speak("", 1 | 2)
+                    if self._voice is not None:
+                        self._voice.Speak("", 1 | 2)
                 except Exception:
                     pass
                 if self._speaking:
                     self._speaking = False
                     self._on_state(False)
             elif cmd == "speak" and text:
+                if self._voice is None:
+                    continue  # no SAPI — client-side speech unavailable; server audio still works
                 self._stop_playback.clear()
                 self._speaking = True
                 self._on_state(True)
@@ -1055,9 +1084,28 @@ class InstantWindowsSpeaker:
                 finally:
                     self._speaking = False
                     self._on_state(False)
+            elif cmd == "audio" and text:
+                raw, mime = text
+                self._stop_playback.clear()
+                self._speaking = True
+                self._on_state(True)
+                try:
+                    x, sr = _decode_tts_audio(raw, mime)
+                    if len(x):
+                        sd.play(x, sr, blocking=True)
+                except Exception:
+                    pass
+                finally:
+                    self._speaking = False
+                    self._on_state(False)
 
     def speak(self, text: str) -> None:
         self._q.put(("speak", text))
+
+    def play_audio(self, raw: bytes, mime: str) -> None:
+        # Server-synthesized audio (tts_audio) — pushed through the same queue/worker so
+        # stop()/barge-in cuts it exactly like client-side SAPI speech.
+        self._q.put(("audio", (raw, mime)))
 
     def stop(self) -> None:
         while not self._q.empty():
@@ -1066,6 +1114,10 @@ class InstantWindowsSpeaker:
             except queue.Empty:
                 break
         self._stop_playback.set()
+        try:
+            sd.stop()  # cut any in-progress blocking server-audio playback (barge-in)
+        except Exception:
+            pass
         self._q.put(("stop", ""))
 
 
@@ -2673,6 +2725,18 @@ class QwenDiveWorker(QtCore.QObject):
                                     if request_text:
                                         fg = get_window_context(include_uia=False).get("foreground_title", "")
                                         self.memory.record(fg_window=fg, user_text=request_text, ai_reply=txt, mode="qa")
+                            elif mtype == "tts_audio":
+                                ab64 = str(msg.get("audio_b64", ""))
+                                mime = str(msg.get("mime", "audio/wav"))
+                                txt = str(msg.get("text", "")).strip()
+                                if txt:
+                                    self.sig_state.emit("speaking", txt)
+                                if ab64 and self.voice_reply_enabled:
+                                    import base64 as _b64
+                                    try:
+                                        self.speaker.play_audio(_b64.b64decode(ab64), mime)
+                                    except Exception:
+                                        pass
                             elif mtype == "command_confirmed":
                                 uid = str(msg.get("utt_id", ""))
                                 if uid and self.edge_asr.voiceprint.confirm_owner_utterance(uid):
