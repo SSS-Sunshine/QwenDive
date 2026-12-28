@@ -90,10 +90,16 @@ from feedback_ui import FeedbackDialog
 from stop_intent import is_stop_intent
 from memory_store import LocalMemoryStore
 from subtask_runner import BackgroundSubtaskRunner
-from uia_inspector import extract_foreground_uia, click_uia_target, verify_uia_focus
+from uia_inspector import extract_foreground_uia, click_uia_target, match_uia_by_text, normalize_control_text, verify_uia_focus
 from grounding import has_keypad
 from win_ocr import WIN_OCR
-from win_os_interface import execute_browser_op, execute_system_op, execute_window_op
+from win_os_interface import (
+    check_file_artifact,
+    execute_browser_op,
+    execute_system_op,
+    execute_window_op,
+    expand_dialog_path_text,
+)
 
 # ---- 64-Bit Safe Win32 DPI-Aware + Screen Exclusion + Fast BitBlt + Direct Unicode Input ----
 if IS_MAC:
@@ -652,6 +658,11 @@ def _execute(
     details: list[str] = []
     extra_notes: list[str] = []
     launch_hwnd = None
+    artifact_check_result: dict[str, Any] | None = None
+    readonly_check_only = bool(actions) and all(
+        str(a.get("act", "")).lower() == "system_op" and str(a.get("op", "")).lower() == "check_file"
+        for a in actions
+    )
     try:
         for a in actions:
             gestures.check_batch()
@@ -787,27 +798,28 @@ def _execute(
                 occ = max(1, int(a.get("occurrence", 1) or 1))
                 hit_xy: tuple[int, int] | None = None
                 hit_src = "ocr"
-                # Fast path: check foreground UIA controls first (0ms)
+                # Fast path: check foreground UIA controls first (with accelerator normalization e.g. 保存(S) <-> 保存)
                 try:
-                    uia_now = extract_foreground_uia(max_elements=60, time_budget_ms=90.0)
-                    q_low = query_txt.lower()
-                    uia_matches = [
-                        c for c in uia_now
-                        if q_low in str(c.get("n", "")).lower()
-                    ]
+                    uia_now = extract_foreground_uia(max_elements=80, time_budget_ms=130.0)
+                    uia_matches = match_uia_by_text(uia_now, query_txt)
                     if uia_matches:
                         chosen = uia_matches[min(len(uia_matches) - 1, occ - 1)]
                         hit_xy = (
                             min(sw - 1, round(int(chosen["x"]) * sw / 1000)),
                             min(sh - 1, round(int(chosen["y"]) * sh / 1000)),
                         )
-                        hit_src = "uia"
+                        hit_src = f"uia:{str(chosen.get('n') or '')[:16]}"
                 except Exception:
                     pass
                 # Universal visual path: native Windows WinRT OCR word-span center
+                # Also retry with Win32 accelerator stripped (e.g. "保存(S)" -> "保存", since Windows 11 hides "(S)" unless Alt is held).
                 if hit_xy is None:
                     screen_im = ImageGrab.grab(all_screens=False)
                     found = WIN_OCR.find_text(screen_im, query_txt, occurrence=occ, max_age_s=0.35)
+                    if found is None:
+                        stripped_q = normalize_control_text(query_txt)
+                        if stripped_q and stripped_q != query_txt.strip().lower():
+                            found = WIN_OCR.find_text(screen_im, stripped_q, occurrence=occ, max_age_s=0.35)
                     if found is not None:
                         hit_xy = (found[0], found[1])
                         hit_src = f"ocr:{found[2][:16]}"
@@ -816,7 +828,13 @@ def _execute(
                     hit_xy = (px, py)
                     hit_src = "coord_fallback"
                 if hit_xy is None:
-                    return {"ok": False, "error": f"屏幕上未识别到文字「{query_txt}」，请改用坐标点击"}
+                    return {
+                        "ok": False,
+                        "recoverable": True,
+                        "miss_kind": "click_text_not_found",
+                        "error": f"屏幕上未识别到文字「{query_txt}」，请改用 UIA target_id 或坐标点击",
+                        "win_ctx": get_window_context(include_uia=True),
+                    }
                 tx, ty = hit_xy
                 if is_uipi_blocked(_target_hwnd_for_point(tx, ty)):
                     return {
@@ -859,17 +877,33 @@ def _execute(
                     return {"ok": False, "error": desc_b}
                 details.append(desc_b)
             elif act == "system_op":
-                ok_s, desc_s, note_s = execute_system_op(
-                    str(a.get("op", "")),
-                    value=str(a.get("value") or a.get("text") or ""),
-                    hotkey_fn=press_hotkey,
-                    send_vk_fn=_send_vk,
-                )
-                if not ok_s:
-                    return {"ok": False, "error": desc_s}
-                if note_s:
-                    extra_notes.append(note_s)
-                details.append(desc_s)
+                op_name = str(a.get("op", "")).strip().lower()
+                val_str = str(a.get("value") or a.get("text") or "")
+                if op_name == "check_file":
+                    min_mt = 0.0
+                    try:
+                        min_mt = float(a.get("min_mtime") or 0.0)
+                    except (TypeError, ValueError):
+                        min_mt = 0.0
+                    artifact_check_result = check_file_artifact(val_str, min_mtime=min_mt)
+                    if artifact_check_result["exists"]:
+                        details.append(f"system:check_file(FOUND:{artifact_check_result['size']}B)")
+                        extra_notes.append(f"文件已落盘: {artifact_check_result['path']} ({artifact_check_result['size']} bytes)")
+                    else:
+                        details.append("system:check_file(MISSING)")
+                        extra_notes.append(f"文件不存在: {artifact_check_result['path']}")
+                else:
+                    ok_s, desc_s, note_s = execute_system_op(
+                        op_name,
+                        value=val_str,
+                        hotkey_fn=press_hotkey,
+                        send_vk_fn=_send_vk,
+                    )
+                    if not ok_s:
+                        return {"ok": False, "error": desc_s}
+                    if note_s:
+                        extra_notes.append(note_s)
+                    details.append(desc_s)
             elif act == "click" and "target_id" in a:
                 try:
                     click_uia_target(a["target_id"], move_cursor_smooth, lambda up: _button("left", up), check_target)
@@ -915,6 +949,16 @@ def _execute(
                     time.sleep(0.02)
                 txt = str(a.get("text", ""))
                 if txt:
+                    fg_title_now = ""
+                    if IS_WIN and user32 is not None:
+                        try:
+                            fg_h = user32.GetForegroundWindow()
+                            tbuf = ctypes.create_unicode_buffer(256)
+                            user32.GetWindowTextW(fg_h, tbuf, 256)
+                            fg_title_now = tbuf.value.strip()
+                        except Exception:
+                            fg_title_now = ""
+                    txt = expand_dialog_path_text(txt, fg_title_now)
                     type_unicode_direct(txt, check_target)
                     time.sleep(0.025)
                 if a.get("press_enter"):
@@ -939,15 +983,19 @@ def _execute(
 
     finally:
         gestures.release_all()
-    time.sleep(0.22)
-    context = get_window_context(include_uia=True)
-    return {
+    if not readonly_check_only:
+        time.sleep(0.22)
+    context = get_window_context(include_uia=not readonly_check_only)
+    out: dict[str, Any] = {
         "ok": True,
         "verified": True,
         "detail": ", ".join(details),
         "memory_notes": " | ".join(extra_notes),
         "win_ctx": context,
     }
+    if artifact_check_result is not None:
+        out["artifact_check"] = artifact_check_result
+    return out
 
 
 # ---- Instant Native Windows SAPI5 Speaker (<20 ms Chinese voice, zero garble!) ----

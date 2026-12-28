@@ -23,14 +23,17 @@
 
 [查看讲解卡片](assets/callout_preview.png) · [架构与实测数据](docs/ARCHITECTURE.md) · [多路并发全双工架构](docs/FULL_DUPLEX.md) · [连续键鼠与拖拽协议](docs/INPUT.md) · [MIT 许可](LICENSE)
 
-## [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0) 最新更新
+## [v0.3.1](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.1) 最新更新
 
-- **零显卡一键接云端 API（阿里百炼 / OpenAI 兼容）**：新增 `server/llm_backend.py` 后端适配器，原生支持阿里百炼（如 `qwen3.8-flash` / `qwen3-vl-plus`、`enable_thinking: false`）、Bearer 鉴权与 HTTP 400 自动降级，配套 Windows 一键 0 显存本地网关 `server/scripts/start_gateway_win.bat`。
-- **自适应目标框手绘红圈与打字视觉净化**：`annotate` / `callout` 支持 Qwen 原生 `[x1, y1, x2, y2]` 目标框，按物体实际大小动态画圈（小按钮/大人脸/大图表均贴合，卡片自动避让）；彻底消除打字/滚屏前的多余红圈，并修复 Windows 下 QA 通道画圈提示词路由。
-- **动作后视觉自我验证 + UIA 精确坐标吸附**：主循环 `run_turn()` 接入 `_verify_screen` 视觉自检（`QWENDIVE_SELF_VERIFY=1`），点偏或未生效时自动发起 1 轮纠偏；UIA 透出控件框并在 `bind_actions()` 增加唯一同名控件精确坐标吸附，降低点歪率。
-- **实验性 macOS 客户端（Apple Silicon，PR #3）与 Windows 稳定性加固（PR #6）**：新增 macOS 14+ 原生 Quartz / AX / ScreenCaptureKit / Vision OCR / 语音合成适配（`macos/qt/`）；修复 `websockets>=14` 下 `ws://` SSL 报错、最小化控制台唤不醒、`ffmpeg` 探测与缺失退避、多 Python 环境下 `start_qwendive.bat` 闪退及退出竞态（**180 项自动化测试全通过**）。
+- **长程与「另存为」复杂任务全链路可靠性修复（响应 Issue #7）**：
+  - **标准系统对话框 UIA 优先定位**：`client/uia_inspector.py` 新增 `TreeItem`（`50024`，如左侧栏「桌面」）与 `SplitBtn`（`50031`），并在文件列表过长时优先保留对话框核心按钮与输入框；`click_text` 与 `desktop_policy` 统一支持 Win32 加速键归一化（`保存(S)` ↔ `保存(&S)` ↔ `保存`），且 OCR 未命中时改为可恢复重试而非直接中止整轮任务。
+  - **高危状态切换后强制再观察**：`bind_actions` 在 `Ctrl+S` / `Ctrl+Shift+S` / `Alt+F4` / `Delete` / `window_op(close)` 后强制截断批次并要求刷新画面，配合全新 `[WIN_SKILL:EDITOR]` 与 `[WIN_SKILL:FILE_DIALOG]` 技能卡，避免记事本恢复旧标签页时静默覆盖已有文件。
+  - **确定性文件落盘核验 + 保存框路径展开**：新增只读 `system_op(check_file)` 并在保存类任务 `done=True` 时自动核验真实磁盘落盘（未落盘直接拦截纠偏）；保存框内输入的 `%USERPROFILE%` / `%DESKTOP%` / `~/Desktop` 自动展开为真实桌面绝对路径。
+  - **可配置推理思考档位**：通过 `.env` 支持 `QWENDIVE_REASONING_EFFORT=none|auto|low|medium|high`、`QWENDIVE_COMPLEX_REASONING_EFFORT` 与 `QWENDIVE_THINKING_MAX_TOKENS`（`auto` 模式下简单指令保持极速，复杂保存/纠偏步自动升档）。
+  - **真机回归验证**：在默认极速 `none` 模式下完成 Issue #7 同款 Windows 11 记事本另存为桌面端到端实测（首动作 `2.40s`、零旧文件覆盖、UIA 直击 `保存(S)`、真实文件核验落盘）。
+- **三端生态拓展（PR #4 & PR #9）**：合并 macOS Apple Silicon 本地模型一体模式（`--local` 拉起本机 `llama.cpp` + 网关，见 [`macos/qt/README_zh.md`](macos/qt/README_zh.md)）以及 Ubuntu X11 桌面客户端适配（`client/linux_x11.py`、AT-SPI2、`bwrap` 子任务隔离与 `client/start_qwendive_ubuntu.sh`）。**全仓 207 项自动化测试通过。**
 
-> 历史版本：[v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)（自动 8 路全双工与 Windows 专家级语义接口）。
+> 历史版本：[v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0)（零显卡阿里百炼/OpenAI 云端 API、自适应目标框红圈与动作后视觉自检） · [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)（自动 8 路全双工与 Windows 专家级语义接口）。
 
 ## 实测表现
 

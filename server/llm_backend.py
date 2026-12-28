@@ -19,6 +19,28 @@ from urllib.parse import urlsplit
 _DISABLED_FEATURES: dict[str, set[str]] = {}
 
 
+VALID_REASONING_EFFORTS = ("none", "auto", "low", "medium", "high", "xhigh")
+_ACTIVE_THINKING_EFFORTS = ("low", "medium", "high", "xhigh")
+
+
+def resolve_reasoning_effort_config(default: str = "none") -> str:
+    raw = os.environ.get("QWENDIVE_REASONING_EFFORT", default).strip().lower()
+    return raw if raw in VALID_REASONING_EFFORTS else default
+
+
+def resolve_complex_reasoning_effort(default: str = "low") -> str:
+    raw = os.environ.get("QWENDIVE_COMPLEX_REASONING_EFFORT", default).strip().lower()
+    return raw if raw in _ACTIVE_THINKING_EFFORTS else default
+
+
+def resolve_thinking_max_tokens(default: int = 1800) -> int:
+    try:
+        val = int(os.environ.get("QWENDIVE_THINKING_MAX_TOKENS", str(default)))
+        return max(600, min(4096, val))
+    except (TypeError, ValueError):
+        return default
+
+
 def resolve_api_key() -> str:
     return (
         os.environ.get("QWENDIVE_API_KEY")
@@ -87,9 +109,14 @@ def build_chat_payload(
     schema: dict[str, Any] | None = None,
     api_style: str | None = None,
     disable_thinking: bool = True,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     style = detect_api_style(base_url, api_style)
     disabled = _DISABLED_FEATURES.get(base_url.rstrip("/"), set())
+
+    effort = (reasoning_effort or "").strip().lower()
+    if effort not in ("none", *_ACTIVE_THINKING_EFFORTS):
+        effort = "none" if disable_thinking else "low"
 
     payload: dict[str, Any] = {
         "model": model,
@@ -99,12 +126,20 @@ def build_chat_payload(
         "stream": stream,
     }
 
-    if disable_thinking:
+    if effort == "none":
         if style == "vllm" and "vllm_kwargs" not in disabled:
             payload["reasoning_effort"] = "none"
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         elif style == "dashscope" and "enable_thinking" not in disabled:
             payload["enable_thinking"] = False
+    else:
+        if style == "vllm" and "vllm_kwargs" not in disabled:
+            payload["reasoning_effort"] = effort
+            payload["chat_template_kwargs"] = {"enable_thinking": True}
+        elif style == "dashscope" and "enable_thinking" not in disabled:
+            payload["enable_thinking"] = True
+        elif style == "openai" and "reasoning_effort" not in disabled:
+            payload["reasoning_effort"] = effort
 
     if schema is not None and schema_name:
         if "json_schema" not in disabled:
@@ -129,6 +164,11 @@ def downgrade_on_bad_request(base_url: str, payload: dict[str, Any], error_text:
     ):
         disabled.add("vllm_kwargs")
         return True
+    if "reasoning_effort" in payload and "chat_template_kwargs" not in payload and (
+        "reasoning_effort" in low or "extra_forbidden" in low or "unrecognized" in low or "unknown" in low
+    ):
+        disabled.add("reasoning_effort")
+        return True
     if "enable_thinking" in payload and ("enable_thinking" in low or "thinking" in low):
         disabled.add("enable_thinking")
         return True
@@ -141,6 +181,9 @@ def downgrade_on_bad_request(base_url: str, payload: dict[str, Any], error_text:
         return True
     if "chat_template_kwargs" in payload and "vllm_kwargs" not in disabled:
         disabled.add("vllm_kwargs")
+        return True
+    if "reasoning_effort" in payload and "reasoning_effort" not in disabled:
+        disabled.add("reasoning_effort")
         return True
     if "enable_thinking" in payload and "enable_thinking" not in disabled:
         disabled.add("enable_thinking")

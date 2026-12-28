@@ -32,9 +32,80 @@ else:
 CTYPE_SHORT = {
     50000: "Btn", 50002: "Chk", 50003: "Combo", 50004: "Input", 50005: "Link",
     50007: "Item", 50011: "Menu", 50013: "Radio", 50019: "Tab",
+    50024: "TreeItem", 50031: "SplitBtn",
 }
+_DIALOG_PRIORITY_BTN_RE = re.compile(
+    r"保存|save|确定|ok|打开|open|取消|cancel|新建|新标签|new\s*tab|关闭|close|提交|submit|confirm|是|yes|否|no",
+    re.I,
+)
+_SIDEBAR_PRIORITY_TREE_RE = re.compile(
+    r"桌面|desktop|文档|documents|下载|downloads|此电脑|this\s*pc|图片|pictures",
+    re.I,
+)
+_ACCEL_RE = re.compile(r"\s*\(&?[a-z0-9]\)\s*", re.I)
 _STALE = "控件缓存已过期，将回退到坐标点击"
 _MAX_AGE_S = 30.0
+
+
+def normalize_control_text(text: str) -> str:
+    """Strip Win32 accelerator mnemonics like '(S)', '(&S)', '&', and trailing colons for reliable UIA text matching."""
+    s = _ACCEL_RE.sub("", text or "")
+    s = s.replace("&", "").rstrip(":：").strip().lower()
+    return " ".join(s.split())
+
+
+def match_uia_by_text(uia_controls: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
+    """Match foreground UIA controls against visible button/dialog text, prioritizing exact accelerator-stripped hits."""
+    q_raw = " ".join((query or "").strip().lower().split())
+    q_norm = normalize_control_text(query)
+    if not q_norm and not q_raw:
+        return []
+
+    interactive_rank = {
+        "Btn": 0, "SplitBtn": 0, "TreeItem": 1, "Tab": 1, "Menu": 1,
+        "Link": 2, "Input": 2, "Combo": 2, "Chk": 3, "Radio": 3, "Item": 4,
+    }
+
+    exact_raw: list[dict[str, Any]] = []
+    exact_norm: list[dict[str, Any]] = []
+    prefix_norm: list[dict[str, Any]] = []
+    substr_norm: list[dict[str, Any]] = []
+
+    for c in uia_controls or []:
+        name = str(c.get("n") or "")
+        if not name:
+            continue
+        n_raw = " ".join(name.strip().lower().split())
+        n_norm = normalize_control_text(name)
+        if q_raw and n_raw == q_raw:
+            exact_raw.append(c)
+        elif q_norm and n_norm == q_norm:
+            exact_norm.append(c)
+        elif q_norm and (n_norm.startswith(q_norm) or (len(n_norm) >= 2 and q_norm.startswith(n_norm))):
+            prefix_norm.append(c)
+        elif (q_norm and q_norm in n_norm) or (q_raw and q_raw in n_raw):
+            substr_norm.append(c)
+
+    def _sort_bucket(bucket: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(bucket, key=lambda c: (interactive_rank.get(str(c.get("t") or ""), 9), len(str(c.get("n") or ""))))
+
+    for bucket in (exact_raw, exact_norm, prefix_norm, substr_norm):
+        if bucket:
+            return _sort_bucket(bucket)
+    return []
+
+
+def _scan_priority(c: "_Target") -> tuple[int, int]:
+    """Keep dialog inputs, primary buttons (e.g. 保存(S)), and sidebar locations (桌面) ahead of long file lists."""
+    if c.kind in ("Input", "Combo"):
+        return (0, 0)
+    if c.kind in ("Btn", "SplitBtn", "Tab") and _DIALOG_PRIORITY_BTN_RE.search(c.name):
+        return (1, 0)
+    if c.kind == "TreeItem" and _SIDEBAR_PRIORITY_TREE_RE.search(c.name):
+        return (1, 1)
+    if c.kind in ("Btn", "SplitBtn", "Tab", "Menu", "Link"):
+        return (2, 0)
+    return (3, 0)
 
 
 @dataclass(frozen=True)
@@ -130,14 +201,14 @@ class _Inspector:
         arr = root.FindAllBuildCache(4, self.condition, self.cache)
         deadline = time.monotonic() + budget_ms / 1000.0
         ambiguous: set[str] = set()
-        for i in range(min(260, arr.Length)):
+        for i in range(min(450, arr.Length)):
             if time.monotonic() >= deadline:
                 break
             try:
                 el = arr.GetElement(i)
-                # Long tab strips can otherwise crowd page search fields out of
-                # the prompt. Continue looking for inputs within the same budget.
-                if len(self.visible) >= limit and el.CachedControlType not in (50003, 50004):
+                # Long folder lists or tab strips can crowd bottom dialog buttons (e.g. 保存(S)),
+                # filename inputs, and sidebar TreeItems (e.g. 桌面) out of the prompt. Keep scanning them.
+                if len(self.visible) >= limit and el.CachedControlType not in (50000, 50003, 50004, 50024, 50031):
                     continue
                 control = _target(el, hwnd, sw, sh, self.documents)
             except Exception:  # A provider may remove a row mid-scan.
@@ -149,7 +220,7 @@ class _Inspector:
         for uid in ambiguous:
             del self.visible[uid]
         if len(self.visible) > limit:
-            ordered = sorted(self.visible.values(), key=lambda c: c.kind not in ("Input", "Combo"))
+            ordered = sorted(self.visible.values(), key=_scan_priority)
             self.visible = {c.uid: c for c in ordered[:limit]}
         if user32.GetForegroundWindow() != hwnd:
             self.visible.clear()
@@ -258,6 +329,9 @@ def _extract_linux_atspi(max_elements: int = 28, max_depth: int = 18, time_budge
         Atspi.Role.RADIO_BUTTON: "Radio",
         Atspi.Role.PAGE_TAB: "Tab",
     }
+    tree_item_role = getattr(Atspi.Role, "TREE_ITEM", None)
+    if tree_item_role is not None:
+        role_map[tree_item_role] = "TreeItem"
 
     deadline = time.perf_counter() + time_budget_ms / 1000.0
     results: list[dict[str, Any]] = []

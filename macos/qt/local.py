@@ -206,7 +206,7 @@ def certificate(folder: Path) -> tuple[Path, Path]:
 # What this mode and LocalModel replace in the shared gateway module. Put back when it closes.
 REPLACED = ("CPU_GATEWAY_ONLY", "QWENDIVE_STEP_SCHEMA", "LAPTOP_AGENT_TOKEN", "SYSTEM2_VLLM_URL",
             "SYSTEM2_VLLM_URLS", "SYSTEM2_MODEL", "_vllm_pool", "_http",
-            "SELF_VERIFY_ENABLED", "build_auth_headers")
+            "SELF_VERIFY_ENABLED", "REASONING_EFFORT", "build_auth_headers")
 
 
 class LocalGateway:
@@ -232,6 +232,7 @@ class LocalGateway:
         gateway.QWENDIVE_STEP_SCHEMA = STRICT_SCHEMA
         gateway.LAPTOP_AGENT_TOKEN = self.token
         gateway.SELF_VERIFY_ENABLED = False  # Local llama-server & --self-test use settle()/look_again() without extra round-trips.
+        gateway.REASONING_EFFORT = "none"  # Keep local single-GPU M1/M-series inference fast without multi-second thinking stalls.
         gateway.build_auth_headers = lambda *_a, **_kw: {}  # Keep cloud QWENDIVE_API_KEY from overriding local llama-server key.
         # Until the local model has an address, nothing may reach a server configured for the remote mode.
         gateway.SYSTEM2_VLLM_URL = "http://127.0.0.1:0/v1"

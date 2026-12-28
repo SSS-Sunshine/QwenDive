@@ -11,9 +11,12 @@ import re
 from typing import Any
 
 _BROWSER_RE = re.compile(r"\b(?:msedge|chrome|firefox|brave|opera|vivaldi|browser)\.exe\b|edge|chrome|firefox", re.I)
+_FILE_DIALOG_RE = re.compile(r"另存为|save\s*as|打开文件|选择文件|导出|export\s+as|open\s+file|\|\s*(?:打开|保存|open|save)\s*$", re.I)
+_TEXT_EDITOR_RE = re.compile(r"\b(?:notepad|wordpad|notepad\+\+|sublime_text)\.exe\b|记事本", re.I)
 _EXPLORER_RE = re.compile(r"\bexplorer\.exe\b|文件资源管理器|此电脑|desktop", re.I)
 _IDE_RE = re.compile(r"\b(?:code|cursor|antigravity|pycharm|idea64|devenv|windowsterminal|powershell|cmd)\.exe\b|visual studio|vscode", re.I)
 _OFFICE_RE = re.compile(r"\b(?:winword|excel|powerpnt|wps|et|wpp|onenote|notion|obsidian)\.exe\b", re.I)
+_SAVE_INTENT_RE = re.compile(r"保存|另存为|存到|存为|导出|save\s+as|save\s+to", re.I)
 _SETTINGS_INTENT_RE = re.compile(
     r"设置|蓝牙|wi-?fi|无线网|网络|代理|音量|声音|亮度|显示|分辨率|存储|电源|壁纸|默认应用|开机启动|更新|剪贴板|复制|粘贴",
     re.I,
@@ -22,6 +25,13 @@ _WINDOW_INTENT_RE = re.compile(
     r"最大化|最小化|还原|关闭(?:窗口|这个|当前)(?!标签)|分屏|左半屏|右半屏|切回|切换窗口|返回桌面|显示桌面|全屏",
     re.I,
 )
+
+
+def _has_file_dialog_uia(uia: list[dict[str, Any]]) -> bool:
+    names = " ".join(str(c.get("n") or "") for c in uia)
+    has_fname = bool(re.search(r"文件名|file\s*name", names, re.I))
+    has_save_open = bool(re.search(r"保存|打开|save|open", names, re.I))
+    return has_fname and has_save_open
 
 
 def classify_windows_domain(ctx: dict[str, Any] | None, user_text: str = "") -> list[str]:
@@ -35,7 +45,11 @@ def classify_windows_domain(ctx: dict[str, Any] | None, user_text: str = "") -> 
     if ctx.get("uipi_blocked"):
         domains.append("uipi_elevated")
 
-    if _BROWSER_RE.search(fg):
+    if _FILE_DIALOG_RE.search(fg) or _has_file_dialog_uia(uia):
+        domains.append("file_dialog")
+    elif _TEXT_EDITOR_RE.search(fg):
+        domains.append("text_editor")
+    elif _BROWSER_RE.search(fg):
         domains.append("browser")
     elif _EXPLORER_RE.search(fg):
         domains.append("explorer")
@@ -58,6 +72,18 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
     "uipi_elevated": (
         "[WIN_SKILL:UIPI] 当前前台窗口以管理员权限运行而客户端为普通权限，Windows会拦截点击/按键；"
         "请直接提醒用户在托盘菜单点「以管理员身份重启」，不要重复无效点击。"
+    ),
+    "file_dialog": (
+        "[WIN_SKILL:FILE_DIALOG] 当前为标准系统文件对话框（另存为/打开）："
+        "1) **优先使用 `UIA_CONTROLS` 里的 `target_id`** 点击左侧栏「桌面」(TreeItem)、「文件名(N):」(Input)与「保存(S)」(Btn)，严禁在 UIA 已可见时盲目改用 `click_text` OCR；"
+        "2) 严禁在文件名框输入未展开的 `%USERPROFILE%` 或 `~`；请先点 UIA 左侧栏「桌面」再点「文件名(N):」并 `clear:true` 输入纯文件名（或 `press_enter:true` 提交）；"
+        "3) 点保存或回车后系统会自动核验文件是否已真实落盘。"
+    ),
+    "text_editor": (
+        "[WIN_SKILL:EDITOR] Windows 11 记事本会自动恢复上次关闭的旧标签页！"
+        "若用户要求新建/写字并保存到指定新文件名："
+        "1) 如果当前标题不是「无标题/Untitled」（已有旧文件名），**先按 `hotkey:[\"ctrl\",\"n\"]` 或点 UIA「添加新标签页」新建空白页**，绝不要往旧文件里写字后直接 `Ctrl+S` 覆盖旧文件；"
+        "2) 触发保存对话框优先用 `hotkey:[\"ctrl\",\"shift\",\"s\"]`（或新建空白页后 `ctrl+s`），且保存快捷键后必须结束本批次、观察下帧确认弹窗已出现再填文件名！"
     ),
     "browser": (
         "[WIN_SKILL:BROWSER] 优先使用语义原语 `browser_op`（goto/new_tab/close_tab/next_tab/prev_tab/switch_tab/back/refresh/find），"

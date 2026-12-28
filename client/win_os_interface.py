@@ -82,8 +82,103 @@ BROWSER_OPS = {
 }
 SYSTEM_OPS = {
     "settings", "clipboard_copy", "clipboard_paste", "clipboard_set", "clipboard_read",
-    "explorer_path", "volume_up", "volume_down", "volume_mute", "media_play_pause",
+    "explorer_path", "check_file", "volume_up", "volume_down", "volume_mute", "media_play_pause",
 }
+
+_FILE_DIALOG_TITLE_RE = re.compile(r"另存为|save\s*as|打开|open|导出|export|浏览|browse|选择文件", re.I)
+_PATH_VAR_PREFIX_RE = re.compile(r"^(?:%(?:userprofile|homepath|desktop)%[\\/]|~[\\/](?:desktop|documents|downloads)[\\/])", re.I)
+
+
+def resolve_known_user_dir(kind: str) -> str:
+    """Resolve user Desktop/Documents/Downloads directory accurately (including OneDrive-redirected Desktop on Windows)."""
+    k = (kind or "").strip().lower()
+    home = os.path.expanduser("~")
+    if sys.platform == "win32":
+        csidl_map = {"desktop": 0x0010, "documents": 0x0005}
+        if k in csidl_map:
+            try:
+                import ctypes
+
+                buf = ctypes.create_unicode_buffer(260)
+                if ctypes.windll.shell32.SHGetFolderPathW(None, csidl_map[k], None, 0, buf) == 0 and buf.value:
+                    return buf.value
+            except Exception:
+                pass
+    folder_map = {"desktop": "Desktop", "documents": "Documents", "downloads": "Downloads"}
+    return os.path.join(home, folder_map.get(k, "Desktop"))
+
+
+def resolve_artifact_path(spec: str) -> str:
+    """Resolve a target artifact path spec like `desktop/foo.txt`, `%USERPROFILE%\\Desktop\\foo.txt`, or absolute path."""
+    raw = (spec or "").strip().strip('"').strip("'")
+    if not raw:
+        return ""
+    norm_slash = raw.replace("\\", "/")
+    m = re.match(r"^(desktop|桌面|documents|文档|downloads|下载)/(.*)$", norm_slash, re.I)
+    if m:
+        kind_raw, rel = m.group(1).lower(), m.group(2).lstrip("/")
+        kind = {"桌面": "desktop", "文档": "documents", "下载": "downloads"}.get(kind_raw, kind_raw)
+        return os.path.normpath(os.path.join(resolve_known_user_dir(kind), rel))
+    # Handle %USERPROFILE%\Desktop\..., %DESKTOP%\..., ~/Desktop/... via real OS Desktop dir
+    m_desk = re.match(r"^(?:%userprofile%[\\/]desktop|%desktop%|~[\\/]desktop)[\\/](.+)$", raw, re.I)
+    if m_desk:
+        return os.path.normpath(os.path.join(resolve_known_user_dir("desktop"), m_desk.group(1)))
+    expanded = os.path.expandvars(os.path.expanduser(raw))
+    return os.path.normpath(expanded)
+
+
+def expand_dialog_path_text(text: str, fg_title: str = "") -> str:
+    """Expand unexpanded `%USERPROFILE%` / `%DESKTOP%` / `~/Desktop` in OS Save-As/Open filename inputs."""
+    raw = text or ""
+    if not raw:
+        return raw
+    in_dialog = bool(_FILE_DIALOG_TITLE_RE.search(fg_title or ""))
+    has_var_prefix = bool(_PATH_VAR_PREFIX_RE.match(raw.strip()))
+    if not (in_dialog or has_var_prefix):
+        return raw
+    stripped = raw.strip()
+    if not (
+        re.search(r"%(?:userprofile|homepath|desktop|temp|tmp)%", stripped, re.I)
+        or stripped.startswith(("~/", "~\\", "$HOME/"))
+    ):
+        return raw
+    resolved = resolve_artifact_path(stripped)
+    if resolved and not re.search(r"%[A-Za-z_]+%", resolved):
+        return resolved
+    return raw
+
+
+def check_file_artifact(spec: str, *, min_mtime: float = 0.0) -> dict[str, Any]:
+    """Read-only filesystem verification for post-save artifact checks (zero shell execution)."""
+    primary = resolve_artifact_path(spec)
+    candidates = [primary] if primary else []
+    norm_slash = (spec or "").strip().replace("\\", "/")
+    m = re.match(r"^(?:desktop|桌面)/(.+)$", norm_slash, re.I)
+    if m:
+        fallback_desk = os.path.normpath(os.path.join(os.path.expanduser("~"), "Desktop", m.group(1).lstrip("/")))
+        if fallback_desk not in candidates:
+            candidates.append(fallback_desk)
+    for p in candidates:
+        try:
+            if p and os.path.isfile(p):
+                st = os.stat(p)
+                fresh = (min_mtime <= 0.0) or (st.st_mtime >= min_mtime)
+                return {
+                    "exists": True,
+                    "path": p,
+                    "size": int(st.st_size),
+                    "mtime": float(st.st_mtime),
+                    "fresh": bool(fresh),
+                }
+        except OSError:
+            continue
+    return {
+        "exists": False,
+        "path": primary or spec,
+        "size": 0,
+        "mtime": 0.0,
+        "fresh": False,
+    }
 
 # Standard Win32 virtual keys for media / volume control
 _VK_VOLUME_MUTE = 0xAD
@@ -340,13 +435,19 @@ def execute_system_op(
 
     if op_k == "explorer_path":
         raw_path = (value or "").strip() or os.path.expanduser("~")
-        expanded = os.path.expandvars(os.path.expanduser(raw_path))
+        expanded = resolve_artifact_path(raw_path)
         if not os.path.exists(expanded):
             return False, f"路径不存在: {expanded}", ""
         if starter is None:
             return False, "当前平台不支持打开资源管理器", ""
         starter(expanded)
         return True, f"system:explorer({expanded[:48]})", ""
+
+    if op_k == "check_file":
+        art = check_file_artifact(value)
+        if art["exists"]:
+            return True, f"system:check_file(FOUND:{art['size']}B)", f"文件已落盘: {art['path']} ({art['size']} bytes)"
+        return True, "system:check_file(MISSING)", f"文件不存在: {art['path']}"
 
     if op_k == "clipboard_copy":
         hotkey_fn(["ctrl", "c"])

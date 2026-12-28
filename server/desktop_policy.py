@@ -152,12 +152,75 @@ def local_step(text: str, ctx: dict, launched: bool, scoped: bool) -> dict | Non
     return None
 
 
+_ACCEL_SUFFIX_RE = re.compile(r"\s*\(&?[a-z0-9]\)\s*", re.I)
+
+# High-risk / state-transition hotkeys that open modal dialogs, save/overwrite, close, or delete.
+# Never allow speculative actions after them in the same batch without a fresh screen + UIA observation.
+_HIGH_RISK_HOTKEYS: set[frozenset[str]] = {
+    frozenset({"ctrl", "s"}),
+    frozenset({"ctrl", "shift", "s"}),
+    frozenset({"cmd", "s"}),
+    frozenset({"cmd", "shift", "s"}),
+    frozenset({"f12"}),
+    frozenset({"ctrl", "o"}),
+    frozenset({"cmd", "o"}),
+    frozenset({"ctrl", "w"}),
+    frozenset({"cmd", "w"}),
+    frozenset({"alt", "f4"}),
+    frozenset({"cmd", "q"}),
+    frozenset({"delete"}),
+    frozenset({"shift", "delete"}),
+}
+
+_SAVE_HOTKEYS: set[frozenset[str]] = {
+    frozenset({"ctrl", "s"}),
+    frozenset({"ctrl", "shift", "s"}),
+    frozenset({"cmd", "s"}),
+    frozenset({"cmd", "shift", "s"}),
+    frozenset({"f12"}),
+}
+
+
+def normalize_uia_label(label: str) -> str:
+    """Normalize a UIA control name by stripping Win32 accelerator hints like '(S)', '(&S)', '&', and trailing colons."""
+    s = _ACCEL_SUFFIX_RE.sub("", (label or ""))
+    s = s.replace("&", "").rstrip(":：").strip().lower()
+    return " ".join(s.split())
+
+
+def is_high_risk_transition_action(action: dict) -> bool:
+    """True for save/open/close/delete actions that MUST force a post-action re-observe barrier."""
+    act = str(action.get("act", "")).lower()
+    if act == "hotkey":
+        ks = frozenset(str(k).strip().lower() for k in (action.get("keys") or []) if str(k).strip())
+        return ks in _HIGH_RISK_HOTKEYS
+    if act == "window_op" and str(action.get("op", "")).strip().lower() == "close":
+        return True
+    return False
+
+
+def is_save_trigger_action(action: dict) -> bool:
+    """True when the action invokes a Save / Save As shortcut."""
+    if str(action.get("act", "")).lower() != "hotkey":
+        return False
+    ks = frozenset(str(k).strip().lower() for k in (action.get("keys") or []) if str(k).strip())
+    return ks in _SAVE_HOTKEYS
+
+
 def _unique_uia_by_name(label: str, controls: list[dict]) -> dict | None:
-    """Find a unique UIA control matching `label` (case-insensitive stripped exact match)."""
-    norm = " ".join((label or "").strip().lower().split())
+    """Find a unique UIA control matching `label` (exact first, then accelerator-normalized e.g. 保存(S) <-> 保存)."""
+    raw = " ".join((label or "").strip().lower().split())
+    if not raw:
+        return None
+    exact = [c for c in controls if " ".join(str(c.get("n") or "").strip().lower().split()) == raw]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return None
+    norm = normalize_uia_label(label)
     if not norm:
         return None
-    matches = [c for c in controls if " ".join(str(c.get("n") or "").strip().lower().split()) == norm]
+    matches = [c for c in controls if normalize_uia_label(str(c.get("n") or "")) == norm]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -221,6 +284,6 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
         if ctx.get("platform") == "macOS":
             action["_foreground_id"] = ctx.get("foreground_id", "0")
         bound.append(action)
-        if act in ("open_app", "focus_window"):
+        if act in ("open_app", "focus_window") or is_high_risk_transition_action(action):
             break
     return bound

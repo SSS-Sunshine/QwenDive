@@ -23,14 +23,17 @@
 
 [Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [Multi-lane full-duplex](docs/FULL_DUPLEX.md) · [Timed & relative input](docs/INPUT.md) · [MIT license](LICENSE)
 
-## What's New in [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0)
+## What's New in [v0.3.1](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.1)
 
-- **Zero-GPU Cloud API Support (DashScope / OpenAI-Compatible)**: plug-and-play `server/llm_backend.py` adapter with automatic Alibaba Cloud Bailian (`qwen3.8-flash`, `qwen3-vl-plus`, top-level `enable_thinking: false`), Bearer auth, HTTP 400 schema downgrade fallback, and one-click Windows local gateway (`server/scripts/start_gateway_win.bat`).
-- **BBox-Adaptive Hand-Drawn Circles & Clean Typing Visuals**: `annotate` / `callout` now accept Qwen native `[x1, y1, x2, y2]` bounding boxes to dynamically wrap buttons, faces, charts, or panels cleanly; removed stray circles before typing and fixed Windows QA-lane annotation routing.
-- **Post-Action Self-Verification & UIA Coordinate Snapping**: wires `_verify_screen` into `run_turn()` (`QWENDIVE_SELF_VERIFY=1`) for bounded post-action visual self-checking and auto-correction, alongside UIA control bboxes and unique-name coordinate snapping in `bind_actions()`.
-- **Experimental macOS Client (Apple Silicon, PR #3) & Windows Stability Fixes (PR #6)**: adds macOS 14+ native Quartz / AXUIElement / ScreenCaptureKit / Vision OCR / AVSpeechSynthesizer client (`macos/qt/`), fixes plain `ws://` SSL errors on `websockets>=14`, minimized console restoration, multi-path `ffmpeg` detection/backoff, multi-Python `.bat` auto-detection, and shutdown races (**180 automated tests passing**).
+- **Long-Horizon & Save-As Reliability Fixes (Addressing Issue #7)**:
+  - **UIA-First Standard Dialog Grounding**: extends `client/uia_inspector.py` with `TreeItem` (`50024`, e.g. Desktop sidebar) and `SplitBtn` (`50031`), prioritizes dialog inputs/buttons ahead of long file lists, adds Win32 accelerator normalization (`保存(S)` ↔ `保存(&S)` ↔ `保存`) across `click_text` and `desktop_policy`, and turns `click_text` misses into bounded recoverable retries instead of fatal task aborts.
+  - **Forced Post-High-Risk Re-Observe Barrier**: truncates speculative actions after `Ctrl+S` / `Ctrl+Shift+S` / `Alt+F4` / `Delete` / `window_op(close)` in `bind_actions()`, paired with dynamic `[WIN_SKILL:EDITOR]` and `[WIN_SKILL:FILE_DIALOG]` playbooks to prevent silent overwrites on restored Notepad tabs.
+  - **Deterministic Disk Artifact Verification & Dialog Path Expansion**: adds read-only `system_op(check_file)` with automatic post-save disk verification in `run_turn()` (blocking false `done=true` until the target file actually lands on disk), plus automatic expansion of unexpanded `%USERPROFILE%` / `%DESKTOP%` / `~/Desktop` paths in OS Save-As inputs.
+  - **Configurable Reasoning Effort**: adds `QWENDIVE_REASONING_EFFORT=none|auto|low|medium|high`, `QWENDIVE_COMPLEX_REASONING_EFFORT`, and `QWENDIVE_THINKING_MAX_TOKENS` in `.env` (`auto` keeps simple turns instant while escalating on complex save/retry steps).
+  - **Verified Live on Windows 11**: passes the Issue #7 Notepad Save-As benchmark end-to-end even in default fast `none` mode (`2.40s` first action, zero overwrite of existing tabs, UIA direct hit on `保存(S)`, real disk artifact confirmed).
+- **Cross-Platform Expansion (PR #4 & PR #9)**: merges macOS Apple Silicon standalone local mode (`--local` running local `llama.cpp` + gateway, see [`macos/qt/README.md`](macos/qt/README.md)) and Ubuntu X11 desktop client support (`client/linux_x11.py`, AT-SPI2, `bwrap` subtask isolation, `client/start_qwendive_ubuntu.sh`). **207 automated tests passing.**
 
-> Previous release highlights: [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0) (Auto-8-Lane Full-Duplex & Windows Power-User OS Interface).
+> Previous release highlights: [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0) (Zero-GPU Cloud APIs, BBox-Adaptive Circles & Post-Action Self-Verification) · [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0) (Auto-8-Lane Full-Duplex & Windows Power-User OS Interface).
 
 ## Performance
 
