@@ -68,6 +68,23 @@ python scripts/download_models.py
 
 Click the tray icon to wake or sleep. Right-click for listening and approval settings. Press `Esc` to clear annotations or stop an action, or move the pointer to the top-left corner to stop.
 
+### Zero-GPU Quick Start · Cloud API (Alibaba Cloud Bailian / DashScope & OpenAI-Compatible)
+
+No GPU server? Point `.env` directly to DashScope (`qwen3.8-flash`, `qwen3-vl-plus`) or any OpenAI-compatible vision API and run everything on a single Windows machine:
+
+```powershell
+copy .env.example .env
+# In .env, set:
+#   QWENDIVE_SERVER=ws://127.0.0.1:8151/ws/skydive-native
+#   QWENDIVE_VLLM_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+#   QWENDIVE_VLLM_MODEL=qwen3.8-flash
+#   QWENDIVE_API_KEY=sk-your-dashscope-api-key
+pip install -r requirements-client.txt -r requirements-server.txt
+python scripts/download_models.py
+.\server\scripts\start_gateway_win.bat   # Start local 0-GPU gateway
+.\client\start_qwendive.bat              # Start tray client
+```
+
 ### macOS 14+ · Apple Silicon (experimental)
 
 ```bash

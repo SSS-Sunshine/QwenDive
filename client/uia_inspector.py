@@ -41,14 +41,21 @@ class _Target:
     kind: str
     name: str
     point: tuple[int, int]
+    rect: tuple[int, int, int, int]
     automation_id: str
     document: bool | None
 
     def public(self, sw: int, sh: int) -> dict[str, Any]:
         x, y = self.point
+        l, t, r, b = self.rect
+        x1 = max(0, min(1000, round(l * 1000 / sw)))
+        y1 = max(0, min(1000, round(t * 1000 / sh)))
+        x2 = max(x1 + 1, min(1000, round(r * 1000 / sw)))
+        y2 = max(y1 + 1, min(1000, round(b * 1000 / sh)))
         row = {"id": self.uid, "t": self.kind, "n": self.name,
                "aid": self.automation_id,
-               "x": round(x * 1000 / sw), "y": round(y * 1000 / sh)}
+               "x": round(x * 1000 / sw), "y": round(y * 1000 / sh),
+               "bbox": [x1, y1, x2, y2]}
         if self.document is not None:
             row["doc"] = self.document
         return row
@@ -83,7 +90,7 @@ def _target(el: Any, hwnd: int, sw: int, sh: int, documents: Any) -> _Target | N
     # identity, semantics and geometry so a recycled or moved row fails closed.
     key = (hwnd, el.CachedProcessId, runtime_id, cid, aid, name, rect, doc)
     uid = "u" + hashlib.blake2s(repr(key).encode("utf-8"), digest_size=6).hexdigest()
-    return _Target(uid, hwnd, CTYPE_SHORT[cid], (name or "Input")[:40], point, safe_aid, doc)
+    return _Target(uid, hwnd, CTYPE_SHORT[cid], (name or "Input")[:40], point, rect, safe_aid, doc)
 
 
 class _Inspector:

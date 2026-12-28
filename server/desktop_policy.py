@@ -152,8 +152,17 @@ def local_step(text: str, ctx: dict, launched: bool, scoped: bool) -> dict | Non
     return None
 
 
+def _unique_uia_by_name(label: str, controls: list[dict]) -> dict | None:
+    """Find a unique UIA control matching `label` (case-insensitive stripped exact match)."""
+    norm = " ".join((label or "").strip().lower().split())
+    if not norm:
+        return None
+    matches = [c for c in controls if " ".join(str(c.get("n") or "").strip().lower().split()) == norm]
+    return matches[0] if len(matches) == 1 else None
+
+
 def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = "") -> list[dict]:
-    """Bind compact model target_ids to observed UIA coordinates without blocking valid visual actions."""
+    """Bind compact model target_ids & unique UIA control names to exact observed coordinates."""
     controls = (ctx.get("uia") or [])[:60]
     by_id = {str(c["id"]): c for c in controls if c.get("id")}
     bound = []
@@ -169,10 +178,37 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
             if c and act == "click" and ident.startswith("u"):
                 action.update(target_id=ident, x=c["x"], y=c["y"])
                 selected = c if c.get("t") in {"Input", "Combo"} else None
+            elif c and act in ("annotate", "callout") and c.get("bbox"):
+                action.setdefault("x", c["x"])
+                action.setdefault("y", c["y"])
+                action.setdefault("bbox", list(c["bbox"]))
+                action.pop("target_id", None)
             else:
                 # Gracefully fall back to visual (x, y) if provided instead of blocking execution
                 action.pop("target_id", None)
                 selected = None
+        elif act in _POINTER and action.get("label"):
+            # Unique-name UIA snapping: if model named an exact unique UIA control near its guessed (x, y),
+            # snap to the exact observed control center so small pixel errors never miss the button.
+            c = _unique_uia_by_name(str(action["label"]), controls)
+            if c and isinstance(c.get("x"), int) and isinstance(c.get("y"), int):
+                gx, gy = action.get("x"), action.get("y")
+                close = (
+                    type(gx) is not int or type(gy) is not int
+                    or max(abs(gx - c["x"]), abs(gy - c["y"])) <= 140
+                )
+                if close:
+                    action["x"], action["y"] = c["x"], c["y"]
+                    if act == "click" and str(c.get("id", "")).startswith("u"):
+                        action["target_id"] = str(c["id"])
+                        selected = c if c.get("t") in {"Input", "Combo"} else None
+        elif act in ("annotate", "callout") and not ({"x1", "y1", "x2", "y2"} <= action.keys() or action.get("bbox")):
+            c = _unique_uia_by_name(str(action.get("label") or action.get("title") or ""), controls)
+            if c and isinstance(c.get("bbox"), list) and len(c["bbox"]) == 4:
+                gx, gy = action.get("x"), action.get("y")
+                if type(gx) is not int or type(gy) is not int or max(abs(gx - c["x"]), abs(gy - c["y"])) <= 150:
+                    action["x"], action["y"] = c["x"], c["y"]
+                    action["bbox"] = list(c["bbox"])
         elif act == "type" and selected and not action.get("click_first", True):
             action["_focus_id"] = selected["id"]
         elif act not in _READ:

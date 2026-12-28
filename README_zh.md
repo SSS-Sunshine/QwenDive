@@ -68,6 +68,23 @@ python scripts/download_models.py
 
 单击托盘图标唤醒或休眠，右键调整监听与审批设置。`Esc` 清除标注或急停，鼠标移至屏幕左上角也可急停。
 
+### 零显卡快速上手 · 直连阿里百炼 / 云端 API（Windows 单机）
+
+没有本地 GPU 服务器？在 `.env` 里直接配置阿里百炼（DashScope，如 `qwen3.8-flash`）或任意 OpenAI 兼容视觉 API，单机 30 秒即可跑通：
+
+```powershell
+copy .env.example .env
+# 在 .env 中设置：
+#   QWENDIVE_SERVER=ws://127.0.0.1:8151/ws/skydive-native
+#   QWENDIVE_VLLM_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+#   QWENDIVE_VLLM_MODEL=qwen3.8-flash
+#   QWENDIVE_API_KEY=sk-你的百炼APIKey
+pip install -r requirements-client.txt -r requirements-server.txt
+python scripts/download_models.py
+.\server\scripts\start_gateway_win.bat   # 启动本机 0 显存网关
+.\client\start_qwendive.bat              # 启动右下角托盘客户端
+```
+
 ### macOS 14+ · Apple Silicon（实验性）
 
 ```bash

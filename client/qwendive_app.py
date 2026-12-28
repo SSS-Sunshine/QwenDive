@@ -1129,12 +1129,81 @@ class QwenDiveOverlay(QtWidgets.QWidget):
     def set_rms(self, r: float):
         self.rms = r
 
-    def add_annotation(self, x_norm: int, y_norm: int, label: str, kind: str = "circle", duration_ms: int = 2800):
+    @staticmethod
+    def _normalize_bbox(bbox: Any) -> tuple[float, float, float, float] | None:
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            return None
+        try:
+            x1, y1, x2, y2 = (max(0.0, min(1000.0, float(v))) / 1000.0 for v in bbox)
+        except (TypeError, ValueError):
+            return None
+        if x2 <= x1 or y2 <= y1:
+            return None
+        return (x1, y1, x2, y2)
+
+    @staticmethod
+    def _draw_hand_circle(
+        p: QtGui.QPainter,
+        cx: float,
+        cy: float,
+        rx: float,
+        ry: float,
+        alpha_f: float = 1.0,
+        seed: float = 0.7,
+    ) -> None:
+        """Render an organic, dynamically-sized hand-drawn coral oval fitted to any object bbox."""
+        path = QtGui.QPainterPath()
+        pts = max(48, min(96, int((rx + ry) * 0.45)))
+        # Natural slight pen overshoot (~1.07 turns) and subtle multi-harmonic hand wobble
+        total_steps = int(pts * 1.07)
+        for i in range(total_steps + 1):
+            frac = i / pts
+            ang = frac * math.pi * 2.0 - 0.35
+            wobble = (
+                1.0
+                + 0.045 * math.sin(ang * 3.0 + seed)
+                + 0.03 * math.cos(ang * 2.0 - seed * 0.5)
+                + 0.015 * math.sin(ang * 5.0 + 1.1)
+            )
+            # Gentle open-loop end taper on the final 7% overshoot
+            drift = 1.0 + max(0.0, frac - 0.92) * 0.16
+            px = cx + math.cos(ang) * rx * wobble * drift
+            py = cy + math.sin(ang) * ry * wobble * drift
+            if i == 0:
+                path.moveTo(px, py)
+            else:
+                path.lineTo(px, py)
+        pen_w = min(4.4, max(2.6, min(rx, ry) * 0.038))
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setPen(
+            QtGui.QPen(
+                QtGui.QColor(239, 68, 68, int(238 * alpha_f)),
+                pen_w,
+                QtCore.Qt.SolidLine,
+                QtCore.Qt.RoundCap,
+                QtCore.Qt.RoundJoin,
+            )
+        )
+        p.drawPath(path)
+
+    def add_annotation(
+        self,
+        x_norm: int,
+        y_norm: int,
+        label: str,
+        kind: str = "circle",
+        duration_ms: int = 2800,
+        bbox: Any = None,
+    ):
         now = time.perf_counter()
+        nb = self._normalize_bbox(bbox)
+        cx_f = (nb[0] + nb[2]) / 2.0 if nb else (max(0, min(1000, x_norm)) / 1000.0)
+        cy_f = (nb[1] + nb[3]) / 2.0 if nb else (max(0, min(1000, y_norm)) / 1000.0)
         self._items.append(
             {
-                "x": max(0, min(1000, x_norm)) / 1000.0,
-                "y": max(0, min(1000, y_norm)) / 1000.0,
+                "x": cx_f,
+                "y": cy_f,
+                "bbox": nb,
                 "label": label,
                 "kind": kind,
                 "born": now,
@@ -1154,14 +1223,19 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         duration_ms: int = 10000,
         lane_id: str = "",
         streaming: bool = False,
+        bbox: Any = None,
     ):
-        """Spawn or live-update a frosted-glass card beside `(x_norm, y_norm)` (supports concurrent multi-lane streaming!)."""
+        """Spawn or live-update a frosted-glass card beside `(x_norm, y_norm)` or `bbox` (concurrent multi-lane!)."""
         now = time.perf_counter()
+        nb = self._normalize_bbox(bbox)
+        cx_f = (nb[0] + nb[2]) / 2.0 if nb else (max(0, min(1000, x_norm)) / 1000.0)
+        cy_f = (nb[1] + nb[3]) / 2.0 if nb else (max(0, min(1000, y_norm)) / 1000.0)
         disp_text = ((text or "").strip()[:240]) + (" ▍" if streaming else "")
         item = {
             "lane_id": lane_id or "",
-            "x": max(0, min(1000, x_norm)) / 1000.0,
-            "y": max(0, min(1000, y_norm)) / 1000.0,
+            "x": cx_f,
+            "y": cy_f,
+            "bbox": nb,
             "title": (title or "QwenDive").strip()[:32],
             "text": disp_text,
             "circle": bool(circle),
@@ -1245,35 +1319,32 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                         path.lineTo(px * w, py * h)
                     p.drawPath(path)
 
-        # 3. AI On-Screen Coral Loop + Curved Blue Arrow + Click Ripples
+        # 3. AI On-Screen Adaptive Coral Loop (fitted to bbox!) + Curved Blue Arrow + Subtle Click Ripples
         now = time.perf_counter()
         for it in self._items:
             cx, cy = int(it["x"] * w), int(it["y"] * h)
             age = max(0.0, now - it["born"])
+            nb = it.get("bbox")
+            if nb:
+                rx = max(24.0, min(w * 0.46, (nb[2] - nb[0]) * w * 0.56))
+                ry = max(16.0, min(h * 0.46, (nb[3] - nb[1]) * h * 0.58))
+            else:
+                rx, ry = 46.0, 26.0
             if it["kind"] == "circle":
-                path = QtGui.QPainterPath()
-                rx, ry = 46, 26
-                pts = 44
-                for i in range(pts + 4):
-                    ang = (i / pts) * math.pi * 2.0
-                    wobble = 1.0 + 0.06 * math.sin(ang * 3.0 + 0.7) + 0.04 * math.cos(ang * 2.0)
-                    px, py = cx + math.cos(ang) * rx * wobble, cy + math.sin(ang) * ry * wobble
-                    if i == 0:
-                        path.moveTo(px, py)
-                    else:
-                        path.lineTo(px, py)
-                p.setBrush(QtCore.Qt.NoBrush)
-                p.setPen(QtGui.QPen(QtGui.QColor(239, 68, 68, 235), 2.8, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
-                p.drawPath(path)
-
-                ax0, ay0 = cx + rx + 54, max(40, cy - 38)
-                ax1, ay1 = cx + rx + 6, cy - 6
+                self._draw_hand_circle(p, cx, cy, rx, ry, alpha_f=1.0, seed=0.7)
+                # Place curved blue arrow on whichever side has more room so it never clips off-screen
+                right_side = (cx + rx + 64) <= w - 12
+                sign = 1.0 if right_side else -1.0
+                ax0 = cx + sign * (rx + 54.0)
+                ay0 = max(40.0, cy - max(32.0, min(64.0, ry * 0.6)))
+                ax1 = cx + sign * (rx + 6.0)
+                ay1 = cy - 6.0
                 ap = QtGui.QPainterPath(QtCore.QPointF(ax0, ay0))
-                ap.quadTo(QtCore.QPointF(cx + rx + 36, cy - 36), QtCore.QPointF(ax1, ay1))
+                ap.quadTo(QtCore.QPointF(cx + sign * (rx + 36.0), ay0 + 4.0), QtCore.QPointF(ax1, ay1))
                 p.setPen(QtGui.QPen(QtGui.QColor(59, 130, 246, 235), 2.5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
                 p.drawPath(ap)
-                p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + 10, ay1 - 7))
-                p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + 11, ay1 + 4))
+                p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 10.0, ay1 - 7.0))
+                p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 11.0, ay1 + 4.0))
             else:
                 prog = min(1.0, age / 0.55)
                 rad = int(12 + 26 * prog)
@@ -1289,38 +1360,32 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                 fm = QtGui.QFontMetrics(font)
                 tw = fm.horizontalAdvance(lbl) + 18
                 th = 24
-                lx = min(w - tw - 18, max(18, cx - tw // 2))
-                ly = min(h - th - 18, cy + 32)
+                lx = min(w - tw - 18, max(18, int(cx - tw // 2)))
+                ly_below = int(cy + (ry + 12 if it["kind"] == "circle" else 30))
+                ly = ly_below if (ly_below + th <= h - 18) else max(18, int(cy - ry - th - 12))
                 p.setBrush(QtGui.QColor(12, 12, 16, 224))
                 p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 42), 1.0))
                 p.drawRoundedRect(lx, ly, tw, th, 8, 8)
                 p.setPen(QtGui.QColor(248, 250, 252))
                 p.drawText(QtCore.QRect(lx, ly, tw, th), QtCore.Qt.AlignCenter, lbl)
 
-        # 4. Anywhere-on-Screen Contextual Floating Callout Cards (beside described area, auto-avoiding edges!)
+        # 4. Anywhere-on-Screen Contextual Floating Callout Cards (beside dynamic bbox, auto-avoiding edges!)
         for co in self._callouts:
             cx, cy = int(co["x"] * w), int(co["y"] * h)
             rem = max(0.0, co["until"] - now)
             alpha_f = max(0.0, min(1.0, rem / 0.6)) if rem < 0.6 else 1.0
+            nb = co.get("bbox")
+            if nb:
+                rx = max(28.0, min(w * 0.45, (nb[2] - nb[0]) * w * 0.56))
+                ry = max(18.0, min(h * 0.45, (nb[3] - nb[1]) * h * 0.58))
+            else:
+                rx, ry = 54.0, 30.0
 
-            # Optional hand-drawn coral-red loop around the target being described
+            # Optional dynamically-sized hand-drawn coral-red loop around the target being described
             if co["circle"]:
-                path = QtGui.QPainterPath()
-                rx, ry = 54, 30
-                pts = 44
-                for i in range(pts + 4):
-                    ang = (i / pts) * math.pi * 2.0
-                    wobble = 1.0 + 0.055 * math.sin(ang * 3.0 + 0.6) + 0.035 * math.cos(ang * 2.0)
-                    px, py = cx + math.cos(ang) * rx * wobble, cy + math.sin(ang) * ry * wobble
-                    if i == 0:
-                        path.moveTo(px, py)
-                    else:
-                        path.lineTo(px, py)
-                p.setBrush(QtCore.Qt.NoBrush)
-                p.setPen(QtGui.QPen(QtGui.QColor(239, 68, 68, int(242 * alpha_f)), 3.0, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
-                p.drawPath(path)
+                self._draw_hand_circle(p, cx, cy, rx, ry, alpha_f=alpha_f, seed=0.6)
 
-            # Measure wrapped multi-line Chinese+English card height cleanly using QTextDocument
+            # Measure wrapped multi-line Chinese+English card height cleanly using QFontMetrics
             title_font = QtGui.QFont("Microsoft YaHei UI", 10, QtGui.QFont.Bold)
             body_font = QtGui.QFont("Microsoft YaHei UI", 10)
             card_w = min(380, max(250, int(w * 0.26)))
@@ -1331,8 +1396,8 @@ class QwenDiveOverlay(QtWidgets.QWidget):
             title_h = 24 if co["title"] else 0
             card_h = pad * 2 + title_h + body_rect.height() + 10
 
-            # Smart offset placement: sit cleanly BELOW-RIGHT (or ABOVE/LEFT near edges) so we don't cover horizontal text!
-            offset_x = 84 if co["circle"] else 20
+            # Smart offset placement outside the dynamic circle so card never covers circled faces/charts/text!
+            offset_x = int(rx + 28) if co["circle"] else 20
             if cx + offset_x + card_w <= w - 24:
                 bx = cx + offset_x
                 anchor_x = bx
@@ -1342,24 +1407,24 @@ class QwenDiveOverlay(QtWidgets.QWidget):
             else:
                 bx = max(24, min(w - card_w - 24, cx - card_w // 2))
                 anchor_x = bx + card_w // 2
-            pref_y = (cy + 38) if (cy + 38 + card_h <= h - 28) else (cy - card_h - 38)
+            pref_y = (cy + int(ry + 16)) if (cy + int(ry + 16) + card_h <= h - 28) else (cy - card_h - int(ry + 16))
             by = max(116, min(h - card_h - 24, pref_y))
             anchor_y = by + min(26, card_h // 2)
 
-            # Sleek curved sky-blue connector arrow with open-V arrowhead pointing to circled target
+            # Sleek curved sky-blue connector arrow pointing to the outer edge of the dynamic coral loop
             if co["circle"]:
-                tx = cx + (58 if anchor_x > cx else -58)
-                ty = cy + 6
+                tx = cx + ((rx + 6.0) if anchor_x >= cx else -(rx + 6.0))
+                ty = cy + 6.0
                 cp_x = (anchor_x + tx) / 2.0
-                cp_y = min(anchor_y, ty) - 22
+                cp_y = min(anchor_y, ty) - 22.0
                 conn = QtGui.QPainterPath(QtCore.QPointF(anchor_x, anchor_y))
                 conn.quadTo(QtCore.QPointF(cp_x, cp_y), QtCore.QPointF(tx, ty))
                 p.setBrush(QtCore.Qt.NoBrush)
                 p.setPen(QtGui.QPen(QtGui.QColor(56, 189, 248, int(235 * alpha_f)), 2.4, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
                 p.drawPath(conn)
-                dx_s = 10 if anchor_x > cx else -10
-                p.drawLine(QtCore.QPointF(tx, ty), QtCore.QPointF(tx + dx_s, ty - 6))
-                p.drawLine(QtCore.QPointF(tx, ty), QtCore.QPointF(tx + dx_s, ty + 7))
+                dx_s = 10.0 if anchor_x >= cx else -10.0
+                p.drawLine(QtCore.QPointF(tx, ty), QtCore.QPointF(tx + dx_s, ty - 6.0))
+                p.drawLine(QtCore.QPointF(tx, ty), QtCore.QPointF(tx + dx_s, ty + 7.0))
 
             # Frosted dark glass callout card with luminous sky-blue rim
             p.setBrush(QtGui.QColor(11, 16, 28, int(242 * alpha_f)))
@@ -1528,8 +1593,8 @@ class QwenDiveWorker(QtCore.QObject):
     sig_caption = QtCore.pyqtSignal(str)
     sig_partial = QtCore.pyqtSignal(str)
     sig_log = QtCore.pyqtSignal(str)
-    sig_annotate = QtCore.pyqtSignal(int, int, str, str, int)
-    sig_callout = QtCore.pyqtSignal(int, int, str, str, bool, int, str, bool)
+    sig_annotate = QtCore.pyqtSignal(int, int, str, str, int, object)
+    sig_callout = QtCore.pyqtSignal(int, int, str, str, bool, int, str, bool, object)
     sig_lanes = QtCore.pyqtSignal(int, int, object)
     sig_approval = QtCore.pyqtSignal(str)
     sig_clear_approval = QtCore.pyqtSignal()
@@ -2299,6 +2364,7 @@ class QwenDiveWorker(QtCore.QObject):
                                     str(msg.get("label", "")),
                                     str(msg.get("kind", "circle")),
                                     int(msg.get("duration_ms", 2800)),
+                                    msg.get("bbox"),
                                 )
                             elif mtype in ("callout", "callout_stream"):
                                 is_stream = (mtype == "callout_stream") or bool(msg.get("streaming", False))
@@ -2314,6 +2380,7 @@ class QwenDiveWorker(QtCore.QObject):
                                     int(msg.get("duration_ms", 14000)),
                                     co_lane,
                                     is_stream,
+                                    msg.get("bbox"),
                                 )
                                 if co_txt and not is_stream:
                                     self.sig_log.emit(f"✦ [{co_title}] {co_txt}")
@@ -2363,7 +2430,7 @@ class QwenDiveWorker(QtCore.QObject):
                                         return
                                     self.feedback.batch(actions, res)
                                     if res.get("launch_status") in {"ambiguous", "not_found"}:
-                                        self.sig_callout.emit(500, 250, "本机应用", res["error"], False, 12000, "local-app", False)
+                                        self.sig_callout.emit(500, 250, "本机应用", res["error"], False, 12000, "local-app", False, None)
                                     # Persist trace to local SQLite episodic memory
                                     try:
                                         fg = (res.get("win_ctx") or {}).get("foreground_title", "")
