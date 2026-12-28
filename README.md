@@ -23,11 +23,14 @@
 
 [Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [Multi-lane full-duplex](docs/FULL_DUPLEX.md) · [Timed & relative input](docs/INPUT.md) · [MIT license](LICENSE)
 
-## What's New in [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)
+## What's New in [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0)
 
-- **Auto-scaling 8-lane full-duplex & shared context**: scales concurrent inference lanes (`2–8`) automatically on demand with `SharedDuplexContext`, mid-sentence speculative prefill, and improved dictation/steering vs parallel-QA routing.
-- **Windows power-user OS interface (zero fine-tuning)**: adds `click_text` (built-in Windows WinRT OCR word-span centering for visual-only UIs), `window_op`, `browser_op`, `system_op` (`ms-settings:*`, 64-bit safe clipboard, Explorer paths), and Prefix-Cache-friendly dynamic per-app skill playbooks.
-- **Reliable Windows control**: Alt+Tab-grade foreground window activation (filters DWM-cloaked / WebView2 helper windows), UIPI elevated-window detection with one-click UAC elevation, local app catalog discovery, and an on-device feedback harness (137 automated tests passing on Windows & Linux).
+- **Zero-GPU Cloud API Support (DashScope / OpenAI-Compatible)**: plug-and-play `server/llm_backend.py` adapter with automatic Alibaba Cloud Bailian (`qwen3.8-flash`, `qwen3-vl-plus`, top-level `enable_thinking: false`), Bearer auth, HTTP 400 schema downgrade fallback, and one-click Windows local gateway (`server/scripts/start_gateway_win.bat`).
+- **BBox-Adaptive Hand-Drawn Circles & Clean Typing Visuals**: `annotate` / `callout` now accept Qwen native `[x1, y1, x2, y2]` bounding boxes to dynamically wrap buttons, faces, charts, or panels cleanly; removed stray circles before typing and fixed Windows QA-lane annotation routing.
+- **Post-Action Self-Verification & UIA Coordinate Snapping**: wires `_verify_screen` into `run_turn()` (`QWENDIVE_SELF_VERIFY=1`) for bounded post-action visual self-checking and auto-correction, alongside UIA control bboxes and unique-name coordinate snapping in `bind_actions()`.
+- **Experimental macOS Client (Apple Silicon, PR #3) & Windows Stability Fixes (PR #6)**: adds macOS 14+ native Quartz / AXUIElement / ScreenCaptureKit / Vision OCR / AVSpeechSynthesizer client (`macos/qt/`), fixes plain `ws://` SSL errors on `websockets>=14`, minimized console restoration, multi-path `ffmpeg` detection/backoff, multi-Python `.bat` auto-detection, and shutdown races (**180 automated tests passing**).
+
+> Previous release highlights: [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0) (Auto-8-Lane Full-Duplex & Windows Power-User OS Interface).
 
 ## Performance
 

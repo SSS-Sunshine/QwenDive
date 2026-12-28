@@ -23,11 +23,14 @@
 
 [查看讲解卡片](assets/callout_preview.png) · [架构与实测数据](docs/ARCHITECTURE.md) · [多路并发全双工架构](docs/FULL_DUPLEX.md) · [连续键鼠与拖拽协议](docs/INPUT.md) · [MIT 许可](LICENSE)
 
-## [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0) 最新更新
+## [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0) 最新更新
 
-- **自动扩容 8 路全双工 + 共享上下文**：按需在 2–8 路并发推理间自动扩缩，配合 `SharedDuplexContext`、句中预判与优化后的纠偏/口述/并行提问分流，边执行任务边插话提问不断连。
-- **Windows 专家级语义 OS 接口（零微调赋能开源 VLM）**：新增原生 WinRT OCR 文字精确定心 `click_text`（专治无 UIA 游戏平台/Canvas/Electron 点歪）、`window_op`、`browser_op`、`system_op`（`ms-settings:*` 直达、64 位原生剪贴板）以及不破坏 Prefix Cache 的按前台应用动态技能卡。
-- **Windows 操控可靠性全面加固**：`Alt+Tab` 级前台切窗（过滤 WebView2 与 DWM 隐匿窗）、UIPI 管理员窗口主动检测与一键 UAC 提权、本机应用目录优先检索，以及本机反馈记录与回归测试集（Windows / Linux 双端 137 项单测全通过）。
+- **零显卡一键接云端 API（阿里百炼 / OpenAI 兼容）**：新增 `server/llm_backend.py` 后端适配器，原生支持阿里百炼（如 `qwen3.8-flash` / `qwen3-vl-plus`、`enable_thinking: false`）、Bearer 鉴权与 HTTP 400 自动降级，配套 Windows 一键 0 显存本地网关 `server/scripts/start_gateway_win.bat`。
+- **自适应目标框手绘红圈与打字视觉净化**：`annotate` / `callout` 支持 Qwen 原生 `[x1, y1, x2, y2]` 目标框，按物体实际大小动态画圈（小按钮/大人脸/大图表均贴合，卡片自动避让）；彻底消除打字/滚屏前的多余红圈，并修复 Windows 下 QA 通道画圈提示词路由。
+- **动作后视觉自我验证 + UIA 精确坐标吸附**：主循环 `run_turn()` 接入 `_verify_screen` 视觉自检（`QWENDIVE_SELF_VERIFY=1`），点偏或未生效时自动发起 1 轮纠偏；UIA 透出控件框并在 `bind_actions()` 增加唯一同名控件精确坐标吸附，降低点歪率。
+- **实验性 macOS 客户端（Apple Silicon，PR #3）与 Windows 稳定性加固（PR #6）**：新增 macOS 14+ 原生 Quartz / AX / ScreenCaptureKit / Vision OCR / 语音合成适配（`macos/qt/`）；修复 `websockets>=14` 下 `ws://` SSL 报错、最小化控制台唤不醒、`ffmpeg` 探测与缺失退避、多 Python 环境下 `start_qwendive.bat` 闪退及退出竞态（**180 项自动化测试全通过**）。
+
+> 历史版本：[v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)（自动 8 路全双工与 Windows 专家级语义接口）。
 
 ## 实测表现
 

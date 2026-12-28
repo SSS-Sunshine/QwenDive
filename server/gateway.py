@@ -110,7 +110,7 @@ DEFAULT_MAX_LANES = clamp_max_lanes(os.environ.get("QWENDIVE_MAX_LANES"), DEFAUL
 LAPTOP_AGENT_TOKEN = os.environ.get("QWENDIVE_TOKEN", os.environ.get("SKYDIVE_AGENT_TOKEN", "qwendive-dev-token"))
 SELF_VERIFY_ENABLED = os.environ.get("QWENDIVE_SELF_VERIFY", "1") == "1"
 
-app = FastAPI(title="QwenDive-Gateway", version="5.1.0")
+app = FastAPI(title="QwenDive-Gateway", version="5.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 

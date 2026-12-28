@@ -1,4 +1,4 @@
-"""Unit tests for v0.2.1 community feedback upgrades:
+"""Unit tests for v0.3.0 community feedback upgrades:
   1. Cloud API / Alibaba Cloud Bailian (DashScope) adapter & HTTP 400 fallback
   2. BBox-adaptive hand-drawn circles (small buttons to large faces/charts)
   3. Clean typing visuals (no stray red circle before typing or at default center)
