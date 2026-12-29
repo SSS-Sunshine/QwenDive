@@ -236,9 +236,24 @@ private func request(_ args: Object) throws -> Any {
         }
         return ["screen": CGPreflightScreenCaptureAccess(), "ax": AXIsProcessTrusted(), "mic": mic]
     }
-    if cmd == "requestScreen" { return CGRequestScreenCaptureAccess() }
+    if cmd == "requestScreen" {
+        let ok = CGRequestScreenCaptureAccess()
+        if !ok {
+            Task.detached {
+                _ = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            }
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+            }
+        }
+        return ok
+    }
     if cmd == "requestAX" {
         return AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    }
+    if cmd == "requestMic" {
+        AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        return true
     }
     if cmd == "frame" { return try Capture().frame(full: args["full"] as? Bool == true) }
     if cmd == "context" { return context(args["inspect"] as? Bool == true) }

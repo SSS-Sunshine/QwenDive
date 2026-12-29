@@ -15,7 +15,13 @@ int main(int argc, char **argv) {
     if (snprintf(deps, sizeof(deps), "%s/qt-deps:%s", resources, PY_SITE) >= sizeof(deps)) return 1;
     setenv("PYTHONHOME", PY_PREFIX, 1);
     setenv("PYTHONPATH", deps, 1);
-    setenv("QT_PLUGIN_PATH", PY_PREFIX "/plugins", 1);
+    char qt_plugins[PATH_MAX];
+    if (snprintf(qt_plugins, sizeof(qt_plugins), "%s/PyQt5/Qt5/plugins", PY_SITE) < (int)sizeof(qt_plugins)
+        && access(qt_plugins, R_OK | X_OK) == 0) {
+        setenv("QT_PLUGIN_PATH", qt_plugins, 1);
+    } else {
+        setenv("QT_PLUGIN_PATH", PY_PREFIX "/plugins", 1);
+    }
     char **args = calloc(argc + 5, sizeof(char *));
     if (!args) return 1;
     args[0] = argv[0];

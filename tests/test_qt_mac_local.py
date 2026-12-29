@@ -1,5 +1,7 @@
 """The optional gateway that runs the model on the Mac. Nothing here loads a model."""
 import asyncio
+import base64
+import io
 import os
 import sys
 import unittest
@@ -188,3 +190,141 @@ class LocalSessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((changed, gateway.SYSTEM2_VLLM_URLS), ([], urls))
             self.assertFalse(gateway._http.is_closed)
             self.assertFalse(hasattr(gateway.app.state, "session_factory"))
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macOS local gateway")
+class LocalOpenAIBackendTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        try:
+            with patch.dict(os.environ, NO_PROXY="*", no_proxy="*"):
+                from macos.qt import local
+                from macos.runtime import LocalModel
+                from server import gateway
+        except ImportError as exc:
+            raise unittest.SkipTest(f"Missing gateway dependencies: {exc}")
+        self.local = local
+        self.LocalModel = LocalModel
+        self.gateway = gateway
+        self._saved = {
+            "SYSTEM2_VLLM_URL": gateway.SYSTEM2_VLLM_URL,
+            "SYSTEM2_VLLM_URLS": list(gateway.SYSTEM2_VLLM_URLS),
+            "_vllm_pool": gateway._vllm_pool,
+            "SYSTEM2_MODEL": gateway.SYSTEM2_MODEL,
+            "_http": gateway._http,
+        }
+        gateway._http = AsyncMock(aclose=AsyncMock())
+
+    async def asyncTearDown(self):
+        for name, value in self._saved.items():
+            setattr(self.gateway, name, value)
+
+    async def test_external_openai_connects_and_selects_model(self):
+        model = self.LocalModel()
+        mock_resp = Mock()
+        mock_resp.json.return_value = {"data": [{"id": "qwen4-35b-a3b"}, {"id": "qwen4-35b-a3b:fast"}]}
+        mock_resp.raise_for_status = Mock()
+        mock_client = AsyncMock()
+        mock_client.get = AsyncMock(return_value=mock_resp)
+        mock_client.aclose = AsyncMock()
+        env = {
+            "QWENDIVE_LOCAL_OPENAI_URL": "http://127.0.0.1:8000/v1",
+            "QWENDIVE_LOCAL_OPENAI_MODEL": "qwen4-35b-a3b:fast",
+            "QWENDIVE_LOCAL_OPENAI_KEY": "secret",
+        }
+        with patch.dict(os.environ, env, clear=False), \
+                patch("macos.runtime.httpx.AsyncClient", return_value=mock_client) as client_cls:
+            self.assertTrue(await model.ready())
+            self.assertFalse(await model.ready())
+            self.assertEqual(self.gateway.SYSTEM2_MODEL, "qwen4-35b-a3b:fast")
+            self.assertEqual(self.gateway.SYSTEM2_VLLM_URL, "http://127.0.0.1:8000/v1")
+            self.assertIsNone(model.process)
+            mock_client.get.assert_called_once_with("http://127.0.0.1:8000/v1/models", timeout=5)
+            self.assertEqual(client_cls.call_args.kwargs["headers"]["Authorization"], "Bearer secret")
+        await model.close()
+        self.assertIsNone(model.external_base)
+
+    async def test_external_openai_defaults_to_first_model_when_unset(self):
+        model = self.LocalModel()
+        mock_resp = Mock()
+        mock_resp.json.return_value = {"data": [{"id": "qwen4-35b-a3b"}, {"id": "qwen4-35b-a3b:fast"}]}
+        mock_resp.raise_for_status = Mock()
+        mock_client = AsyncMock()
+        mock_client.get = AsyncMock(return_value=mock_resp)
+        mock_client.aclose = AsyncMock()
+        with patch.dict(os.environ, {"QWENDIVE_LOCAL_OPENAI_URL": "http://127.0.0.1:8000/v1"}, clear=True), \
+                patch("macos.runtime.httpx.AsyncClient", return_value=mock_client) as client_cls:
+            await model.ready()
+            self.assertEqual(self.gateway.SYSTEM2_MODEL, "qwen4-35b-a3b")
+            self.assertEqual(client_cls.call_args.kwargs["headers"], {})
+        await model.close()
+
+    async def test_external_openai_rejects_bad_scheme_and_missing_model(self):
+        model = self.LocalModel()
+        with patch.dict(os.environ, {"QWENDIVE_LOCAL_OPENAI_URL": "ftp://127.0.0.1:8000/v1"}, clear=True):
+            with self.assertRaises(RuntimeError):
+                await model.ready()
+
+        mock_resp = Mock()
+        mock_resp.json.return_value = {"data": [{"id": "qwen4-35b-a3b"}]}
+        mock_resp.raise_for_status = Mock()
+        mock_client = AsyncMock(get=AsyncMock(return_value=mock_resp), aclose=AsyncMock())
+        env = {
+            "QWENDIVE_LOCAL_OPENAI_URL": "http://127.0.0.1:8000/v1",
+            "QWENDIVE_LOCAL_OPENAI_MODEL": "nonexistent-model",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+                patch("macos.runtime.httpx.AsyncClient", return_value=mock_client):
+            with self.assertRaises(RuntimeError):
+                await model.ready()
+
+    async def test_local_image_max_side_defaults_and_downscales_jpeg(self):
+        from PIL import Image
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(self.local._local_image_max_side(), 0)
+        with patch.dict(os.environ, {"QWENDIVE_LOCAL_OPENAI_URL": "http://127.0.0.1:8000/v1"}, clear=True):
+            self.assertEqual(self.local._local_image_max_side(), 1280)
+        with patch.dict(os.environ, {"QWENDIVE_LOCAL_IMAGE_MAX_SIDE": "1024"}, clear=True):
+            self.assertEqual(self.local._local_image_max_side(), 1024)
+        with patch.dict(os.environ, {"QWENDIVE_LOCAL_IMAGE_MAX_SIDE": "0"}, clear=True):
+            self.assertEqual(self.local._local_image_max_side(), 0)
+        with patch.dict(os.environ, {"QWENDIVE_LOCAL_IMAGE_MAX_SIDE": "abc"}, clear=True):
+            self.assertEqual(self.local._local_image_max_side(), 0)
+
+        def make_jpg(w: int, h: int) -> str:
+            buf = io.BytesIO()
+            Image.new("RGB", (w, h), color=(120, 140, 160)).save(buf, format="JPEG", quality=85)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+
+        big = make_jpg(1920, 1080)
+        scaled = self.local._downscale_frame_b64(big, 1280)
+        with Image.open(io.BytesIO(base64.b64decode(scaled))) as out_img:
+            self.assertEqual(out_img.size, (1280, 720))
+
+        small = make_jpg(640, 360)
+        self.assertEqual(self.local._downscale_frame_b64(small, 1280), small)
+
+    async def test_single_gpu_lock_serializes_concurrent_plan_batch(self):
+        session = self.local.LocalSession(AsyncMock(), None, None, model=Mock(startup=Mock(), ready=AsyncMock(return_value=False)))
+        active = 0
+        max_active = 0
+
+        async def slow_planner(**kw):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.03)
+            active -= 1
+            return dict(addressed=True, done=True, speak="好的", actions=[]), 30.0, "fast"
+
+        with patch.object(self.gateway, "_plan_skydive_windows_batch", slow_planner):
+            await asyncio.gather(
+                session.plan_batch(
+                    user_text="看屏幕", win_ctx={}, frame_b64="", qa_lane_mode=True,
+                    addressee_ctx=dict(step=1, user_drew_ink=False),
+                ),
+                session.plan_batch(
+                    user_text="点一下", win_ctx={}, frame_b64="", qa_lane_mode=False,
+                    addressee_ctx=dict(step=1, user_drew_ink=False),
+                ),
+            )
+        self.assertEqual(max_active, 1)

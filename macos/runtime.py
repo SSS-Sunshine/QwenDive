@@ -14,9 +14,12 @@ class LocalModel:
     def __init__(self) -> None:
         self.process: asyncio.subprocess.Process | None = None
         self.startup: asyncio.Task[None] | None = None
+        self.external_base: str | None = None
 
     async def ready(self) -> bool:
         """Return whether the caller needs a fresh frame after waiting for startup."""
+        if self.external_base is not None:
+            return False
         if self.process is not None and self.process.returncode is not None:
             self.startup = None
             self.process = None
@@ -24,7 +27,7 @@ class LocalModel:
             self.startup = asyncio.create_task(self._boot())
         cold = not self.startup.done()
         await asyncio.shield(self.startup)
-        if self.process is None or self.process.returncode is not None:
+        if self.external_base is None and (self.process is None or self.process.returncode is not None):
             raise RuntimeError("本地推理进程已退出")
         return cold
 
@@ -37,6 +40,27 @@ class LocalModel:
             raise
 
     async def _start(self) -> None:
+        if ext_url := os.environ.get("QWENDIVE_LOCAL_OPENAI_URL", "").strip().rstrip("/"):
+            if not ext_url.startswith(("http://", "https://")):
+                raise RuntimeError("QWENDIVE_LOCAL_OPENAI_URL 必须以 http:// 或 https:// 开头")
+            model_id = os.environ.get("QWENDIVE_LOCAL_OPENAI_MODEL", "").strip()
+            api_key = os.environ.get("QWENDIVE_LOCAL_OPENAI_KEY", "").strip()
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            await gateway._http.aclose()
+            gateway._http = httpx.AsyncClient(trust_env=False, headers=headers, timeout=90)
+            resp = await gateway._http.get(ext_url + "/models", timeout=5)
+            resp.raise_for_status()
+            ids = [m.get("id") for m in resp.json().get("data") or [] if m.get("id")]
+            if not ids:
+                raise RuntimeError(f"本机 OpenAI 端点 {ext_url} 未返回可用模型")
+            if model_id and model_id not in ids:
+                raise RuntimeError(f"本机模型 {model_id} 不在 {ext_url}/models 列表中（可用：{', '.join(ids)}）")
+            chosen = model_id or ids[0]
+            gateway.SYSTEM2_VLLM_URL = gateway.SYSTEM2_VLLM_URLS[0] = ext_url
+            gateway._vllm_pool = gateway.VllmBackendPool([ext_url])
+            gateway.SYSTEM2_MODEL = chosen
+            self.external_base = ext_url
+            return
         if not os.environ.get("QWENDIVE_LLAMA"):
             raise RuntimeError("请设置 QWENDIVE_LLAMA 或用 --server 连接已有网关")
         server = Path(os.environ["QWENDIVE_LLAMA"]).expanduser()
@@ -105,5 +129,6 @@ class LocalModel:
             if not self.startup.done():
                 self.startup.cancel()
             await asyncio.gather(self.startup, return_exceptions=True)
+        self.external_base = None
         await self._terminate()
         await gateway._http.aclose()
