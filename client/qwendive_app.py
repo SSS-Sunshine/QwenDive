@@ -689,6 +689,19 @@ def _execute(
             ):
                 if "target_id" not in a and any(type(a.get(k)) is not int or not 0 <= a[k] <= 1000 for k in ("x", "y")):
                     raise ValueError("缺少有效的目标坐标")
+            # macOS ROI Retina OCR snap: refine labeled click (x, y) locally (~50ms) to exact text center.
+            if (
+                IS_MAC
+                and act in ("click", "double_click", "right_click")
+                and "target_id" not in a
+                and a.get("label")
+            ):
+                try:
+                    snapped = mac.native("roiSnap", label=str(a["label"]), x=int(a["x"]), y=int(a["y"]))
+                    if isinstance(snapped, list) and len(snapped) == 2:
+                        a = dict(a, x=int(snapped[0]), y=int(snapped[1]))
+                except Exception:
+                    pass
             px = min(sw - 1, round(a.get("x", 0) * sw / 1000))
             py = min(sh - 1, round(a.get("y", 0) * sh / 1000))
 

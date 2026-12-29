@@ -411,16 +411,30 @@ class Encoder:
     """Produce one low-latency H.264 Annex B access unit per desktop frame."""
 
     def __init__(self) -> None:
-        self.codec = av.CodecContext.create("libx264", "w")
-        self.codec.width, self.codec.height = 1920, 1080
-        self.codec.pix_fmt = "yuv420p"
-        self.codec.time_base = Fraction(1, 2)
-        self.codec.framerate = Fraction(2, 1)
-        self.codec.options = {"preset": "ultrafast", "tune": "zerolatency", "crf": "22",
-                              "x264-params": "repeat-headers=1:annexb=1:aud=1:keyint=8:bframes=0"}
+        self.codec: Any = None
+        self.size: tuple[int, int] = (0, 0)
         self.index = 0
 
+    def _ensure_codec(self, width: int, height: int) -> None:
+        w = max(2, int(width) & ~1)
+        h = max(2, int(height) & ~1)
+        if self.codec is not None and self.size == (w, h):
+            return
+        codec = av.CodecContext.create("libx264", "w")
+        codec.width, codec.height = w, h
+        codec.pix_fmt = "yuv420p"
+        codec.time_base = Fraction(1, 2)
+        codec.framerate = Fraction(2, 1)
+        codec.options = {"preset": "ultrafast", "tune": "zerolatency", "crf": "22",
+                         "x264-params": "repeat-headers=1:annexb=1:aud=1:keyint=8:bframes=0"}
+        self.codec = codec
+        self.size = (w, h)
+
     def encode(self, image: Image.Image) -> bytes:
+        w, h = max(2, image.width & ~1), max(2, image.height & ~1)
+        self._ensure_codec(w, h)
+        if image.size != (w, h):
+            image = image.resize((w, h), Image.Resampling.BILINEAR)
         frame = av.VideoFrame.from_image(image)
         frame.pts = self.index
         self.index += 1

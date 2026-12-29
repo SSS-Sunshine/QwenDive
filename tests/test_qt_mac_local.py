@@ -328,3 +328,123 @@ class LocalOpenAIBackendTests(unittest.IsolatedAsyncioTestCase):
                 ),
             )
         self.assertEqual(max_active, 1)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macOS local gateway")
+class MacAccuracyAndEncoderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_encoder_handles_16_10_and_dynamic_resolutions(self):
+        from PIL import Image
+        with patch.dict(os.environ, NO_PROXY="*", no_proxy="*"):
+            from client.mac_desktop import Encoder
+            from server.gateway import H264LiveDecoder
+
+        enc = Encoder()
+        dec = H264LiveDecoder()
+
+        img_16_10 = Image.new("RGB", (1670, 1080), color=(128, 64, 200))
+        pkt = enc.encode(img_16_10)
+        self.assertTrue(pkt.startswith(b"\x05\x00\x00\x00\x01\x09"))
+        decoded = dec.feed(pkt[1:])
+        self.assertIsNotNone(decoded)
+        self.assertEqual(decoded.size, (1670, 1080))
+        self.assertEqual(dec.decode_errors, 0)
+
+        img_1080p = Image.new("RGB", (1920, 1080), color=(30, 60, 90))
+        pkt2 = enc.encode(img_1080p)
+        self.assertEqual(enc.size, (1920, 1080))
+        self.assertTrue(pkt2.startswith(b"\x05\x00\x00\x00\x01\x09"))
+
+    def test_snap_allows_nearby_multi_char_match_when_tree_truncated(self):
+        with patch.dict(os.environ, NO_PROXY="*", no_proxy="*"):
+            from macos.qt.local import snap
+
+        win_ctx = {
+            "uia_complete": False,
+            "uia": [
+                {"n": "Settings", "x": 40, "y": 975},
+                {"n": "1", "x": 404, "y": 589},
+            ],
+        }
+        near = snap({"act": "click", "label": "settings", "x": 80, "y": 940}, win_ctx)
+        self.assertEqual((near["x"], near["y"]), (40, 975))
+
+        far = snap({"act": "click", "label": "Settings", "x": 500, "y": 500}, win_ctx)
+        self.assertEqual((far["x"], far["y"]), (500, 500))
+
+        single = snap({"act": "click", "label": "1", "x": 420, "y": 580}, win_ctx)
+        self.assertEqual((single["x"], single["y"]), (420, 580))
+
+    async def test_dom_first_fast_path_skips_image_and_falls_back_on_miss(self):
+        with patch.dict(os.environ, NO_PROXY="*", no_proxy="*"):
+            from macos.qt import local
+
+        session = local.LocalSession(
+            AsyncMock(), None, None, model=Mock(startup=Mock(), ready=AsyncMock(return_value=False))
+        )
+        session.win_ctx = {"foreground_id": "1"}
+        win_ctx = {
+            "foreground_id": "1",
+            "uia_complete": True,
+            "uia": [
+                {"n": "Settings", "x": 40, "y": 975},
+                {"n": "Browser", "x": 810, "y": 233},
+                {"n": "Files", "x": 810, "y": 170},
+            ],
+        }
+
+        dom_plan_hit = {
+            "addressed": True,
+            "actions": [{"act": "click", "label": "Settings", "x": 40, "y": 975}],
+            "done": True,
+            "speak": "",
+        }
+        with patch.object(
+            local.gateway, "_plan_skydive_windows_batch",
+            AsyncMock(return_value=(dom_plan_hit, 0.5, "fast")),
+        ) as mock_plan:
+            _, _, track = await session.plan_batch(
+                user_text="点击Settings",
+                win_ctx=win_ctx,
+                frame_b64="RAW_IMG",
+                addressee_ctx={"step": 1, "user_drew_ink": False},
+            )
+            mock_plan.assert_called_once()
+            self.assertEqual(mock_plan.call_args.kwargs["frame_b64"], "")
+            self.assertEqual(track, "fast-dom")
+
+        empty_dom_plan = {"addressed": True, "actions": [], "done": True, "speak": ""}
+        visual_plan = {
+            "addressed": True,
+            "actions": [{"act": "click", "label": "Settings", "x": 40, "y": 975}],
+            "done": True,
+            "speak": "",
+        }
+        with patch.object(
+            local.gateway, "_plan_skydive_windows_batch",
+            AsyncMock(side_effect=[(empty_dom_plan, 0.3, "fast"), (visual_plan, 0.8, "fast")]),
+        ) as mock_plan:
+            await session.plan_batch(
+                user_text="点击Settings",
+                win_ctx=win_ctx,
+                frame_b64="RAW_IMG",
+                addressee_ctx={"step": 1, "user_drew_ink": False},
+            )
+            self.assertEqual(mock_plan.call_count, 2)
+            self.assertEqual(mock_plan.call_args_list[0].kwargs["frame_b64"], "")
+            self.assertEqual(mock_plan.call_args_list[1].kwargs["frame_b64"], "RAW_IMG")
+
+    def test_can_use_dom_only_rejects_visual_and_question_queries(self):
+        with patch.dict(os.environ, NO_PROXY="*", no_proxy="*"):
+            from macos.qt.local import _can_use_dom_only
+
+        win_ctx = {
+            "uia_complete": True,
+            "uia": [
+                {"n": "Settings", "x": 40, "y": 975},
+                {"n": "Browser", "x": 810, "y": 233},
+                {"n": "Files", "x": 810, "y": 170},
+            ],
+        }
+        self.assertFalse(_can_use_dom_only("看一下屏幕上的Settings在哪里", win_ctx, guide=False, drew_ink=False))
+        self.assertFalse(_can_use_dom_only("点击Settings", win_ctx, guide=True, drew_ink=False))
+        self.assertTrue(_can_use_dom_only("点击Settings", win_ctx, guide=False, drew_ink=False))
