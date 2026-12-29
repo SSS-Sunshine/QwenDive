@@ -53,9 +53,11 @@ class FactoryTests(unittest.TestCase):
             "funasr": FunASRNanoBackend,
             "firered": FireRedASRBackend,
         }
-        for name, cls in cases.items():
-            with patch.dict(os.environ, {"QWENDIVE_ASR_BACKEND": name}):
-                self.assertIsInstance(create_asr_backend(), cls)
+        with patch.object(FasterWhisperBackend, "_init", lambda self: None), \
+             patch.object(Qwen3ASRBackend, "_init", lambda self: None):
+            for name, cls in cases.items():
+                with patch.dict(os.environ, {"QWENDIVE_ASR_BACKEND": name}):
+                    self.assertIsInstance(create_asr_backend(), cls)
 
     def test_skeleton_backends_raise_with_hint(self):
         for cls in (FunASRNanoBackend, FireRedASRBackend):
