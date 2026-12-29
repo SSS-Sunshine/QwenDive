@@ -7,6 +7,7 @@ prefix="$("$python" -Bs -c 'import sys; print(sys.base_prefix)')"
 version="$("$python" -Bs -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
 site="$("$python" -Bs -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 server="${QWENDIVE_LLAMA:-}"
+local_openai_url="${QWENDIVE_LOCAL_OPENAI_URL:-}"
 mkdir -p build/{cache,qt-deps}
 xcrun swiftc -swift-version 5 -target arm64-apple-macos14.0 -module-cache-path "$PWD/build/cache" \
     -emit-library -module-name QwenDiveNative macos/qt/*.swift -o build/qt-deps/libQwenDiveNative.dylib
@@ -16,7 +17,7 @@ for file in silero_vad.onnx 3dspeaker_campplus.onnx sense-voice-int8/{tokens.txt
 done
 PYTHONPATH="$PWD/build/qt-deps" NO_PROXY='*' no_proxy='*' "$python" -Bs -c \
  'import av, sounddevice, sherpa_onnx, PyQt5.QtWidgets, websockets, PIL, numpy'
-if [[ -n "$server" ]]; then
+if [[ -n "$server" || -n "$local_openai_url" ]]; then
     PYTHONPATH="$PWD/build/qt-deps" "$python" -Bs -c 'import cryptography, uvicorn, fastapi, httpx'
 fi
 
@@ -52,6 +53,18 @@ if [[ -n "$server" ]]; then
         test -s "$QWENDIVE_MODEL" && test -s "$QWENDIVE_MMPROJ" || exit 1
         printf '%s\n' "$QWENDIVE_MODEL" "$QWENDIVE_MMPROJ" > "$resources/runtime/model.paths"
     fi
+fi
+if [[ -n "$local_openai_url" ]]; then
+    {
+        printf 'QWENDIVE_LOCAL_OPENAI_URL=%s\n' "$local_openai_url"
+        if [[ -n "${QWENDIVE_LOCAL_OPENAI_MODEL:-}" ]]; then
+            printf 'QWENDIVE_LOCAL_OPENAI_MODEL=%s\n' "$QWENDIVE_LOCAL_OPENAI_MODEL"
+        fi
+        if [[ -n "${QWENDIVE_LOCAL_OPENAI_KEY:-}" ]]; then
+            printf 'QWENDIVE_LOCAL_OPENAI_KEY=%s\n' "$QWENDIVE_LOCAL_OPENAI_KEY"
+        fi
+        printf 'QWENDIVE_LOCAL_IMAGE_MAX_SIDE=%s\n' "${QWENDIVE_LOCAL_IMAGE_MAX_SIDE:-1280}"
+    } > "$resources/runtime/openai.conf"
 fi
 xcrun clang -arch arm64 -mmacosx-version-min=14.0 -I"$prefix/include/python$version" -L"$prefix/lib" \
     -Wl,-rpath,"$prefix/lib" -lpython"$version" -DPY_PREFIX="\"$prefix\"" -DPY_SITE="\"$site\"" macos/qt/main.c \

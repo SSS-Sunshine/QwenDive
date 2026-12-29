@@ -21,7 +21,8 @@ def run(check: bool, model: bool) -> None:
     args = parser.parse_args()
     # Anyone who named a gateway, or has no local model, uses the upstream client as it is.
     named = "QWENDIVE_SERVER" in os.environ or any(a.startswith("--server") for a in sys.argv)
-    external = not (args.local or check) and (named or not os.environ.get("QWENDIVE_LLAMA"))
+    has_local_backend = bool(os.environ.get("QWENDIVE_LLAMA") or os.environ.get("QWENDIVE_LOCAL_OPENAI_URL"))
+    external = not (args.local or check) and (named or not has_local_backend)
     if args.models_dir:
         os.environ["QWENDIVE_MODELS_DIR"] = args.models_dir
     if args.max_lanes > 0:
@@ -66,6 +67,23 @@ def run(check: bool, model: bool) -> None:
             from macos.qt.check import verify
             verify(app, head, model)
             return
+        if os.environ.get("QWENDIVE_AUTO_REQUEST_PERMS", "").strip().lower() in ("1", "true", "yes"):
+            def _auto_request_permissions() -> None:
+                try:
+                    perms = qt.mac.native("permissions") or {}
+                    head.console.append_log(
+                        f"权限自检：屏幕录制={'已授权' if perms.get('screen') else '未授权'} | "
+                        f"辅助功能={'已授权' if perms.get('ax') else '未授权'} | 麦克风={perms.get('mic')}"
+                    )
+                    if not perms.get("screen"):
+                        qt.mac.native("requestScreen")
+                    if not perms.get("ax"):
+                        qt.mac.native("requestAX")
+                    if perms.get("mic") == "notDetermined":
+                        qt.mac.native("requestMic")
+                except Exception as exc:
+                    head.console.append_log(f"自动申请权限异常：{exc}")
+            QtCore.QTimer.singleShot(600, _auto_request_permissions)
         threading.Thread(target=qt.WIN_OCR._ensure_started, daemon=True).start()
         worker.start()
         app.aboutToQuit.connect(worker.shutdown)
@@ -89,6 +107,13 @@ def main() -> None:
     if paths.is_file():
         for name, value in zip(("QWENDIVE_MODEL", "QWENDIVE_MMPROJ"), paths.read_text().splitlines()):
             os.environ.setdefault(name, value)
+    openai_conf = root / "runtime/openai.conf"
+    if openai_conf.is_file():
+        for line in openai_conf.read_text().splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                if k.strip() and v.strip():
+                    os.environ.setdefault(k.strip(), v.strip())
     if "--self-test" in sys.argv or "--model-test" in sys.argv:
         with tempfile.TemporaryDirectory(prefix="qd-test-") as home:
             os.environ["HOME"] = home

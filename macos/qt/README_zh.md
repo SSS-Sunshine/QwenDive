@@ -67,6 +67,19 @@ python -m client.qwendive_app --local
 
 构建应用前设置这三个变量，会把运行库复制进应用，权重只记录路径。网关和推理进程只监听回环地址，退出时一并关闭。休眠后模型仍占用内存。
 
+### 复用本机已有的 OpenAI 兼容视觉服务（oMLX / mlx-vlm / LM Studio）
+
+如果 Apple Silicon 上已经运行着本地 OpenAI 兼容多模态推理服务（如 `oMLX`、`mlx-vlm`、LM Studio），`--local` 可以直接复用它，无需额外下载 GGUF 或拉起 `llama-server`：
+
+```bash
+export QWENDIVE_LOCAL_OPENAI_URL=http://127.0.0.1:8000/v1
+export QWENDIVE_LOCAL_OPENAI_MODEL=qwen4-35b-a3b:fast   # 可选；留空默认取 /models 返回的第一个模型
+export QWENDIVE_LOCAL_IMAGE_MAX_SIDE=1280               # 可选；默认 1280 缩图以减少视觉 Token（设 0 关闭）
+python -m client.qwendive_app --local
+```
+
+在执行 `bash macos/qt/build.sh` 打包前设置 `QWENDIVE_LOCAL_OPENAI_URL`，会自动写入包内 `runtime/openai.conf`，双击 `QwenDiveQt.app` 即可自动直连；退出应用时不会关闭外部推理服务。
+
 ## 测试
 
 ```bash

@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import datetime
+import io
 import ipaddress
+import os
 from pathlib import Path
 import re
 import secrets
@@ -16,6 +19,7 @@ import time
 from typing import Any
 
 import httpx
+from PIL import Image
 import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -125,12 +129,47 @@ def is_input(action: dict[str, Any]) -> bool:
     return action["act"] not in (*SHOW, *SWITCH, "wait", "recall_memory", "bg_subtask", "release_all")
 
 
+def _local_image_max_side() -> int:
+    raw = os.environ.get("QWENDIVE_LOCAL_IMAGE_MAX_SIDE")
+    if raw is None:
+        return 1280 if os.environ.get("QWENDIVE_LOCAL_OPENAI_URL") else 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+def _downscale_frame_b64(frame_b64: str, max_side: int) -> str:
+    """Resize a screenshot JPEG before local VLM inference to cut vision tokens (~2-3x faster TTFT).
+
+    Coordinates remain normalized 0..1000 and AX control snapping still uses exact UI positions.
+    """
+    if not frame_b64 or max_side <= 0:
+        return frame_b64
+    try:
+        raw = base64.b64decode(frame_b64)
+        with Image.open(io.BytesIO(raw)) as img:
+            w, h = img.size
+            if max(w, h) <= max_side:
+                return frame_b64
+            scale = max_side / float(max(w, h))
+            nw = max(32, int(round(w * scale)))
+            nh = max(32, int(round(h * scale)))
+            resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            resized.save(buf, format="JPEG", quality=85, optimize=False)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return frame_b64
+
+
 class LocalSession(gateway.NativeSkydiveSession):
     def __init__(self, *args: Any, model: LocalModel) -> None:
         super().__init__(*args)
         self.model = model
         self.acted = False
         self.sensitive = False
+        self._gpu_lock = asyncio.Lock()
 
     async def handle_partial_utterance(self, text: str, win_ctx: dict[str, Any] | None = None) -> None:
         """One GPU serves every request here. Answering half a sentence would only delay the whole one."""
@@ -154,16 +193,21 @@ class LocalSession(gateway.NativeSkydiveSession):
         if await self.model.ready() and not drew_ink:
             kwargs["frame_b64"] = await self.look_again(win_ctx)
         await self.send_json({"type":"state", "state":"acting", "caption":"Qwen4 正在观察屏幕…"})
+        max_side = _local_image_max_side()
+        if max_side > 0 and kwargs.get("frame_b64"):
+            kwargs["frame_b64"] = _downscale_frame_b64(kwargs["frame_b64"], max_side)
         if kwargs.get("qa_lane_mode"):
-            plan, ms, track = await gateway._plan_skydive_windows_batch(
-                **kwargs, system_prompt=MAC_PROMPT + GUIDE_PROMPT if guide else None)
+            async with self._gpu_lock:
+                plan, ms, track = await gateway._plan_skydive_windows_batch(
+                    **kwargs, system_prompt=MAC_PROMPT + GUIDE_PROMPT if guide else None)
             return settle(plan, text, True, 1, False, win_ctx) if plan and guide else plan, ms, track
 
         # A local step takes seconds. Look again if its window is no longer in front, but not forever:
         # the client also refuses input for another window.
         for attempt in range(3):
             window = win_ctx.get("foreground_id")
-            plan, ms, track = await gateway._plan_skydive_windows_batch(**kwargs, system_prompt=MAC_PROMPT)
+            async with self._gpu_lock:
+                plan, ms, track = await gateway._plan_skydive_windows_batch(**kwargs, system_prompt=MAC_PROMPT)
             if plan is None:
                 break
             plan = settle(plan, text, False, kwargs["addressee_ctx"]["step"], self.acted, win_ctx)
@@ -174,7 +218,8 @@ class LocalSession(gateway.NativeSkydiveSession):
                     or self.win_ctx.get("foreground_id") == window):
                 break
             await self.send_json({"type":"state", "state":"acting", "caption":"窗口已切换，重新观察"})
-            kwargs["frame_b64"] = await self.look_again(win_ctx)
+            fresh_frame = await self.look_again(win_ctx)
+            kwargs["frame_b64"] = _downscale_frame_b64(fresh_frame, max_side) if max_side > 0 else fresh_frame
         return plan, ms, track
 
     async def look_again(self, win_ctx: dict[str, Any]) -> str:

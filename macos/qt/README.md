@@ -67,6 +67,19 @@ python -m client.qwendive_app --local
 
 If these are set when you build the app, the runtime is copied into it and only the paths of the weights are recorded. The gateway and inference process listen on loopback only and stop when you quit. The model stays in memory while the client sleeps.
 
+### Reusing an existing local OpenAI-compatible VLM server (oMLX / mlx-vlm / LM Studio)
+
+If you already run a local OpenAI-compatible vision server on Apple Silicon (such as [oMLX](https://github.com/jundot/omlx), `mlx-vlm`, or LM Studio), `--local` can connect directly without spawning `llama-server` or downloading GGUF weights:
+
+```bash
+export QWENDIVE_LOCAL_OPENAI_URL=http://127.0.0.1:8000/v1
+export QWENDIVE_LOCAL_OPENAI_MODEL=qwen4-35b-a3b:fast   # Optional; defaults to first model in /models
+export QWENDIVE_LOCAL_IMAGE_MAX_SIDE=1280               # Optional; defaults to 1280 (0 disables downscaling)
+python -m client.qwendive_app --local
+```
+
+Setting `QWENDIVE_LOCAL_OPENAI_URL` before running `bash macos/qt/build.sh` writes `runtime/openai.conf` into `QwenDiveQt.app` so launching the app connects automatically; quitting the app leaves the external inference server running.
+
 ## Tests
 
 ```bash
