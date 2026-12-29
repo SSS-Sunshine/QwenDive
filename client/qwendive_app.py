@@ -84,6 +84,7 @@ if sys.stdout is None or sys.stderr is None:
 
 from gestures import GESTURES, MAX_BATCH_MS, MAX_COORD, Gestures, duration_ms
 from edge_audio import EdgeTranscript, LocalSenseVoiceEngine, LocalSileroVAD
+from vad_backends import create_vad_backend
 from local_shortcuts import launch_known_app, launch_local_app, prewarm_app_catalog, try_execute_local_shortcut, parse_open_request
 from feedback import FeedbackStore, feedback_signal, command_after_feedback
 from feedback_ui import FeedbackDialog
@@ -1874,8 +1875,8 @@ class QwenDiveWorker(QtCore.QObject):
         self.feedback = FeedbackStore()
         self._utterances: dict[str, str] = {}
         self._gateway_launch = False
-        self.edge_asr = LocalSenseVoiceEngine()
-        self.local_vad = LocalSileroVAD()
+        self.edge_asr = LocalSenseVoiceEngine()  # pluggable ASR core: QWENDIVE_ASR_BACKEND (.env), issue #8
+        self.local_vad = create_vad_backend()    # pluggable VAD: QWENDIVE_VAD_BACKEND=silero|energy, issue #8
         self.speaker = InstantWindowsSpeaker(self._on_speaker_state)
         self.subtasks = BackgroundSubtaskRunner(self._on_subtask_done)
 

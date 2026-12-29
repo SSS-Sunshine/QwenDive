@@ -47,6 +47,45 @@ def _download(url: str, dst: Path) -> None:
     tmp.replace(dst)
 
 
+def _backend_weight_guidance() -> None:
+    """Print download commands for the ASR backend selected via QWENDIVE_ASR_BACKEND (issue #8).
+
+    The sherpa/SenseVoice + Silero + CAM++ ONNX models above are the zero-VRAM default and
+    need nothing else. Heavier backends are opt-in:
+      - faster-whisper: weights auto-download on first run from HF Hub (or set
+        QWENDIVE_WHISPER_MODEL_DIR to a local snapshot). No manual step needed.
+      - qwen3-asr: ~3.5 GB for 1.7B (or ~1.2 GB for 0.6B). Either let it auto-fetch:
+          huggingface-cli download Qwen/Qwen3-ASR-1.7B --local-dir client/models/Qwen3-ASR-1.7B
+        or use the domestic ModelScope mirror:
+          modelscope download --model Qwen/Qwen3-ASR-1.7B --local_dir client/models/Qwen3-ASR-1.7B
+        then set QWENDIVE_QWEN3_ASR_MODEL_DIR=client/models/Qwen3-ASR-1.7B in .env.
+        Runtime needs the isolated `qwen-asr` package env: pip install -U qwen-asr
+      - cloud: no local weights; just set QWENDIVE_API_KEY (DashScope/OpenAI-compatible).
+      - funasr / firered: reserved slots, see client/asr_backends.py for wire-up hints.
+    """
+    import os
+
+    backend = (os.environ.get("QWENDIVE_ASR_BACKEND") or "sherpa").strip().lower()
+    if backend == "sherpa":
+        return
+    print(f"\n[ASR backend] QWENDIVE_ASR_BACKEND={backend}")
+    if backend == "qwen3-asr":
+        print("  Weights (pick one):")
+        print("    huggingface-cli download Qwen/Qwen3-ASR-1.7B --local-dir client/models/Qwen3-ASR-1.7B")
+        print("    modelscope download --model Qwen/Qwen3-ASR-1.7B --local_dir client/models/Qwen3-ASR-1.7B  # domestic mirror")
+        print("  Then in .env: QWENDIVE_QWEN3_ASR_MODEL_DIR=client/models/Qwen3-ASR-1.7B")
+        print("  Runtime: pip install -U qwen-asr  (isolated env recommended)")
+    elif backend == "faster-whisper":
+        print("  Weights auto-download on first run (QWENDIVE_WHISPER_MODEL=large-v3 by default).")
+        print("  Offline/local snapshot: set QWENDIVE_WHISPER_MODEL_DIR in .env.")
+        print("  Runtime: pip install faster-whisper")
+    elif backend == "cloud":
+        print("  No weights. Set QWENDIVE_API_KEY (or DASHSCOPE_API_KEY/OPENAI_API_KEY) in .env.")
+        print("  Optional: QWENDIVE_ASR_CLOUD_URL / QWENDIVE_ASR_CLOUD_MODEL (default DashScope compatible-mode + qwen3-asr-flash).")
+    else:
+        print(f"  Reserved slot: see client/asr_backends.py ({backend} wire-up hints).")
+
+
 def main() -> None:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     SENSEVOICE_DIR.mkdir(parents=True, exist_ok=True)
@@ -87,6 +126,7 @@ def main() -> None:
         print(f"[Skip] Already present: {sv_model}")
 
     print("\n[OK] All QwenDive edge ONNX models are ready in:", MODELS_DIR)
+    _backend_weight_guidance()
 
 
 if __name__ == "__main__":

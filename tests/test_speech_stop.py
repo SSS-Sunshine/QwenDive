@@ -15,6 +15,7 @@ class SpeechStopTests(unittest.TestCase):
         mocks = patch.multiple(
             app, **{name: Mock() for name in (
                 "LocalMemoryStore", "FeedbackStore", "LocalSenseVoiceEngine", "LocalSileroVAD",
+                "create_vad_backend",
                 "InstantWindowsSpeaker", "BackgroundSubtaskRunner", "prewarm_app_catalog",
                 "get_window_context", "try_execute_local_shortcut", "execute_action_batch",
                 "user32", "_send_vk",

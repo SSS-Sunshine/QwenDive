@@ -91,6 +91,32 @@ python scripts/download_models.py
 .\client\start_qwendive.bat              # Start tray client
 ```
 
+### Pluggable Edge ASR / VAD Backends (`.env` switch, no code change)
+
+The Windows client voice front-end used to be hard-wired to SenseVoice-Small int8 + Silero VAD.
+It is now a pluggable backend layer (issue #8), switched entirely through `.env`:
+
+| `QWENDIVE_ASR_BACKEND` | Engine | Hardware | Notes |
+|---|---|---|---|
+| `sherpa` (default) | SenseVoice-Small int8 (sherpa-onnx) | CPU, zero VRAM | ~40-140 ms/utterance, pure offline; keeps the `TECH_HOMOPHONE_MAP` homophone fixes as its private crutch |
+| `faster-whisper` | faster-whisper `large-v3` (default) | CPU int8 or GPU fp16 | `QWENDIVE_WHISPER_MODEL_DIR` for a local snapshot; weights auto-download otherwise |
+| `qwen3-asr` | Qwen3-ASR-0.6B / 1.7B | GPU (bf16) | Best Zh/En code-switching & tech vocabulary; needs isolated `pip install -U qwen-asr` env + weights (`huggingface-cli` / ModelScope, see `scripts/download_models.py` output) |
+| `cloud` | OpenAI-compatible `/audio/transcriptions` (DashScope included) | none | Reuses `QWENDIVE_API_KEY`; zero-GPU users get high-accuracy ASR instantly |
+| `funasr` / `firered` | Fun-ASR-Nano / FireRedASR2 | — | Reserved slots: code path + docs, weights not bundled yet |
+
+```powershell
+# Example: Qwen3-ASR on a local GPU
+# .env:
+#   QWENDIVE_ASR_BACKEND=qwen3-asr
+#   QWENDIVE_QWEN3_ASR_MODEL_DIR=client/models/Qwen3-ASR-1.7B
+#   QWENDIVE_QWEN3_ASR_DEVICE=cuda:0
+python scripts/asr_backend_smoke.py --backend qwen3-asr --audio some_sample.wav   # verify before use
+```
+
+VAD is decoupled the same way: `QWENDIVE_VAD_BACKEND=silero` (default, 280 ms-class low latency,
+tunable via `QWENDIVE_VAD_THRESHOLD` / `QWENDIVE_VAD_MIN_SILENCE`) or `energy` (dependency-free
+RMS fallback). The adaptive voiceprint lock and AED gating work with every ASR backend.
+
 ### macOS 14+ · Apple Silicon (experimental)
 
 ```bash

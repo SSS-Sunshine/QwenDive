@@ -281,39 +281,39 @@ class AdaptiveVoiceprintLock:
 
 
 class LocalSenseVoiceEngine:
-    """On-Device Streaming SenseVoice-Small int8 ASR + AED + SER + Adaptive 3-Zone CAM++ Voiceprint."""
+    """On-Device Streaming ASR + AED + SER + Adaptive 3-Zone CAM++ Voiceprint.
 
-    def __init__(self, model_dir: Path = SENSEVOICE_DIR):
+    The ASR core is pluggable since issue #8: `QWENDIVE_ASR_BACKEND` selects
+    `sherpa` (default SenseVoice-Small int8, zero-VRAM offline), `faster-whisper`,
+    `qwen3-asr`, `cloud`, `funasr` or `firered` (see `client/asr_backends.py`).
+    Voiceprint / AED gating stays engine-side and works with every backend.
+    """
+
+    def __init__(self, model_dir: Path = SENSEVOICE_DIR, backend: Any = None):
         self.model_dir = model_dir
         self._lock = threading.Lock()
-        self._recognizer: Any = None
         self.voiceprint = AdaptiveVoiceprintLock()
-        self._init_asr()
+        if backend is None:
+            # Lazy import: asr_backends imports parsing helpers from this module.
+            if __package__:
+                from .asr_backends import SherpaSenseVoiceBackend, create_asr_backend
+            else:
+                from asr_backends import SherpaSenseVoiceBackend, create_asr_backend
 
-    def _init_asr(self) -> None:
-        mfile = self.model_dir / "model.int8.onnx"
-        tfile = self.model_dir / "tokens.txt"
-        if not (mfile.exists() and tfile.exists() and mfile.stat().st_size > 10_000_000):
-            return
-        try:
-            import sherpa_onnx
-
-            self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-                model=str(mfile),
-                tokens=str(tfile),
-                num_threads=4,
-                use_itn=True,
-                language="zh",  # Zh+En code-switching ONLY — eliminates Japanese/Korean misdetections!
-                provider="cpu",
-                debug=False,
-            )
-        except Exception as e:
-            print(f"[SenseVoice] init failed: {e}", flush=True)
-            self._recognizer = None
+            backend = create_asr_backend(model_dir=model_dir)
+            if not backend.ready and getattr(backend, "name", "") != "sherpa":
+                fallback = SherpaSenseVoiceBackend(model_dir=model_dir)
+                if fallback.ready:
+                    print(
+                        f"[ASR] Backend '{getattr(backend, 'name', '?')}' unavailable; falling back to offline sherpa",
+                        flush=True,
+                    )
+                    backend = fallback
+        self.backend = backend
 
     @property
     def ready(self) -> bool:
-        return self._recognizer is not None
+        return self.backend.ready
 
     def transcribe_and_verify(
         self,
@@ -321,42 +321,20 @@ class LocalSenseVoiceEngine:
         sample_rate: int = 16000,
         is_partial: bool = False,
     ) -> EdgeTranscript:
-        if self._recognizer is None or audio_f32.size < 2400:
+        if not self.backend.ready or audio_f32.size < 2400:
             return EdgeTranscript(text="")
 
         vp_pass, vp_zone, vp_score, vp_ms, emb = (True, "partial", None, 0.0, None)
         if not is_partial:
             vp_pass, vp_zone, vp_score, vp_ms, emb = self.voiceprint.evaluate(audio_f32, sample_rate)
 
-        t0 = time.perf_counter()
-        with self._lock:
-            stream = self._recognizer.create_stream()
-            stream.accept_waveform(sample_rate, audio_f32.astype(np.float32))
-            self._recognizer.decode_stream(stream)
-            raw_res = stream.result
-            raw_txt = getattr(raw_res, "text", "") or ""
-            lang_f = (getattr(raw_res, "lang", "") or "").strip("<>|").lower()
-            emo_f = (getattr(raw_res, "emotion", "") or "").strip("<>|").upper()
-            evt_f = (getattr(raw_res, "event", "") or "").strip("<>|")
-        asr_ms = (time.perf_counter() - t0) * 1000.0
+        res = self.backend.transcribe(audio_f32, sample_rate, is_partial=is_partial)
+        clean = res.text
+        lang = res.lang
+        emotion = res.emotion
+        aed = res.aed_tags
 
-        clean, lang, emotion, aed = parse_sensevoice_output(raw_txt)
-        if lang_f:
-            lang = lang_f
-        if emo_f:
-            emotion = emo_f
-        if evt_f and evt_f not in aed:
-            aed.append(evt_f)
-
-        # Strictly block stray Japanese (Hiragana/Katakana) and Korean (Hangul) characters — keep Zh + En only!
-        if re.search(r"[\u3040-\u30FF\uAC00-\uD7AF]", clean):
-            clean = re.sub(r"[\u3040-\u30FF\uAC00-\uD7AF]+", "", clean).strip()
-        if lang in ("ja", "ko") and not re.search(r"[\u4E00-\u9FFF A-Za-z0-9]", clean):
-            clean = ""
-        if clean:
-            clean = normalize_tech_homophones(clean)
-
-        non_speech = (lang == "nospeech") or (
+        non_speech = lang == "nospeech" or (
             any(e in NON_SPEECH_AED for e in aed) and len(re.sub(r"[\W_]+", "", clean)) <= 4
         )
         if is_junk_text(clean):
@@ -367,7 +345,7 @@ class LocalSenseVoiceEngine:
             lang=lang,
             emotion=emotion,
             aed_tags=aed,
-            asr_ms=asr_ms,
+            asr_ms=res.asr_ms,
             voiceprint_score=vp_score,
             voiceprint_zone=vp_zone,
             voiceprint_pass=vp_pass,
