@@ -5,6 +5,7 @@ import asyncio
 import copy
 import datetime
 import ipaddress
+import os
 from pathlib import Path
 import re
 import secrets
@@ -50,6 +51,9 @@ POINTER = ("click", "double_click", "right_click")
 SHOW = ("annotate", "callout")
 SWITCH = ("focus_window", "open_app")
 WANTS_INPUT = re.compile(r"点击|点一下|双击|右键|输入|拖")
+VISUAL_INTENT = re.compile(
+    r"看|屏|图|画|圈|视频|颜色|长什么|什么样|第[一二三四五六七八九十\d]|上面|下面|左边|右边|中间|角落|哪里|介绍|讲解|描述|分析|翻译|读"
+)
 QUESTION = re.compile(r"哪|怎么|如何|什么|吗|[?？]")
 CLAIM = re.compile(r"(?:已经?|正在|帮你|为你)[^，。]{0,8}?(?:打开|启动|关闭|点击|双击|输入|切换|完成)|(?:打开|点击|输入|关闭|启动)了")
 GUIDE_PROMPT = ("\nANNOTATE ONLY. Use only annotate or callout. No input. Nothing will be opened, clicked or typed, "
@@ -78,17 +82,62 @@ def strict_schema() -> dict[str, Any]:
 STRICT_SCHEMA = strict_schema()
 
 
+def _norm_label(text: Any) -> str:
+    return re.sub(r"\s+", "", str(text or "")).lower()
+
+
+def _can_use_dom_only(user_text: str, win_ctx: dict[str, Any], *, guide: bool, drew_ink: bool) -> bool:
+    """Use fast text-only AX DOM planning (~0.7s) when the target control is clearly present in UIA_CONTROLS."""
+    if os.environ.get("QWENDIVE_LOCAL_DOM_FIRST", "1").strip().lower() in ("0", "false", "no"):
+        return False
+    if guide or drew_ink or not user_text:
+        return False
+    if VISUAL_INTENT.search(user_text) or QUESTION.search(user_text):
+        return False
+    uia = win_ctx.get("uia") or []
+    if len(uia) < 3:
+        return False
+    utter = _norm_label(user_text)
+    for c in uia:
+        name = _norm_label(c.get("n"))
+        if len(name) >= 2 and name in utter:
+            return True
+    return False
+
+
+def _matches_uia_point(action: dict[str, Any], win_ctx: dict[str, Any]) -> bool:
+    ax, ay = action.get("x"), action.get("y")
+    if ax is None or ay is None:
+        return False
+    return any(c.get("x") == ax and c.get("y") == ay for c in (win_ctx.get("uia") or []))
+
+
 def snap(action: dict[str, Any], win_ctx: dict[str, Any]) -> dict[str, Any]:
     """Use a control's real position. The model names a target more reliably than it copies numbers."""
     if action["act"] == "callout" and not {"x", "y"} <= action.keys():
         return dict(action, circle=False)  # Otherwise it circles the screen centre.
-    named = [c for c in win_ctx.get("uia") or [] if c.get("n") and c["n"] == action.get("label")]
-    # A cut-off list can hide a second control with the same name, such as 删除 on another row.
-    if action["act"] not in (*POINTER, "annotate") or len(named) != 1 or not win_ctx.get("uia_complete"):
+    if action["act"] not in (*POINTER, "annotate"):
         return action
-    x, y = named[0]["x"], named[0]["y"]
-    far = max(abs(action.get("x", x) - x), abs(action.get("y", y) - y)) > 150
-    return action if far else dict(action, x=x, y=y)
+    raw_label = str(action.get("label") or "").strip()
+    if not raw_label:
+        return action
+    uia = win_ctx.get("uia") or []
+    exact = [c for c in uia if c.get("n") and c["n"] == raw_label]
+    if len(exact) == 1 and win_ctx.get("uia_complete"):
+        x, y = exact[0]["x"], exact[0]["y"]
+        far = max(abs(action.get("x", x) - x), abs(action.get("y", y) - y)) > 150
+        return action if far else dict(action, x=x, y=y)
+    # When AX tree was truncated (e.g. Chrome/Electron), allow nearby unique match for multi-char labels.
+    norm_target = _norm_label(raw_label)
+    if len(norm_target) >= 2:
+        nearby = [
+            c for c in uia
+            if _norm_label(c.get("n")) == norm_target
+            and max(abs(action.get("x", c["x"]) - c["x"]), abs(action.get("y", c["y"]) - c["y"])) <= 100
+        ]
+        if len(nearby) == 1:
+            return dict(action, x=nearby[0]["x"], y=nearby[0]["y"])
+    return action
 
 
 def settle(plan: dict[str, Any], text: str, annotate_only: bool, step: int, acted: bool,
@@ -158,6 +207,23 @@ class LocalSession(gateway.NativeSkydiveSession):
             plan, ms, track = await gateway._plan_skydive_windows_batch(
                 **kwargs, system_prompt=MAC_PROMPT + GUIDE_PROMPT if guide else None)
             return settle(plan, text, True, 1, False, win_ctx) if plan and guide else plan, ms, track
+
+        # DOM-first fast path: if the target control is already in AX UIA_CONTROLS, try pure-text planning
+        # and fall back to visual planning if no confident control action is produced.
+        if kwargs.get("frame_b64") and _can_use_dom_only(text, win_ctx, guide=guide, drew_ink=bool(drew_ink)):
+            dom_kwargs = dict(kwargs, frame_b64="")
+            dom_plan, dom_ms, dom_track = await gateway._plan_skydive_windows_batch(
+                **dom_kwargs, system_prompt=MAC_PROMPT
+            )
+            if dom_plan:
+                settled_dom = settle(dom_plan, text, False, kwargs["addressee_ctx"]["step"], self.acted, win_ctx)
+                dom_actions = settled_dom.get("actions") or []
+                if dom_actions and all(
+                    _matches_uia_point(a, win_ctx) or a.get("act") not in POINTER for a in dom_actions
+                ):
+                    self.sensitive |= bool(settled_dom.get("sensitive"))
+                    settled_dom["sensitive"] = self.sensitive
+                    return settled_dom, dom_ms, f"{dom_track}-dom"
 
         # A local step takes seconds. Look again if its window is no longer in front, but not forever:
         # the client also refuses input for another window.

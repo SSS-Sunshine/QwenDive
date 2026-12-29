@@ -17,9 +17,9 @@ private typealias Object = [String: Any]
 /// Called only from the capture worker. Never wait on Qt's GUI thread.
 private final class Capture: @unchecked Sendable {
     private let ready = DispatchSemaphore(value: 0)
-    private var result: Result<String, Error>?
+    private var imageResult: Result<CGImage, Error>?
 
-    func frame(full: Bool) throws -> String {
+    func cgImage(full: Bool) throws -> CGImage {
         guard !Thread.isMainThread else { throw DesktopError("请从采集线程调用 ScreenCaptureKit") }
         guard CGPreflightScreenCaptureAccess() else {
             throw DesktopError("请允许千跃访问屏幕录制并重新打开应用")
@@ -36,28 +36,46 @@ private final class Capture: @unchecked Sendable {
                     ? SCContentFilter(display: display, excludingWindows: ownWindows)
                     : SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
                 let config = SCStreamConfiguration()
-                let mode = full ? CGDisplayCopyDisplayMode(CGMainDisplayID()) : nil
-                config.width = mode?.pixelWidth ?? 1920
-                config.height = mode?.pixelHeight ?? 1080
-                config.preservesAspectRatio = false
+                if full, let mode = CGDisplayCopyDisplayMode(CGMainDisplayID()) {
+                    config.width = mode.pixelWidth
+                    config.height = mode.pixelHeight
+                } else {
+                    // Match the main display's exact aspect ratio (even dimensions for H.264 yuv420p)
+                    // so ScreenCaptureKit never inserts pillarbox/letterbox margins that shift 0..1000 coordinates.
+                    let bounds = CGDisplayBounds(CGMainDisplayID())
+                    let aspect = (bounds.width > 0 && bounds.height > 0) ? (bounds.width / bounds.height) : (16.0 / 9.0)
+                    let w1080 = max(2, Int(round(1080.0 * aspect)) & ~1)
+                    if w1080 <= 1920 {
+                        config.width = w1080
+                        config.height = 1080
+                    } else {
+                        config.width = 1920
+                        config.height = max(2, Int(round(1920.0 / aspect)) & ~1)
+                    }
+                }
                 config.scalesToFit = true
                 config.showsCursor = true
                 try Task.checkCancellation()
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                let data = NSMutableData()
-                guard let dst = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
-                else { throw DesktopError("无法创建 JPEG 编码器") }
-                CGImageDestinationAddImage(dst, image, [kCGImageDestinationLossyCompressionQuality: 0.90] as CFDictionary)
-                guard CGImageDestinationFinalize(dst) else { throw DesktopError("窗口图像编码失败") }
-                self.result = .success(data.base64EncodedString(options: []))
-            } catch { self.result = .failure(error) }
+                self.imageResult = .success(image)
+            } catch { self.imageResult = .failure(error) }
             self.ready.signal()
         }
-        guard ready.wait(timeout: .now() + 3) == .success, let result else {
+        guard ready.wait(timeout: .now() + 3) == .success, let imageResult else {
             task.cancel()
             throw DesktopError("屏幕采集超时")
         }
-        return try result.get()
+        return try imageResult.get()
+    }
+
+    func frame(full: Bool) throws -> String {
+        let image = try cgImage(full: full)
+        let data = NSMutableData()
+        guard let dst = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
+        else { throw DesktopError("无法创建 JPEG 编码器") }
+        CGImageDestinationAddImage(dst, image, [kCGImageDestinationLossyCompressionQuality: 0.90] as CFDictionary)
+        guard CGImageDestinationFinalize(dst) else { throw DesktopError("窗口图像编码失败") }
+        return data.base64EncodedString(options: [])
     }
 }
 
@@ -67,42 +85,92 @@ private func read(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     return value
 }
 
+private let wokenLock = NSLock()
+private var wokenPids = Set<pid_t>()
+
+/// Enable lazy Chromium/Electron Accessibility trees once per target PID.
+private func wakeAccessibility(_ pid: pid_t, _ app: AXUIElement) {
+    wokenLock.lock()
+    let fresh = wokenPids.insert(pid).inserted
+    wokenLock.unlock()
+    guard fresh else { return }
+    _ = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+}
+
 /// The short control names that uia_inspector.py uses on Windows.
 private let kinds = ["AXButton": "Btn", "AXLink": "Link", "AXCheckBox": "Chk", "AXRadioButton": "Radio",
                      "AXPopUpButton": "Combo", "AXComboBox": "Combo", "AXTextField": "Input",
-                     "AXTextArea": "Input", "AXTab": "Tab", "AXMenuButton": "Menu"]
+                     "AXTextArea": "Input", "AXTab": "Tab", "AXMenuButton": "Menu", "AXMenuItem": "Menu"]
+
+private let batchAttrs: CFArray = [
+    kAXRoleAttribute,
+    kAXSubroleAttribute,
+    kAXEnabledAttribute,
+    kAXTitleAttribute,
+    kAXDescriptionAttribute,
+    kAXPlaceholderValueAttribute,
+    kAXIdentifierAttribute,
+    kAXPositionAttribute,
+    kAXSizeAttribute,
+    kAXChildrenAttribute,
+] as CFArray
+
+private func hasPressAction(_ el: AXUIElement) -> Bool {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(el, &names) == .success,
+          let list = names as? [String] else { return false }
+    return list.contains(kAXPressAction as String)
+}
 
 private func controls(_ root: AXUIElement, _ screen: CGRect) -> (items: [Object], complete: Bool) {
     var queue = [(el: root, page: false)], items = [Object](), index = 0
+    let maxItems = 80
+    let maxNodes = 1100
     let deadline = ContinuousClock.now + .milliseconds(350)
-    while index < queue.count && items.count < 60 && .now < deadline {
+    while index < queue.count && items.count < maxItems && .now < deadline {
         let (el, inPage) = queue[index]
         index += 1
-        AXUIElementSetMessagingTimeout(el, 0.08)
-        let role = read(el, kAXRoleAttribute) as? String ?? ""
+        AXUIElementSetMessagingTimeout(el, 0.06)
+        var rawValues: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(el, batchAttrs, [], &rawValues) == .success,
+              let arr = rawValues as? [AnyObject], arr.count >= 10 else { continue }
+        let role = arr[0] as? String ?? ""
         let page = inPage || role == "AXWebArea"
-        if let children = read(el, kAXChildrenAttribute) as? [AXUIElement] {
-            queue.append(contentsOf: children.prefix(max(0, 720 - queue.count)).map { ($0, page) })
+        if let children = arr[9] as? [AXUIElement], !children.isEmpty {
+            let room = max(0, maxNodes - queue.count)
+            if room > 0 {
+                queue.append(contentsOf: children.prefix(room).map { ($0, page) })
+            }
         }
-        guard let kind = kinds[role],
-              read(el, kAXSubroleAttribute) as? String != "AXSecureTextField",
-              read(el, kAXEnabledAttribute) as? Bool != false else { continue }
+        let kind: String
+        if let mapped = kinds[role] {
+            kind = mapped
+        } else if (role == "AXGroup" || role == "AXStaticText" || role == "AXCell") && hasPressAction(el) {
+            kind = "Btn"
+        } else {
+            continue
+        }
+        if (arr[1] as? String) == "AXSecureTextField" { continue }
+        if (arr[2] as? Bool) == false { continue }
         var pos = CGPoint.zero, size = CGSize.zero
-        guard let p = read(el, kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
-              let s = read(el, kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID(),
+        let p = arr[7] as CFTypeRef, s = arr[8] as CFTypeRef
+        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID(),
               AXValueGetValue(p as! AXValue, .cgPoint, &pos), AXValueGetValue(s as! AXValue, .cgSize, &size)
         else { continue }
         let box = CGRect(origin: pos, size: size)
-        guard !box.isEmpty, screen.contains(box) else { continue }
-        let name = [kAXTitleAttribute,kAXDescriptionAttribute,kAXPlaceholderValueAttribute]
-            .compactMap { read(el, $0) as? String }.first { !$0.isEmpty } ?? ""
+        guard !box.isEmpty, box.width >= 4, box.height >= 4, screen.contains(box) else { continue }
+        let name = [arr[3] as? String, arr[4] as? String, arr[5] as? String]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? ""
+        if name.isEmpty && kind == "Btn" && (role == "AXGroup" || role == "AXStaticText") { continue }
         items.append(["id": "u\(index)", "t": kind, "n": String(name.prefix(60)),
                       "doc": page && ["Input", "Combo"].contains(kind),
-                      "aid": String((read(el, kAXIdentifierAttribute) as? String ?? "").prefix(48)),
+                      "aid": String((arr[6] as? String ?? "").prefix(48)),
                       "x": Int(1000 * (box.midX - screen.minX) / screen.width),
                       "y": Int(1000 * (box.midY - screen.minY) / screen.height)])
     }
-    return (items, index == queue.count && queue.count < 720)
+    return (items, index == queue.count && queue.count < maxNodes)
 }
 
 private func context(_ inspect: Bool) -> Object {
@@ -116,6 +184,7 @@ private func context(_ inspect: Bool) -> Object {
     if pid > 0 && pid != getpid() && AXIsProcessTrusted() {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
+        wakeAccessibility(pid, app)
         if let raw = read(app, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() {
             let window = raw as! AXUIElement
             AXUIElementSetMessagingTimeout(window, 0.1)
@@ -214,6 +283,75 @@ private func recognize(_ encoded: String) throws -> [Object] {
     }
 }
 
+private func normText(_ raw: String) -> String {
+    let scalars = raw.lowercased().unicodeScalars.filter {
+        CharacterSet.alphanumerics.contains($0) || ($0.value >= 0x4E00 && $0.value <= 0x9FFF)
+    }
+    return String(String.UnicodeScalarView(scalars))
+}
+
+/// Crop a local Retina region around normalized (nx, ny) and snap to exact Vision OCR text center.
+private func roiSnap(label: String, nx: Int, ny: Int) -> [Int]? {
+    let target = normText(label)
+    guard !target.isEmpty, target.count <= 40 else { return nil }
+    guard let fullImg = try? Capture().cgImage(full: true) else { return nil }
+    let imgW = CGFloat(fullImg.width), imgH = CGFloat(fullImg.height)
+    guard imgW > 0, imgH > 0 else { return nil }
+
+    let cx = CGFloat(max(0, min(1000, nx))) / 1000.0 * imgW
+    let cy = CGFloat(max(0, min(1000, ny))) / 1000.0 * imgH
+    let halfW = imgW * 0.15
+    let halfH = imgH * 0.13
+    let rx = max(0, cx - halfW)
+    let ry = max(0, cy - halfH)
+    let rw = min(imgW - rx, halfW * 2)
+    let rh = min(imgH - ry, halfH * 2)
+    guard rw >= 32, rh >= 32 else { return nil }
+    let cropRect = CGRect(x: rx, y: ry, width: rw, height: rh).integral
+    guard let crop = fullImg.cropping(to: cropRect) else { return nil }
+
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .accurate
+    req.recognitionLanguages = ["zh-Hans", "en-US"]
+    req.usesLanguageCorrection = false
+    do {
+        try VNImageRequestHandler(cgImage: crop).perform([req])
+    } catch { return nil }
+
+    var bestExact: (dist: Double, x: Int, y: Int)?
+    var bestSub: (dist: Double, x: Int, y: Int)?
+
+    for obs in req.results ?? [] {
+        guard let cand = obs.topCandidates(1).first else { continue }
+        let lineNorm = normText(cand.string)
+        guard !lineNorm.isEmpty else { continue }
+        let isExact = lineNorm == target
+        let isSub = !isExact && (lineNorm.contains(target) || (target.count >= 2 && target.contains(lineNorm)))
+        guard isExact || isSub else { continue }
+
+        var box = obs.boundingBox
+        if isSub, let range = cand.string.range(of: label, options: [.caseInsensitive, .diacriticInsensitive]),
+           let subBox = try? cand.boundingBox(for: range)?.boundingBox {
+            box = subBox
+        }
+        // Vision box is normalized bottom-left inside cropRect -> map back to full-screen top-left 0..1000
+        let absX = cropRect.minX + box.midX * cropRect.width
+        let absY = cropRect.minY + (1.0 - box.midY) * cropRect.height
+        let outX = max(0, min(1000, Int(round(absX * 1000.0 / imgW))))
+        let outY = max(0, min(1000, Int(round(absY * 1000.0 / imgH))))
+        let dist = hypot(Double(outX - nx), Double(outY - ny))
+        if isExact {
+            if bestExact == nil || dist < bestExact!.dist { bestExact = (dist, outX, outY) }
+        } else {
+            if bestSub == nil || dist < bestSub!.dist { bestSub = (dist, outX, outY) }
+        }
+    }
+    if let hit = bestExact ?? bestSub {
+        return [hit.x, hit.y]
+    }
+    return nil
+}
+
 private func installedApps() -> [[String]] {
     let files = FileManager.default
     return ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
@@ -249,6 +387,14 @@ private func request(_ args: Object) throws -> Any {
     if cmd == "owner" { return clickOwner(CGPoint(x: args["x"] as? Int ?? 0, y: args["y"] as? Int ?? 0)) }
     if cmd == "window_op" { try windowOp(args["op"] as? String ?? ""); return true }
     if cmd == "ocr" { return try recognize(args["image"] as? String ?? "") }
+    if cmd == "roiSnap" {
+        if let hit = roiSnap(label: args["label"] as? String ?? "",
+                             nx: args["x"] as? Int ?? 0,
+                             ny: args["y"] as? Int ?? 0) {
+            return hit
+        }
+        return NSNull()
+    }
     if cmd == "apps" { return installedApps() }
     if cmd == "dismiss" {
         // NSApp.deactivate() leaves this app frontmost. Activate the owner of the window behind it.
