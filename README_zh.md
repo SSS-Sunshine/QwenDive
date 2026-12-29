@@ -23,17 +23,14 @@
 
 [查看讲解卡片](assets/callout_preview.png) · [架构与实测数据](docs/ARCHITECTURE.md) · [多路并发全双工架构](docs/FULL_DUPLEX.md) · [连续键鼠与拖拽协议](docs/INPUT.md) · [MIT 许可](LICENSE)
 
-## [v0.3.1](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.1) 最新更新
+## [v0.4.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.4.0) 最新更新
 
-- **长程与「另存为」复杂任务全链路可靠性修复（响应 Issue #7）**：
-  - **标准系统对话框 UIA 优先定位**：`client/uia_inspector.py` 新增 `TreeItem`（`50024`，如左侧栏「桌面」）与 `SplitBtn`（`50031`），并在文件列表过长时优先保留对话框核心按钮与输入框；`click_text` 与 `desktop_policy` 统一支持 Win32 加速键归一化（`保存(S)` ↔ `保存(&S)` ↔ `保存`），且 OCR 未命中时改为可恢复重试而非直接中止整轮任务。
-  - **高危状态切换后强制再观察**：`bind_actions` 在 `Ctrl+S` / `Ctrl+Shift+S` / `Alt+F4` / `Delete` / `window_op(close)` 后强制截断批次并要求刷新画面，配合全新 `[WIN_SKILL:EDITOR]` 与 `[WIN_SKILL:FILE_DIALOG]` 技能卡，避免记事本恢复旧标签页时静默覆盖已有文件。
-  - **确定性文件落盘核验 + 保存框路径展开**：新增只读 `system_op(check_file)` 并在保存类任务 `done=True` 时自动核验真实磁盘落盘（未落盘直接拦截纠偏）；保存框内输入的 `%USERPROFILE%` / `%DESKTOP%` / `~/Desktop` 自动展开为真实桌面绝对路径。
-  - **可配置推理思考档位**：通过 `.env` 支持 `QWENDIVE_REASONING_EFFORT=none|auto|low|medium|high`、`QWENDIVE_COMPLEX_REASONING_EFFORT` 与 `QWENDIVE_THINKING_MAX_TOKENS`（`auto` 模式下简单指令保持极速，复杂保存/纠偏步自动升档）。
-  - **真机回归验证**：在默认极速 `none` 模式下完成 Issue #7 同款 Windows 11 记事本另存为桌面端到端实测（首动作 `2.40s`、零旧文件覆盖、UIA 直击 `保存(S)`、真实文件核验落盘）。
-- **三端生态拓展（PR #4 & PR #9）**：合并 macOS Apple Silicon 本地模型一体模式（`--local` 拉起本机 `llama.cpp` + 网关，见 [`macos/qt/README_zh.md`](macos/qt/README_zh.md)）以及 Ubuntu X11 桌面客户端适配（`client/linux_x11.py`、AT-SPI2、`bwrap` 子任务隔离与 `client/start_qwendive_ubuntu.sh`）。**全仓 207 项自动化测试通过。**
+- **内置 PyQt5 可视化配置中心（告别手改 `.env`，响应 Issue #5）**：新增 `client/settings_ui.py`、`client/env_config.py` 与一键入口 `client/open_settings.bat`（亦可在托盘右键 / 悬浮球菜单 / 控制台打开），内置阿里百炼（零显卡）、OpenAI 兼容 API、远端 GPU 服务器 3 套预设，支持中文实时校验防写坏、密文显隐与随机密钥生成、异步「🔍 测试连接」、保留注释的无损原子写回与客户端热更新。
+- **可插拔端侧 ASR / VAD 后端（PR #12，关闭 Issue #8）**：解耦语音前端为 `client/asr_backends.py` 与 `client/vad_backends.py`，通过 `.env` 一键切换 `sherpa`（默认 0 显存离线）、`faster-whisper`、`qwen3-asr`（0.6B/1.7B 中英混说最强）、`cloud`（复用 `QWENDIVE_API_KEY` 直连 OpenAI/DashScope `/audio/transcriptions`）及 `funasr`/`firered` 预留位；VAD 支持 `silero` / `energy` 切换与灵敏度调参。
+- **服务端神经语音 TTS 播放闭环（PR #11，关闭 Issue #10）**：客户端接入 `tts_audio`（WAV / MP3）解码与共享队列打断回放，CPU 网关模式下支持按需启用服务端 MeloTTS / Edge Neural TTS（`QWENDIVE_TTS_ENGINE=local|edge`，默认仍保持零外网延迟的 `client_sapi`）。
+- **macOS Apple Silicon 速度与精度全面升级（PR #13 & PR #14）**：支持 `--local` 复用本机 oMLX / `mlx-vlm` / LM Studio OpenAI 兼容视觉服务、可配置截图缩图（`QWENDIVE_LOCAL_IMAGE_MAX_SIDE=1280`，单步推理提速 ~2.7x）与单 GPU 并发锁；修复 16:10 MacBook 屏幕 `ScreenCaptureKit` 白边导致的 ~13% 水平点击偏移，新增单次批量 IPC 拉取 AX 控件树 + Chrome/Electron 无障碍唤醒、DOM-first 纯文本快路径与 Retina ROI OCR 精修。**全仓 235 项自动化测试（含 19 项 macOS 本地/精度测试）全通过。**
 
-> 历史版本：[v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0)（零显卡阿里百炼/OpenAI 云端 API、自适应目标框红圈与动作后视觉自检） · [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)（自动 8 路全双工与 Windows 专家级语义接口）。
+> 历史版本：[v0.3.1](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.1)（另存为与长程可靠性加固、macOS 本地一体模式与 Ubuntu X11 客户端） · [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0)（零显卡云端 API、自适应红圈与视觉自检） · [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)（8 路全双工与 Windows 语义接口）。
 
 ## 实测表现
 
