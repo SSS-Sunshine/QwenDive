@@ -208,9 +208,12 @@ class H264LiveDecoder:
 def _ensure_voice_models() -> tuple[SenseVoiceASR | None, DualStreamingTTS | None]:
     global _asr, _tts
     if CPU_GATEWAY_ONLY:
-        # QwenDive v5.0 Lean 2-GPU Architecture: ASR + VAD + Voiceprint run on laptop edge (~20 ms)!
-        # Gateway uses 0 MiB GPU so ONLY GPU 6+7 (Qwen4-35B-A3B-FP8) are occupied!
-        return None, None
+        # ASR + VAD + Voiceprint run on laptop edge (~20 ms). But MeloTTS (sherpa-onnx) is
+        # pure CPU — it needs no GPU — so still create it here; this feeds the native
+        # server-side tts_audio path that the client otherwise never receives in lean mode.
+        if _tts is None:
+            _tts = DualStreamingTTS()
+        return None, _tts
     if _asr is None:
         _asr = SenseVoiceASR()
     if _tts is None:
@@ -946,7 +949,10 @@ class NativeSkydiveSession:
         self.safety_mode: str = "smart"  # "smart" (sensitive-only) | "strict" (every batch) | "auto"
         self.listen_mode: str = "smart"  # "smart" (selective addressee gate!) | "wake" (wake-word) | "always"
         self.annotate_only: bool = False
-        self.tts_engine: str = "client_sapi"  # Instant crystal-clear native Windows TTS (<20ms, zero garble!)
+        # Default to instant offline client speech ("client_sapi"); opt in to server-side MeloTTS / Edge neural
+        # via QWENDIVE_TTS_ENGINE=local|edge (or runtime WS `config` message) so servers without MeloTTS weights
+        # never silently block on outbound Edge TTS network calls.
+        self.tts_engine: str = os.environ.get("QWENDIVE_TTS_ENGINE", "client_sapi").strip().lower() or "client_sapi"
         self.voice_key: str = "xiaoxiao"
         self.ptt_active: bool = False
         self.last_addressed_ts: float = 0.0
@@ -1022,7 +1028,11 @@ class NativeSkydiveSession:
                 }
             )
         else:
-            self.vad.set_ai_speaking(False, tail_cooldown_s=0.1)
+            if self.vad is not None:
+                self.vad.set_ai_speaking(False, tail_cooldown_s=0.1)
+            # Server TTS produced nothing — fall back to client speak_text so we're never silent.
+            if turn_id == self.turn_id:
+                await self.send_json({"type": "speak_text", "turn_id": turn_id, "text": clean_txt, "utt_id": self.current_utt_id})
 
     def apply_binary_keyframe(self, payload: bytes) -> None:
         """Apply raw binary Full-HD keyframe (0x01 + <HH w,h + JPEG bytes) — ZERO Base64!"""
