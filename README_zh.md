@@ -25,15 +25,30 @@
 
 ## 免费试用与开源交流群（下载即用）
 
-想零配置直接体验 **QwenDive (千跃)**？直接前往 [**GitHub Releases (`v0.5.0`)**](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) 下载对应系统安装包（免装 Python、内置端侧语音识别模型与 FFmpeg），首次打开填入体验码即可直连官方托管的 Qwen4-35B-A3B 体验服（也可以点击弹窗左下角「⚙️ 高级配置」切换为你自己的阿里百炼 API Key 或本地服务器）。
+想零配置直接体验 **QwenDive (千跃)**？前往 [**GitHub Releases (`v0.5.0`)**](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) 下载对应系统安装包（免装 Python、内置端侧语音识别模型与 FFmpeg），首次打开粘贴下方任意一个**公开定期体验码**即可直连官方托管的 `Qwen4-35B-A3B` 体验服（也可以点击弹窗左下角「⚙️ 高级配置」切换为你自己的阿里百炼 API Key 或本地服务器）。
 
 - **Windows 10/11 (x64)**：下载 `QwenDive-Beta-Setup-Win64.exe` 双击一路下一步安装（免管理员权限），或下载便携版 `QwenDive-Beta-Win64.zip` 解压双击 `QwenDive.exe`。
-- **Ubuntu (x64, X11)**：下载 `qwendive-beta_0.5.0_amd64.deb` 执行 `sudo apt install ./qwendive-beta_0.5.0_amd64.deb`，或下载 `QwenDive-Beta-Ubuntu-x64.tar.gz` 解压运行 `./install.sh`。
-- **macOS 14+ (Apple Silicon)**：详见下方 Releases 页面与 [macOS 客户端说明](macos/qt/README_zh.md)（支持通过 `scripts/build_beta_macos.sh` 构建独立 `.dmg`）。
+- **Ubuntu (x64, X11)**：下载 `qwendive-beta_0.5.0_amd64.deb` 执行 `sudo apt install ./qwendive-beta_0.5.0_amd64.deb`。
+- **macOS 14+ (Apple Silicon)**：详见 Releases 页面与 [macOS 客户端说明](macos/qt/README_zh.md)（支持通过 `scripts/build_beta_macos.sh` 构建独立 `.dmg`）。
 
-> **🎁 进群领取体验码 / 交流反馈**：欢迎加入 **QwenDive 开源试用交流 QQ 群：`1135886453`**（扫码或搜群号加入）：
+### 🎫 公开定期体验码（本批有效期至 `2027-01-13`，有效期内不限量）
+
+> 定期轮换更新，每码支持 4 台设备同时在线、3 路并发；若某个码当前在线已满，任换下方另一个即可：
 >
-> <p align="center"><img src="assets/qq-group-qr.jpg" width="240" alt="QwenDive 开源试用交流 QQ 群 1135886453"></p>
+> | 编号 | 公开体验码（复制粘贴到激活窗即可） | 有效期 | 额度 |
+> | :--- | :--- | :---: | :---: |
+> | `pub-01` | `qd-pub-bJJ3zRBIxBOXnNEP` | `2027-01-13` | 有效期内不限量 |
+> | `pub-02` | `qd-pub-At-V8pXlY9vmaZre` | `2027-01-13` | 有效期内不限量 |
+> | `pub-03` | `qd-pub-x_ZrSBxvtRUll4FR` | `2027-01-13` | 有效期内不限量 |
+> | `pub-04` | `qd-pub-ZHlwkoC7_Sf-z65Y` | `2027-01-13` | 有效期内不限量 |
+> | `pub-05` | `qd-pub-QQkUKOs_2Ucskeqk` | `2027-01-13` | 有效期内不限量 |
+
+### ✉️ 续期申请与开源交流群
+
+- **到期继续使用 / 申请个人专属体验码 / 合作反馈**：欢迎发送邮件至 **[yangguang.sun@outlook.com](mailto:yangguang.sun@outlook.com)**（建议标题注明 `[QwenDive 试用申请]`）；
+- **开源试用交流 QQ 群：`1135886453`**（扫码或搜群号加入，群内也会定期更新体验码与新版动态）：
+
+<p align="center"><img src="assets/qq-group-qr.jpg" width="240" alt="QwenDive 开源试用交流 QQ 群 1135886453"></p>
 
 ## [v0.5.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) 最新更新
 

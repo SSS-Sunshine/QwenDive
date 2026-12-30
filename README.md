@@ -25,15 +25,30 @@
 
 ## Free Beta Trial & Community Group (Zero-Setup Installers)
 
-Want to try **QwenDive** without installing Python or renting a GPU? Download the pre-packaged installer from [**GitHub Releases (`v0.5.0`)**](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) (bundles an isolated Python 3.11 runtime, on-device SenseVoice/Silero ONNX models, and FFmpeg) and paste a trial invite code on first launch — or click **⚙️ Advanced Settings** to use your own Alibaba Cloud DashScope / OpenAI-compatible API key.
+Want to try **QwenDive** without installing Python or renting a GPU? Download the pre-packaged installer from [**GitHub Releases (`v0.5.0`)**](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) (bundles an isolated Python 3.11 runtime, on-device SenseVoice/Silero ONNX models, and FFmpeg) and paste any **public rotating trial code** below on first launch — or click **⚙️ Advanced Settings** to use your own Alibaba Cloud DashScope / OpenAI-compatible API key.
 
 - **Windows 10/11 (x64)**: Download `QwenDive-Beta-Setup-Win64.exe` (single-file wizard, no admin UAC required) or portable `QwenDive-Beta-Win64.zip` (unzip & run `QwenDive.exe`).
-- **Ubuntu (x64, X11)**: Download `qwendive-beta_0.5.0_amd64.deb` (`sudo apt install ./qwendive-beta_0.5.0_amd64.deb`) or portable `QwenDive-Beta-Ubuntu-x64.tar.gz` (`./install.sh`).
+- **Ubuntu (x64, X11)**: Download `qwendive-beta_0.5.0_amd64.deb` (`sudo apt install ./qwendive-beta_0.5.0_amd64.deb`).
 - **macOS 14+ (Apple Silicon)**: See the Releases page and [macOS guide](macos/qt/README.md) (standalone `.dmg` builder in `scripts/build_beta_macos.sh`).
 
-> **🎁 Join the QQ Community Group for Trial Invite Codes & Feedback**: **QQ Group `1135886453`**
+### 🎫 Public Rotating Trial Codes (Valid until `2027-01-13`, Unlimited Usage)
+
+> Codes rotate periodically; each code supports up to 4 concurrent devices and 3 parallel lanes. If one code's slots are full, try another below:
 >
-> <p align="center"><img src="assets/qq-group-qr.jpg" width="240" alt="QwenDive Open-Source Trial QQ Group 1135886453"></p>
+> | Slot | Public Trial Code | Valid Until | Quota |
+> | :--- | :--- | :---: | :---: |
+> | `pub-01` | `qd-pub-bJJ3zRBIxBOXnNEP` | `2027-01-13` | Unlimited during trial |
+> | `pub-02` | `qd-pub-At-V8pXlY9vmaZre` | `2027-01-13` | Unlimited during trial |
+> | `pub-03` | `qd-pub-x_ZrSBxvtRUll4FR` | `2027-01-13` | Unlimited during trial |
+> | `pub-04` | `qd-pub-ZHlwkoC7_Sf-z65Y` | `2027-01-13` | Unlimited during trial |
+> | `pub-05` | `qd-pub-QQkUKOs_2Ucskeqk` | `2027-01-13` | Unlimited during trial |
+
+### ✉️ Continue Using / Contact & Community
+
+- **Renewals, personal invite codes, or feedback**: email **[yangguang.sun@outlook.com](mailto:yangguang.sun@outlook.com)** (subject: `[QwenDive Trial]`);
+- **QQ Community Group**: **`1135886453`** (scan or search the group number for updated trial codes and feedback):
+
+<p align="center"><img src="assets/qq-group-qr.jpg" width="240" alt="QwenDive Open-Source Trial QQ Group 1135886453"></p>
 
 ## What's New in [v0.5.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0)
 
