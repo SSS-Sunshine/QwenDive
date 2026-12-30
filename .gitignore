@@ -28,11 +28,15 @@ client/models/*.tar.bz2
 client/models/sense-voice-int8/
 models/
 
-# Local user runtime data (memory DB, thumbnails, personal voiceprint)
+# Local user runtime data (memory DB, thumbnails, personal voiceprint, server telemetry)
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+*.jsonl
 *.npy
+data/telemetry/
 logs/
 *.log
 

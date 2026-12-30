@@ -33,7 +33,7 @@ import numpy as np
 from PIL import Image
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 if __package__:
     from .desktop_policy import (
@@ -82,6 +82,9 @@ if __package__:
     )
     from .windows_skills import build_windows_skill_hint
     from .access_control import AccessController, AuthPrincipal, AuthResult
+    from .telemetry import TelemetryStore
+    from .pain_miner import mine_pain_points
+    from .monitor_ui import MONITOR_HTML
 else:
     import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -131,6 +134,9 @@ else:
     )
     from windows_skills import build_windows_skill_hint
     from access_control import AccessController, AuthPrincipal, AuthResult
+    from telemetry import TelemetryStore
+    from pain_miner import mine_pain_points
+    from monitor_ui import MONITOR_HTML
 
 from client.stop_intent import is_stop_intent
 
@@ -167,6 +173,7 @@ _access = AccessController(
     invite_file=INVITE_FILE,
     max_concurrent_sessions=MAX_CONCURRENT_SESSIONS,
 )
+_telemetry = TelemetryStore()
 _vlm_loop_sems: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 _vlm_inflight_state = {"count": 0}
 
@@ -276,6 +283,7 @@ async def on_startup() -> None:
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
     await _http.aclose()
+    _telemetry.close()
 
 
 def _extract_json_object(raw: str) -> dict[str, Any] | None:
@@ -965,10 +973,11 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.4.0",
+            "version": "5.5.0",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
+            "telemetry_enabled": _telemetry.enabled,
             "reasoning_effort": REASONING_EFFORT,
             "complex_reasoning_effort": COMPLEX_REASONING_EFFORT,
             "reasoning_requested": REASONING_EFFORT != "none",
@@ -1106,6 +1115,106 @@ async def api_admin_revoke_invite(request: Request):
     return JSONResponse({"ok": True, "revoked": revoked})
 
 
+@app.get("/admin/monitor")
+async def admin_monitor_page():
+    """Serve dark-mode live Admin Monitoring & Pain-Point Mining dashboard (API calls require Admin Bearer)."""
+    return HTMLResponse(content=MONITOR_HTML)
+
+
+@app.get("/api/admin/telemetry/summary")
+async def api_admin_telemetry_summary(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        hours = max(0.25, min(720.0, float(request.query_params.get("hours", "24"))))
+    except ValueError:
+        hours = 24.0
+    return JSONResponse({"ok": True, **_telemetry.summary(hours=hours)})
+
+
+@app.get("/api/admin/telemetry/events")
+async def api_admin_telemetry_events(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        hours = max(0.25, min(720.0, float(request.query_params.get("hours", "24"))))
+    except ValueError:
+        hours = 24.0
+    try:
+        limit = max(1, min(500, int(request.query_params.get("limit", "200"))))
+    except ValueError:
+        limit = 200
+    events = _telemetry.query_events(
+        hours=hours,
+        user=request.query_params.get("user", "").strip(),
+        session_id=request.query_params.get("session_id", "").strip(),
+        event_type=request.query_params.get("event_type", "").strip(),
+        pain_only=request.query_params.get("pain_only", "0") == "1",
+        q=request.query_params.get("q", "").strip(),
+        limit=limit,
+    )
+    return JSONResponse({"ok": True, "events": events})
+
+
+@app.get("/api/admin/telemetry/sessions")
+async def api_admin_telemetry_sessions(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        hours = max(0.25, min(720.0, float(request.query_params.get("hours", "24"))))
+    except ValueError:
+        hours = 24.0
+    try:
+        limit = max(1, min(200, int(request.query_params.get("limit", "60"))))
+    except ValueError:
+        limit = 60
+    return JSONResponse({"ok": True, "sessions": _telemetry.list_sessions(hours=hours, limit=limit)})
+
+
+@app.get("/api/admin/telemetry/session/{session_id}")
+async def api_admin_telemetry_session_detail(session_id: str, request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    return JSONResponse({"ok": True, "session_id": session_id, "events": _telemetry.get_session_timeline(session_id)})
+
+
+@app.get("/api/admin/telemetry/reports")
+async def api_admin_telemetry_reports(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        limit = max(1, min(30, int(request.query_params.get("limit", "10"))))
+    except ValueError:
+        limit = 10
+    return JSONResponse({"ok": True, "reports": _telemetry.list_reports(limit=limit)})
+
+
+@app.post("/api/admin/telemetry/analyze")
+async def api_admin_telemetry_analyze(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+        hours = max(0.25, min(720.0, float((body or {}).get("hours", 24.0))))
+    except Exception:
+        hours = 24.0
+    rep = await asyncio.to_thread(
+        mine_pain_points,
+        _telemetry,
+        hours=hours,
+        vlm_url=SYSTEM2_VLLM_URL,
+        model_name=SYSTEM2_MODEL,
+        api_key=SYSTEM2_API_KEY,
+    )
+    return JSONResponse({"ok": True, "report": rep})
+
+
 class NativeSkydiveSession:
     """Unified Full-Duplex Native Windows Desktop Skydive Session (Voice + Vision + Direct OS Actions)."""
 
@@ -1165,6 +1274,21 @@ class NativeSkydiveSession:
         self.owner_token_hash: str = ""
         self.session_id: str = ""
         self.last_activity_ts: float = time.perf_counter()
+
+    def _log_telemetry(self, event_type: str, **kwargs: Any) -> None:
+        if not _telemetry.enabled:
+            return
+        try:
+            ctx = self.win_ctx or {}
+            p = self.principal
+            kwargs.setdefault("session_id", self.session_id or "")
+            kwargs.setdefault("user_id", p.user_id if p is not None else "anonymous")
+            kwargs.setdefault("user_label", p.label if p is not None else "unknown")
+            kwargs.setdefault("foreground_app", str(ctx.get("foreground_app") or ""))
+            kwargs.setdefault("foreground_title", str(ctx.get("foreground_title") or ""))
+            _telemetry.record(event_type, **kwargs)
+        except Exception:
+            pass
 
     async def send_json(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -1501,6 +1625,19 @@ class NativeSkydiveSession:
             if self.live_steering:
                 continue  # Discard a stale plan if the user corrected us during inference.
             if plan is None or turn_id != self.turn_id:
+                if plan is None and turn_id == self.turn_id:
+                    self._log_telemetry(
+                        "parse_fail",
+                        turn_id=turn_id,
+                        step=step,
+                        track=track,
+                        asr_text=user_text,
+                        exec_ok=False,
+                        exec_error="模型输出未能解析为有效动作JSON",
+                        llm_ms=plan_ms,
+                        frame_ms=frame_ms,
+                        uia_count=len(ctx.get("uia") or []),
+                    )
                 await self.speak(turn_id, "这步没解析出来，你可以换种说法告诉我。")
                 return
 
@@ -1512,6 +1649,16 @@ class NativeSkydiveSession:
                 print(
                     f"[IGNORED-L3] track={track} llm={plan_ms:.0f}ms reason={reason!r} rms={rms_peak} text={user_text!r}",
                     flush=True,
+                )
+                self._log_telemetry(
+                    "ignored",
+                    turn_id=turn_id,
+                    step=step,
+                    track=track,
+                    asr_text=user_text,
+                    reply_text=reason,
+                    llm_ms=plan_ms,
+                    vp_zone=voiceprint_zone,
                 )
                 await self.send_json({"type": "ignored", "text": user_text, "reason": reason, "llm_ms": round(plan_ms, 1)})
                 return
@@ -1708,6 +1855,22 @@ class NativeSkydiveSession:
                     f"[TURN {turn_id}.{step} {track.upper()}] frame={frame_ms:.0f}ms llm={plan_ms:.0f}ms exec={exec_ms:.0f}ms uia={len(ctx.get('uia') or [])} done={done} h264_rx={self.h264_frames_rx} err={self.h264_dec.decode_errors} req={user_text!r}",
                     flush=True,
                 )
+                self._log_telemetry(
+                    "turn_step",
+                    turn_id=turn_id,
+                    step=step,
+                    track=track,
+                    asr_text=user_text,
+                    actions=[{k: a.get(k) for k in ("act", "label", "app", "op", "text", "key", "x", "y") if a.get(k) is not None} for a in exec_actions[:6]],
+                    reply_text=explain_txt or speak_txt,
+                    done=bool(done),
+                    exec_ok=bool(res.get("ok")),
+                    exec_error=str(res.get("error") or ""),
+                    llm_ms=plan_ms,
+                    exec_ms=exec_ms,
+                    frame_ms=frame_ms,
+                    uia_count=len(ctx.get("uia") or []),
+                )
                 if res.get("image_b64"):
                     self.latest_frame_b64 = res["image_b64"]
                     self.canvas_ts = time.perf_counter()
@@ -1830,6 +1993,15 @@ class NativeSkydiveSession:
                             sz = int(art.get("size") or 0)
                             self.history.append(f"ArtifactVerify Step {step}: FOUND {art_path} ({sz}B)")
                             print(f"[ARTIFACT-VERIFY {turn_id}.{step}] FOUND path={art_path!r} size={sz}", flush=True)
+                            self._log_telemetry(
+                                "self_verify",
+                                turn_id=turn_id,
+                                step=step,
+                                track=track,
+                                asr_text=user_text,
+                                self_verify_ok=True,
+                                self_verify_msg=f"ARTIFACT FOUND {art_path} ({sz}B)",
+                            )
                             if not speak_txt:
                                 speak_txt = f"已保存并确认 {expected_artifact['filename']} 已落盘。"
                         elif artifact_verify_retries < 2 and step < 9:
@@ -1843,6 +2015,15 @@ class NativeSkydiveSession:
                             )
                             self.history.append(f"ArtifactVerify Step {step}: MISSING {expected_artifact['filename']} -> retrying")
                             print(f"[ARTIFACT-VERIFY {turn_id}.{step}] MISSING path={art_path!r} retry={artifact_verify_retries}", flush=True)
+                            self._log_telemetry(
+                                "self_verify",
+                                turn_id=turn_id,
+                                step=step,
+                                track=track,
+                                asr_text=user_text,
+                                self_verify_ok=False,
+                                self_verify_msg=f"ARTIFACT MISSING {art_path}",
+                            )
                             continue
                         else:
                             await self.send_json({"type": "quality_event", "outcome": "unverified"})
@@ -1869,6 +2050,15 @@ class NativeSkydiveSession:
                     if v_frame and turn_id == self.turn_id and not self.live_steering:
                         v_ok, v_msg = await _verify_screen(v_frame, "desktop", user_text)
                         print(f"[SELF-VERIFY {turn_id}.{step}] ok={v_ok} msg={v_msg!r}", flush=True)
+                        self._log_telemetry(
+                            "self_verify",
+                            turn_id=turn_id,
+                            step=step,
+                            track=track,
+                            asr_text=user_text,
+                            self_verify_ok=bool(v_ok),
+                            self_verify_msg=str(v_msg or ""),
+                        )
                         if v_ok:
                             verified_this_turn = True
                         elif self_verify_retries < 1 and step < 9:
@@ -1889,6 +2079,18 @@ class NativeSkydiveSession:
                     f"[TURN {turn_id}.{step} {track.upper()}] frame={frame_ms:.0f}ms llm={plan_ms:.0f}ms qa_or_callout h264_rx={self.h264_frames_rx} err={self.h264_dec.decode_errors} req={user_text!r}",
                     flush=True,
                 )
+                self._log_telemetry(
+                    "turn_step",
+                    turn_id=turn_id,
+                    step=step,
+                    track=track,
+                    asr_text=user_text,
+                    reply_text=explain_txt or speak_txt,
+                    done=True,
+                    llm_ms=plan_ms,
+                    frame_ms=frame_ms,
+                    uia_count=len(ctx.get("uia") or []),
+                )
 
             if done or not exec_actions:
                 if speak_txt or explain_txt:
@@ -1900,6 +2102,7 @@ class NativeSkydiveSession:
                 break
             await asyncio.sleep(0.20)
         else:
+            self._log_telemetry("step_limit_stop", turn_id=turn_id, step=10, track="plan", asr_text=user_text, done=False, exec_ok=False, exec_error="超过最大步数暂停")
             await self.send_json({"type": "quality_event", "outcome": "unverified"})
             await self.speak(turn_id, "步骤有点多，我先停一下，你可以直接告诉我接下来做什么。")
             return
@@ -2097,6 +2300,14 @@ class NativeSkydiveSession:
             reason = str(plan.get("reason") or "非对QwenDive说话")[:24]
             self.recent_overheard.append(f"[旁白:{reason}] {user_text}")
             self.recent_overheard = self.recent_overheard[-6:]
+            self._log_telemetry(
+                "ignored",
+                track=track,
+                asr_text=user_text,
+                reply_text=reason,
+                llm_ms=plan_ms,
+                vp_zone=item.get("voiceprint_zone", "owner"),
+            )
             await self.send_json({"type": "ignored", "text": user_text, "reason": reason, "llm_ms": round(plan_ms, 1)})
             return
 
@@ -2163,6 +2374,14 @@ class NativeSkydiveSession:
             f"[QA-LANE {lane.lane_id} {track.upper()}] llm={plan_ms:.0f}ms active_lanes={self.lanes.active_count}/{self.lanes.max_lanes} req={user_text!r}",
             flush=True,
         )
+        self._log_telemetry(
+            "qa_lane",
+            track=track,
+            asr_text=user_text,
+            reply_text=body_txt or speak_txt,
+            done=True,
+            llm_ms=plan_ms,
+        )
 
     async def dispatch_utterance(
         self,
@@ -2227,6 +2446,7 @@ class NativeSkydiveSession:
                 self.recent_overheard.append(f"[旁白:{reason}] {clean}")
                 self.recent_overheard = self.recent_overheard[-6:]
                 print(f"[IGNORED-L2] reason={reason!r} rms={rms_peak} text={clean!r}", flush=True)
+                self._log_telemetry("ignored", track="l2", asr_text=clean, reply_text=reason, vp_zone=voiceprint_zone)
                 await self.send_json({"type": "ignored", "text": clean, "reason": reason, "llm_ms": 0.0})
                 return
             force_addr = dec == "pass"
@@ -2260,6 +2480,7 @@ class NativeSkydiveSession:
             self.live_steering.append(clean)
             self.live_steering = self.live_steering[-4:]
             self.shared_ctx.record_user("user", "correction", clean)
+            self._log_telemetry("live_steering", asr_text=clean, vp_zone=voiceprint_zone)
             for rid in list(self.pending_exec):
                 await self.send_json({"type": "cancel_batch", "req_id": rid})
             await self.send_json({"type": "steering_ack", "text": clean})
@@ -2442,6 +2663,7 @@ async def ws_skydive_native(ws: WebSocket):
         f"[SESSION-OPEN] user={principal.label}({principal.role}) sid={sid} active={len(_native_sessions)}/{_access.max_concurrent_sessions}",
         flush=True,
     )
+    sess._log_telemetry("session_open", reply_text=f"role={principal.role} max_lanes={sess.lanes.max_lanes}")
     await sess.send_json(
         {
             "type": "ready",
@@ -2582,6 +2804,15 @@ async def ws_skydive_native(ws: WebSocket):
                         f"[EDGE-ASR] {data.get('asr_ms', 0)}ms vp={data.get('voiceprint_zone')}({data.get('voiceprint_score')}) aed={data.get('aed_tags')} ink={bool(data.get('draw_overlay_b64'))} text={ut!r}",
                         flush=True,
                     )
+                    sess._log_telemetry(
+                        "asr",
+                        asr_text=ut,
+                        asr_ms=float(data.get("asr_ms", 0.0)),
+                        vp_zone=str(data.get("voiceprint_zone", "owner")),
+                        vp_score=data.get("voiceprint_score"),
+                        aed_tags=data.get("aed_tags"),
+                        ink=bool(data.get("draw_overlay_b64")),
+                    )
                     await sess.dispatch_utterance(
                         ut,
                         asr_ms=float(data.get("asr_ms", 0.0)),
@@ -2630,6 +2861,7 @@ async def ws_skydive_native(ws: WebSocket):
                     sess.win_ctx = data["win_ctx"]
                 ut = str(data.get("text", "")).strip()
                 if ut:
+                    sess._log_telemetry("text_input", asr_text=ut, ink=bool(data.get("draw_overlay_b64")))
                     await sess.dispatch_utterance(
                         ut, asr_ms=0.0, force_direct=True, override_frame_b64=data.get("draw_overlay_b64"),
                         memory_recent=data.get("memory_recent"), utt_id=str(data.get("utt_id", "")),
@@ -2668,6 +2900,7 @@ async def ws_skydive_native(ws: WebSocket):
             f"[SESSION-CLOSE] user={principal.label} sid={sid} active={len(_native_sessions)}/{_access.max_concurrent_sessions}",
             flush=True,
         )
+        sess._log_telemetry("session_close")
         sess.lanes.cancel_all()
         if sess.active_task and not sess.active_task.done():
             sess.active_task.cancel()

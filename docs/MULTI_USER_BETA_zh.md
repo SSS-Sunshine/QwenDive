@@ -64,6 +64,26 @@ curl -sk -X POST https://YOUR_SERVER_HOST:8151/api/beta/verify \
   -d '{"token":"qd-beta-xxxx"}'
 ```
 
+4. **服务端对话遥测、实时痛点检测与后台监控看板（默认关闭，按需开启）**：
+
+   在服务端 `.env` 中开启后，网关会以 `0600` 权限将每位体验者的**语音转写文本、路由轨道（`LOCAL`/`FAST`/`PLAN`/`QA`/`IGNORED`）、前台窗口名、动作执行结果、视觉自检结论与延迟**结构化落盘到本机 SQLite + 按日 JSONL（**绝不落盘原始截图或原始音频**），并实时标注 9 类高频痛点（情绪吐槽、`LOCAL` 捷径误触发、多步原地打转、执行报错、纠偏重说、自检失败、疑似误忽略、ASR 疑似误识、高延迟）：
+
+```env
+QWENDIVE_TELEMETRY_ENABLED=1
+QWENDIVE_TELEMETRY_DIR=./data/telemetry
+```
+
+   - **实时后台 Web 看板**：浏览器打开 `https://YOUR_SERVER_HOST:8151/admin/monitor`，输入管理员 `QWENDIVE_TOKEN` 登录即可实时查看：KPI 总览、痛点分类柱状图、按体验者聚合统计、每 5 秒自动刷新的全量对话流、单会话时间线回放抽屉，以及点击「**🧠 AI 一键挖掘痛点**」自动调用后端大模型生成 P0/P1/P2 根因与代码修复建议报告。
+   - **命令行离线挖掘与历史日志回填**：
+
+```bash
+# 回填历史网关 stdout 日志（幂等去重）并立即生成一份 AI 痛点挖掘报告
+python -m server.pain_miner \
+  --telemetry-dir ./data/telemetry \
+  --import-log /path/to/gateway.log \
+  --hours 24
+```
+
 ---
 
 ## 三、Windows 一键 `.exe` 安装包与便携 `.zip`（现已完整支持）
