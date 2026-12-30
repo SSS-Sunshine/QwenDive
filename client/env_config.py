@@ -94,7 +94,7 @@ DEFAULT_VALUES: dict[str, str] = {
     "QWENDIVE_DEV_CAPTURE_MEDIA": "1",
     "QWENDIVE_SHOW_SCREEN_INTRO": "0",
     "QWENDIVE_AUTO_UPDATE": "1",
-    "QWENDIVE_LANG": "zh",
+    "QWENDIVE_LANG": "en",
 }
 
 PRESETS: dict[str, dict[str, Any]] = {

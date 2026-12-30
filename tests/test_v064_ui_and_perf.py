@@ -30,30 +30,31 @@ class BilingualI18nTests(unittest.TestCase):
 
     def test_lang_key_managed_and_persists_to_env(self) -> None:
         self.assertIn("QWENDIVE_LANG", MANAGED_KEYS)
-        self.assertEqual(DEFAULT_VALUES["QWENDIVE_LANG"], "zh")
+        self.assertEqual(DEFAULT_VALUES["QWENDIVE_LANG"], "en")
         with tempfile.TemporaryDirectory() as td:
             env_p = Path(td) / ".env"
             seen: list[str] = []
             subscribe_lang(seen.append)
             try:
-                self.assertEqual(get_lang(env_p), "zh")
-                self.assertIn("唤醒", tr("console.btn_wake"))
-                self.assertEqual(tr("lang.toggle"), "🌐 EN")
-
-                nxt = toggle_lang(persist=True, env_path=env_p)
-                self.assertEqual(nxt, "en")
-                self.assertEqual(seen, ["en"])
+                # Default is English; button offers one-click switch to Chinese
+                self.assertEqual(get_lang(env_p), "en")
                 self.assertIn("Wake", tr("console.btn_wake"))
                 self.assertEqual(tr("lang.toggle"), "🌐 中文")
+
+                nxt = toggle_lang(persist=True, env_path=env_p)
+                self.assertEqual(nxt, "zh")
+                self.assertEqual(seen, ["zh"])
+                self.assertIn("唤醒", tr("console.btn_wake"))
+                self.assertEqual(tr("lang.toggle"), "🌐 EN")
 
                 # Re-read from fresh cache backed by .env
                 os.environ.pop("QWENDIVE_LANG", None)
                 reset_lang_cache()
-                self.assertEqual(load_effective_settings(env_p)["QWENDIVE_LANG"], "en")
-                self.assertEqual(get_lang(env_p), "en")
-
-                set_lang("zh", persist=True, env_path=env_p)
+                self.assertEqual(load_effective_settings(env_p)["QWENDIVE_LANG"], "zh")
                 self.assertEqual(get_lang(env_p), "zh")
+
+                set_lang("en", persist=True, env_path=env_p)
+                self.assertEqual(get_lang(env_p), "en")
             finally:
                 unsubscribe_lang(seen.append)
 

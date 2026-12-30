@@ -121,6 +121,7 @@ QWENDIVE_DEV_MODE=1
 QWENDIVE_DEV_CAPTURE_MEDIA=1
 QWENDIVE_SHOW_SCREEN_INTRO=0
 QWENDIVE_AUTO_UPDATE=1
+QWENDIVE_LANG=en
 EOF
 
 echo "[5/6] Compiling relocatable native launcher (Contents/MacOS/QwenDiveQt)..."

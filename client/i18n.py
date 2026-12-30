@@ -24,9 +24,9 @@ _LISTENERS: list[Callable[[str], None]] = []
 
 def normalize_lang(raw: str | None) -> str:
     s = (raw or "").strip().lower()
-    if s.startswith("en"):
-        return "en"
-    return "zh"
+    if s.startswith(("zh", "cn")):
+        return "zh"
+    return "en"
 
 
 def get_lang(env_path: Path | None = None) -> str:

@@ -3298,7 +3298,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         pl.setContentsMargins(14, 0, 5, 0)
         pl.setSpacing(10)
 
-        self.status_lbl = QtWidgets.QLabel("聆听中")
+        self.status_lbl = QtWidgets.QLabel(tr("head.listening"))
         self.status_lbl.setStyleSheet(
             "color: #F8FAFC; font: 600 12.5px 'Microsoft YaHei UI'; border: none; background: transparent;"
         )

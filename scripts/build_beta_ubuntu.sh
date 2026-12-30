@@ -122,6 +122,7 @@ QWENDIVE_DEV_MODE=1
 QWENDIVE_DEV_CAPTURE_MEDIA=1
 QWENDIVE_SHOW_SCREEN_INTRO=0
 QWENDIVE_AUTO_UPDATE=1
+QWENDIVE_LANG=en
 EOF
 
 cat > "$APP_DIR/bin/qwendive" <<'SH'
@@ -159,7 +160,7 @@ ln -sf "${TARGET_DIR}/bin/qwendive-settings" "${HOME}/.local/bin/qwendive-settin
 cp "${TARGET_DIR}/assets/qwendive.svg" "${HOME}/.local/share/icons/hicolor/scalable/apps/qwendive.svg"
 cat > "${HOME}/.local/share/applications/qwendive.desktop" <<DESK
 [Desktop Entry]
-Name=QwenDive 体验版
+Name=QwenDive
 Comment=QwenDive Full-Duplex Voice Desktop Assistant
 Exec=${TARGET_DIR}/bin/qwendive
 Icon=qwendive
@@ -188,7 +189,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   cp "$APP_DIR/assets/qwendive.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/qwendive.svg"
   cat > "$DEB_ROOT/usr/share/applications/qwendive.desktop" <<'DESK'
 [Desktop Entry]
-Name=QwenDive 体验版
+Name=QwenDive
 Comment=QwenDive Full-Duplex Voice Desktop Assistant
 Exec=/opt/qwendive/bin/qwendive
 Icon=qwendive
