@@ -3913,13 +3913,15 @@ def main() -> None:
     else:
         overlay.hide()
         head.hide()
+        # Show Background Console on launch so users double-clicking the desktop icon immediately see QwenDive!
+        head._show_console()
         tray_msg = (
-            "首次使用请右键右下角云朵图标 →「⚙️ 可视化配置中心」填入百炼 API Key 或服务器地址，无需手动改 .env。"
+            "首次使用请点击窗口下方「⚙️ 配置」填入百炼 API Key 或服务器地址，无需手动改 .env。"
             if "your_server_host" in args.server.lower()
-            else "默认已关麦关屏（0隐私占用）。左键单击右下角云朵图标唤醒，右键可打开「⚙️ 可视化配置中心」。"
+            else "已打开后台控制台（默认关麦关屏，关闭窗口将最小化回右下角托盘）。点击「🎙️ 唤醒 QwenDive」即可开始语音操控。"
         )
         head.tray.showMessage(
-            "QwenDive (千跃) 已在右下角待机",
+            "QwenDive (千跃) 已就绪",
             tray_msg,
             QtWidgets.QSystemTrayIcon.Information,
             4000,
