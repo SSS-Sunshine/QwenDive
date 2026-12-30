@@ -18,6 +18,7 @@ import base64
 import ctypes
 import ctypes.wintypes as wt
 import glob
+import html
 import io
 import json
 import math
@@ -117,10 +118,16 @@ from local_shortcuts import installed_apps, launch_known_app, launch_local_app, 
 from feedback import FeedbackStore, feedback_signal, command_after_feedback
 from feedback_ui import FeedbackDialog
 from env_config import GATEWAY_ONLY_KEYS, needs_invite_onboarding, save_env_file
-from beta_onboarding import BetaInviteDialog
-from settings_ui import SettingsDialog
-from version import APP_VERSION
-from i18n import get_lang, subscribe_lang, toggle_lang, tr
+if __package__:
+    from .beta_onboarding import BetaInviteDialog
+    from .settings_ui import SettingsDialog
+    from .version import APP_VERSION
+    from .i18n import get_lang, subscribe_lang, toggle_lang, tr
+else:
+    from beta_onboarding import BetaInviteDialog
+    from settings_ui import SettingsDialog
+    from version import APP_VERSION
+    from i18n import get_lang, subscribe_lang, toggle_lang, tr
 from auto_updater import AutoUpdateMonitor, apply_downloaded_update
 from stop_intent import is_stop_intent
 from clause_coalescer import (
@@ -1529,8 +1536,10 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         ry: float,
         alpha_f: float = 1.0,
         seed: float = 0.7,
+        col: QtGui.QColor | None = None,
+        stroke_w: float | None = None,
     ) -> None:
-        """Render an organic, dynamically-sized hand-drawn coral oval fitted to any object bbox."""
+        """Render an organic, dynamically-sized hand-drawn loop fitted to any object bbox."""
         path = QtGui.QPainterPath()
         pts = max(48, min(96, int((rx + ry) * 0.45)))
         # Natural slight pen overshoot (~1.07 turns) and subtle multi-harmonic hand wobble
@@ -1552,11 +1561,23 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                 path.moveTo(px, py)
             else:
                 path.lineTo(px, py)
-        pen_w = min(4.4, max(2.6, min(rx, ry) * 0.038))
+        base = col if col is not None else QtGui.QColor(239, 68, 68)
+        pen_w = float(stroke_w) if stroke_w is not None else min(4.6, max(2.8, min(rx, ry) * 0.038))
         p.setBrush(QtCore.Qt.NoBrush)
+        # Soft outer glow halo so hand-drawn circles remain super clear over both dark & light windows
         p.setPen(
             QtGui.QPen(
-                QtGui.QColor(239, 68, 68, int(238 * alpha_f)),
+                QtGui.QColor(base.red(), base.green(), base.blue(), int(74 * alpha_f)),
+                pen_w * 2.15,
+                QtCore.Qt.SolidLine,
+                QtCore.Qt.RoundCap,
+                QtCore.Qt.RoundJoin,
+            )
+        )
+        p.drawPath(path)
+        p.setPen(
+            QtGui.QPen(
+                QtGui.QColor(base.red(), base.green(), base.blue(), int(242 * alpha_f)),
                 pen_w,
                 QtCore.Qt.SolidLine,
                 QtCore.Qt.RoundCap,
@@ -1677,7 +1698,8 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         bbox: Any = None,
         extra: Any = None,
     ):
-        shape = str((extra or {}).get("shape") if isinstance(extra, dict) else "" or kind or "circle").strip().lower()
+        meta = extra if isinstance(extra, dict) else {}
+        shape = str(meta.get("shape") or kind or "circle").strip().lower() or "circle"
         if shape == "clear":
             self._items.clear()
             self.update()
@@ -1686,7 +1708,6 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         nb = self._normalize_bbox(bbox)
         cx_f = (nb[0] + nb[2]) / 2.0 if nb else (max(0, min(1000, x_norm)) / 1000.0)
         cy_f = (nb[1] + nb[3]) / 2.0 if nb else (max(0, min(1000, y_norm)) / 1000.0)
-        meta = extra if isinstance(extra, dict) else {}
         norm_pts: list[tuple[float, float]] = []
         if isinstance(meta.get("points"), list):
             for pt in meta["points"][:64]:
@@ -1840,10 +1861,10 @@ class QwenDiveOverlay(QtWidgets.QWidget):
             reveal = min(1.0, age / 0.26)
             nb = it.get("bbox")
             if nb:
-                rx = max(18.0, min(w * 0.46, (nb[2] - nb[0]) * w * 0.54))
-                ry = max(14.0, min(h * 0.46, (nb[3] - nb[1]) * h * 0.56))
+                rx = max(22.0, min(w * 0.46, (nb[2] - nb[0]) * w * 0.54))
+                ry = max(18.0, min(h * 0.46, (nb[3] - nb[1]) * h * 0.56))
             else:
-                rx, ry = 42.0, 28.0
+                rx, ry = 54.0, 38.0
             kind = str(it.get("kind", "circle")).lower()
             sw_px = float(it.get("stroke_width", 3.8))
             col = self._resolve_color(str(it.get("color", "")), kind)
@@ -1859,20 +1880,21 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                 p.setPen(QtGui.QPen(QtGui.QColor(56, 189, 248, a_fade), 2.6))
                 p.drawEllipse(QtCore.QPoint(cx, cy), rad, rad)
             elif kind in ("circle", "ellipse"):
-                if not it.get("color") and kind == "circle":
-                    self._draw_hand_circle(p, cx, cy, rx, ry, alpha_f=alpha_f, seed=0.7)
-                    right_side = (cx + rx + 64) <= w - 12
-                    sign = 1.0 if right_side else -1.0
-                    ax0 = cx + sign * (rx + 54.0)
-                    ay0 = max(40.0, cy - max(32.0, min(64.0, ry * 0.6)))
-                    ax1 = cx + sign * (rx + 6.0)
-                    ay1 = cy - 6.0
-                    ap = QtGui.QPainterPath(QtCore.QPointF(ax0, ay0))
-                    ap.quadTo(QtCore.QPointF(cx + sign * (rx + 36.0), ay0 + 4.0), QtCore.QPointF(ax1, ay1))
-                    p.setPen(QtGui.QPen(QtGui.QColor(59, 130, 246, int(235 * alpha_f)), 2.5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
-                    p.drawPath(ap)
-                    p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 10.0, ay1 - 7.0))
-                    p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 11.0, ay1 + 4.0))
+                if kind == "circle" and not want_fill:
+                    self._draw_hand_circle(p, cx, cy, rx, ry, alpha_f=alpha_f, seed=0.7, col=col, stroke_w=sw_px)
+                    if not it.get("color"):
+                        right_side = (cx + rx + 64) <= w - 12
+                        sign = 1.0 if right_side else -1.0
+                        ax0 = cx + sign * (rx + 54.0)
+                        ay0 = max(40.0, cy - max(32.0, min(64.0, ry * 0.6)))
+                        ax1 = cx + sign * (rx + 6.0)
+                        ay1 = cy - 6.0
+                        ap = QtGui.QPainterPath(QtCore.QPointF(ax0, ay0))
+                        ap.quadTo(QtCore.QPointF(cx + sign * (rx + 36.0), ay0 + 4.0), QtCore.QPointF(ax1, ay1))
+                        p.setPen(QtGui.QPen(QtGui.QColor(59, 130, 246, int(235 * alpha_f)), 2.5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
+                        p.drawPath(ap)
+                        p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 10.0, ay1 - 7.0))
+                        p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 11.0, ay1 + 4.0))
                 else:
                     ep = QtGui.QPainterPath()
                     ep.addEllipse(QtCore.QRectF(cx - rx, cy - ry, rx * 2.0, ry * 2.0))
@@ -3255,18 +3277,21 @@ class QwenDiveWorker(QtCore.QObject):
                                 if t:
                                     self.sig_caption.emit(t)
                             elif mtype == "annotate":
+                                ann_shape = str(msg.get("shape") or msg.get("kind") or "circle")
+                                ann_extra = {
+                                    k: msg.get(k)
+                                    for k in ("shape", "color", "fill", "closed", "stroke_width", "points", "x1", "y1", "x2", "y2")
+                                    if msg.get(k) is not None
+                                }
+                                ann_extra.setdefault("shape", ann_shape)
                                 self.sig_annotate.emit(
                                     int(msg.get("x", 500)),
                                     int(msg.get("y", 500)),
                                     str(msg.get("label", "")),
-                                    str(msg.get("shape") or msg.get("kind") or "circle"),
+                                    ann_shape,
                                     int(msg.get("duration_ms", 2800)),
                                     msg.get("bbox"),
-                                    {
-                                        k: msg.get(k)
-                                        for k in ("shape", "color", "fill", "closed", "stroke_width", "points", "x1", "y1", "x2", "y2")
-                                        if msg.get(k) is not None
-                                    },
+                                    ann_extra,
                                 )
                             elif mtype in ("callout", "callout_stream"):
                                 is_stream = (mtype == "callout_stream") or bool(msg.get("streaming", False))
@@ -3512,113 +3537,896 @@ def make_qwendive_tray_icon(active: bool = False) -> QtGui.QIcon:
     return QtGui.QIcon(pm)
 
 
-# ---- QwenDive Background Control & Telemetry Console ----
+def _apply_win11_dark_frame(hwnd: int, *, rounded: bool = True) -> None:
+    """Enable seamless Win11 immersive dark title bar / rounded frameless corners (safe no-op elsewhere)."""
+    if not IS_WIN or not hwnd:
+        return
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        val_dark = ctypes.c_int(1)
+        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(val_dark), ctypes.sizeof(val_dark))
+        # Caption color #181818 in COLORREF (0x00BBGGRR)
+        cap_col = ctypes.c_int(0x00181818)
+        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(cap_col), ctypes.sizeof(cap_col))
+        if rounded:
+            corner = ctypes.c_int(2)  # DWMWCP_ROUND
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(corner), ctypes.sizeof(corner))
+    except Exception:
+        pass
+
+
+class _CodexTranscriptView(QtWidgets.QTextBrowser):
+    """Codex-styled conversation & telemetry stream with QPlainTextEdit API compatibility."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setOpenExternalLinks(False)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(16)
+        self.setStyleSheet(
+            "QTextBrowser { background: #141414; color: #ECECEC; border: none; selection-background-color: #263B70; }"
+            "QScrollBar:vertical { background: #141414; width: 7px; border-radius: 3px; }"
+            "QScrollBar::handle:vertical { background: #2E2E2E; border-radius: 3px; min-height: 28px; }"
+            "QScrollBar::handle:vertical:hover { background: #444444; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+        )
+        self._plain_lines: list[str] = []
+
+    def appendPlainText(self, text: str) -> None:
+        raw = str(text or "").strip()
+        if not raw:
+            return
+        self._plain_lines.append(raw)
+        if len(self._plain_lines) > 400:
+            self._plain_lines = self._plain_lines[-320:]
+        m = re.match(r"^\[(\d{2}:\d{2}:\d{2})\]\s*(.*)$", raw, re.S)
+        ts_str = m.group(1)[:5] if m else time.strftime("%H:%M")
+        body = m.group(2).strip() if m else raw
+        self._append_styled_block(body, ts_str)
+
+    def _classify(self, body: str) -> tuple[str, str]:
+        # Extract user speech text cleanly for Codex indigo-slate right-aligned bubbles
+        m_edge = re.match(r"^\[端侧[^\]]*\]\s*(.+)$", body, re.S)
+        if m_edge:
+            return "user", m_edge.group(1).strip()
+        if body.startswith(("🎤 ", "⌨️ ", "[用户输入] ")):
+            for pfx in ("🎤 ", "⌨️ ", "[用户输入] "):
+                if body.startswith(pfx):
+                    return "user", body[len(pfx):].strip()
+        if body.startswith(("✦ [", "[QwenDive 回复", "QwenDive ", "已连接 QwenDive", "已唤醒 QwenDive")):
+            return "assistant", body
+        return "tool", body
+
+    def _append_styled_block(self, body: str, ts_str: str) -> None:
+        role, content = self._classify(body)
+        esc = html.escape(content).replace("\n", "<br/>")
+        ff = "'Segoe UI', 'Microsoft YaHei UI', sans-serif" if IS_WIN else ("'PingFang SC', -apple-system, sans-serif" if IS_MAC else "'Noto Sans CJK SC', sans-serif")
+        if role == "user":
+            block = (
+                f"<table width='100%' cellspacing='0' cellpadding='0' style='margin: 8px 0 8px 0; font-family:{ff};'>"
+                "<tr><td width='24%'></td>"
+                "<td align='right'>"
+                "<table cellspacing='0' cellpadding='0' style='background:#263B70; border:1px solid #355091;'>"
+                f"<tr><td style='padding:9px 14px; color:#F3F4F6; font-family:{ff}; font-size:12.5px; line-height:1.48;'>{esc}</td></tr>"
+                "</table>"
+                "</td></tr></table>"
+            )
+        elif role == "assistant":
+            block = (
+                f"<table width='100%' cellspacing='0' cellpadding='0' style='margin: 10px 0 6px 0; font-family:{ff};'>"
+                f"<tr><td style='color:#ECECEC; font-family:{ff}; font-size:12.5px; line-height:1.58; padding-right:12px;'>{esc}</td>"
+                f"<td align='right' valign='top' width='56' style='color:#6E6E73; font-family:{ff}; font-size:10.5px; white-space:nowrap;'>{html.escape(ts_str)}</td></tr>"
+                "</table>"
+            )
+        else:
+            block = (
+                f"<div style='margin: 3px 0; color:#8E8E93; font-family:{ff}; font-size:11.5px; line-height:1.45;'>"
+                f"<span style='color:#5C5C62;'>▸ {html.escape(ts_str)}</span>&nbsp;&nbsp;{esc}"
+                "</div>"
+            )
+        cursor = self.textCursor()
+        cursor.movePosition(QtGui.QTextCursor.End)
+        cursor.insertHtml(block)
+        cursor.insertBlock()
+        self.setTextCursor(cursor)
+        sb = self.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def clear_stream(self) -> None:
+        self._plain_lines.clear()
+        self.clear()
+
+    def toPlainText(self) -> str:
+        return "\n".join(self._plain_lines) if self._plain_lines else super().toPlainText()
+
+
+class _CodexTopStatusBar(QtWidgets.QFrame):
+    """Frameless Codex-style integrated dark top status bar (draggable + live pills + window controls)."""
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget,
+        *,
+        on_toggle_sidebar,
+        on_open_settings=None,
+        on_relaunch_admin=None,
+        on_apply_update=None,
+    ):
+        super().__init__(parent)
+        self._host = parent
+        self._drag_offset: QtCore.QPoint | None = None
+        self.setObjectName("CodexTopBar")
+        self.setFixedHeight(38)
+
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(10, 0, 6, 0)
+        lay.setSpacing(6)
+
+        self.btn_sidebar = QtWidgets.QPushButton("◧")
+        self.btn_sidebar.setObjectName("TopIconBtn")
+        self.btn_sidebar.setFixedSize(28, 26)
+        self.btn_sidebar.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_sidebar.setToolTip(tr("console.sidebar_tip"))
+        self.btn_sidebar.clicked.connect(on_toggle_sidebar)
+        lay.addWidget(self.btn_sidebar)
+
+        self.brand_lbl = QtWidgets.QLabel("QwenDive")
+        self.brand_lbl.setObjectName("TopBrandLbl")
+        lay.addWidget(self.brand_lbl)
+
+        self.ver_pill = QtWidgets.QLabel(f"v{APP_VERSION}")
+        self.ver_pill.setObjectName("TopMutedChip")
+        lay.addWidget(self.ver_pill)
+
+        # Live Top Status Pills (Active/Standby, Lanes, Admin)
+        self.pill_state = QtWidgets.QLabel(f"● {tr('console.bar_standby')}")
+        self.pill_state.setObjectName("TopStateChip")
+        lay.addWidget(self.pill_state)
+
+        self.pill_lanes = QtWidgets.QLabel(tr("console.bar_lanes", active=0, max=8))
+        self.pill_lanes.setObjectName("TopMutedChip")
+        lay.addWidget(self.pill_lanes)
+
+        self.btn_admin_pill: QtWidgets.QPushButton | None = None
+        if IS_WIN:
+            if is_client_admin():
+                self.btn_admin_pill = QtWidgets.QPushButton(f"🛡️ {tr('console.bar_admin')}")
+                self.btn_admin_pill.setObjectName("TopAdminOkChip")
+                self.btn_admin_pill.setEnabled(False)
+            else:
+                self.btn_admin_pill = QtWidgets.QPushButton(f"🛡️ {tr('console.bar_elevate')}")
+                self.btn_admin_pill.setObjectName("TopAdminWarnChip")
+                self.btn_admin_pill.setCursor(QtCore.Qt.PointingHandCursor)
+                if on_relaunch_admin is not None:
+                    self.btn_admin_pill.clicked.connect(on_relaunch_admin)
+            lay.addWidget(self.btn_admin_pill)
+
+        lay.addStretch(1)
+
+        self.btn_top_update = QtWidgets.QPushButton("")
+        self.btn_top_update.setObjectName("TopUpdateChip")
+        self.btn_top_update.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_top_update.hide()
+        if on_apply_update is not None:
+            self.btn_top_update.clicked.connect(on_apply_update)
+        lay.addWidget(self.btn_top_update)
+
+        self.btn_lang = QtWidgets.QPushButton(tr("lang.toggle"))
+        self.btn_lang.setObjectName("TopLangBtn")
+        self.btn_lang.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_lang.setToolTip(tr("lang.toggle_tip"))
+        self.btn_lang.clicked.connect(lambda: toggle_lang(persist=True))
+        lay.addWidget(self.btn_lang)
+
+        self.btn_top_settings: QtWidgets.QPushButton | None = None
+        if on_open_settings is not None:
+            self.btn_top_settings = QtWidgets.QPushButton("⚙")
+            self.btn_top_settings.setObjectName("TopIconBtn")
+            self.btn_top_settings.setFixedSize(28, 26)
+            self.btn_top_settings.setCursor(QtCore.Qt.PointingHandCursor)
+            self.btn_top_settings.setToolTip(tr("console.btn_settings_tip"))
+            self.btn_top_settings.clicked.connect(on_open_settings)
+            lay.addWidget(self.btn_top_settings)
+
+        # Clean flat dark window controls (minimize / maximize / hide to tray)
+        self.btn_min = QtWidgets.QPushButton("—")
+        self.btn_min.setObjectName("WinCtrlBtn")
+        self.btn_min.setFixedSize(32, 28)
+        self.btn_min.setToolTip(tr("console.win_min"))
+        self.btn_min.clicked.connect(parent.showMinimized)
+
+        self.btn_max = QtWidgets.QPushButton("□")
+        self.btn_max.setObjectName("WinCtrlBtn")
+        self.btn_max.setFixedSize(32, 28)
+        self.btn_max.setToolTip(tr("console.win_max"))
+        self.btn_max.clicked.connect(self._toggle_max_restore)
+
+        self.btn_close = QtWidgets.QPushButton("✕")
+        self.btn_close.setObjectName("WinCloseBtn")
+        self.btn_close.setFixedSize(34, 28)
+        self.btn_close.setToolTip(tr("console.win_close"))
+        self.btn_close.clicked.connect(parent.hide)
+
+        for b in (self.btn_min, self.btn_max, self.btn_close):
+            lay.addWidget(b)
+
+    def _toggle_max_restore(self) -> None:
+        if self._host.isMaximized():
+            self._host.showNormal()
+            self.btn_max.setText("□")
+        else:
+            self._host.showMaximized()
+            self.btn_max.setText("❐")
+
+    def mousePressEvent(self, ev: QtGui.QMouseEvent) -> None:
+        if ev.button() == QtCore.Qt.LeftButton:
+            child = self.childAt(ev.pos())
+            if not isinstance(child, QtWidgets.QAbstractButton):
+                if self._host.isMaximized():
+                    self._host.showNormal()
+                    self.btn_max.setText("□")
+                self._drag_offset = ev.globalPos() - self._host.frameGeometry().topLeft()
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev: QtGui.QMouseEvent) -> None:
+        if self._drag_offset is not None and (ev.buttons() & QtCore.Qt.LeftButton):
+            self._host.move(ev.globalPos() - self._drag_offset)
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev: QtGui.QMouseEvent) -> None:
+        self._drag_offset = None
+        super().mouseReleaseEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev: QtGui.QMouseEvent) -> None:
+        child = self.childAt(ev.pos())
+        if not isinstance(child, QtWidgets.QAbstractButton):
+            self._toggle_max_restore()
+        super().mouseDoubleClickEvent(ev)
+
+
+_CODEX_FONT = '"Segoe UI", "Microsoft YaHei UI", sans-serif' if IS_WIN else ('"PingFang SC", sans-serif' if IS_MAC else '"Noto Sans CJK SC", sans-serif')
+
+_CODEX_CONSOLE_QSS = f"""
+QWidget#CodexWindow,
+QWidget#CodexWindow QWidget,
+QWidget#CodexWindow QLabel,
+QWidget#CodexWindow QPushButton,
+QWidget#CodexWindow QLineEdit,
+QWidget#CodexWindow QTextBrowser,
+QWidget#CodexWindow QCheckBox {{
+    font-family: {_CODEX_FONT};
+}}
+QWidget#CodexWindow {{
+    background: #141414;
+    color: #ECECEC;
+}}
+QFrame#CodexOuterBorder {{
+    background: #141414;
+    border: 1px solid #2A2A2A;
+}}
+QFrame#CodexTopBar {{
+    background: #181818;
+    border: none;
+    border-bottom: 1px solid #262626;
+}}
+QLabel#TopBrandLbl {{
+    color: #F3F4F6;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 0 2px;
+    background: transparent;
+}}
+QLabel#TopMutedChip {{
+    background: #202022;
+    color: #9A9AA0;
+    border: 1px solid #2C2C30;
+    border-radius: 10px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QLabel#TopStateChip {{
+    background: #202022;
+    color: #9A9AA0;
+    border: 1px solid #2C2C30;
+    border-radius: 10px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QPushButton#TopAdminOkChip {{
+    background: rgba(34, 197, 94, 24);
+    color: #4ADE80;
+    border: 1px solid rgba(34, 197, 94, 65);
+    border-radius: 10px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#TopAdminWarnChip {{
+    background: rgba(245, 158, 11, 24);
+    color: #F59E0B;
+    border: 1px solid rgba(245, 158, 11, 75);
+    border-radius: 10px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#TopAdminWarnChip:hover {{
+    background: rgba(245, 158, 11, 42);
+}}
+QPushButton#TopUpdateChip {{
+    background: rgba(16, 185, 129, 32);
+    color: #34D399;
+    border: 1px solid rgba(16, 185, 129, 110);
+    border-radius: 10px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QPushButton#TopUpdateChip:hover {{
+    background: rgba(16, 185, 129, 55);
+}}
+QPushButton#TopLangBtn {{
+    background: #202022;
+    color: #D4D4D8;
+    border: 1px solid #2E2E32;
+    border-radius: 8px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#TopLangBtn:hover {{
+    background: #2B2B2F;
+    color: #FFFFFF;
+    border-color: #3F3F46;
+}}
+QPushButton#TopIconBtn {{
+    background: transparent;
+    color: #9A9AA0;
+    border: none;
+    border-radius: 6px;
+    font-size: 13px;
+}}
+QPushButton#TopIconBtn:hover {{
+    background: #262628;
+    color: #F5F5F5;
+}}
+QPushButton#WinCtrlBtn {{
+    background: transparent;
+    color: #A1A1AA;
+    border: none;
+    border-radius: 5px;
+    font-size: 12px;
+}}
+QPushButton#WinCtrlBtn:hover {{
+    background: #2A2A2D;
+    color: #FFFFFF;
+}}
+QPushButton#WinCloseBtn {{
+    background: transparent;
+    color: #A1A1AA;
+    border: none;
+    border-radius: 5px;
+    font-size: 12px;
+}}
+QPushButton#WinCloseBtn:hover {{
+    background: #C42B1C;
+    color: #FFFFFF;
+}}
+QFrame#CodexSidebar {{
+    background: #181818;
+    border: none;
+    border-right: 1px solid #262626;
+}}
+QLabel#SideSectionLbl {{
+    color: #6E6E73;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 8px 10px 3px 10px;
+    background: transparent;
+}}
+QPushButton#SideNavBtn {{
+    background: transparent;
+    color: #D4D4D8;
+    border: none;
+    border-radius: 8px;
+    padding: 7px 10px;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QPushButton#SideNavBtn:hover {{
+    background: #232326;
+    color: #FFFFFF;
+}}
+QPushButton#SidePrimaryBtn {{
+    background: #F5F5F5;
+    color: #141414;
+    border: none;
+    border-radius: 9px;
+    padding: 7px 11px;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 700;
+}}
+QPushButton#SidePrimaryBtn:hover {{
+    background: #FFFFFF;
+}}
+QPushButton#SideActiveBtn {{
+    background: #262629;
+    color: #F5F5F5;
+    border: 1px solid #3A3A3F;
+    border-radius: 9px;
+    padding: 7px 11px;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton#SideActiveBtn:hover {{
+    background: #303034;
+}}
+QPushButton#SideDangerBtn {{
+    background: transparent;
+    color: #A1A1AA;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 10px;
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+QPushButton#SideDangerBtn:hover {{
+    background: rgba(239, 68, 68, 34);
+    color: #FCA5A5;
+}}
+QFrame#MainSubHeader {{
+    background: #141414;
+    border: none;
+    border-bottom: 1px solid #222222;
+}}
+QFrame#FloatingStatusPill {{
+    background: #1C1C1F;
+    border: 1px solid #2E2E33;
+    border-radius: 13px;
+}}
+QFrame#ComposerBox {{
+    background: #222225;
+    border: 1px solid #323237;
+    border-radius: 18px;
+}}
+QLineEdit#ComposerInput {{
+    background: transparent;
+    color: #ECECEC;
+    border: none;
+    padding: 4px 4px;
+    font-size: 13px;
+}}
+QPushButton#ComposerGhostBtn {{
+    background: transparent;
+    color: #9A9AA0;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton#ComposerGhostBtn:hover {{
+    background: #2D2D31;
+    color: #ECECEC;
+}}
+QPushButton#SafetyChipBtn {{
+    background: transparent;
+    color: #E59838;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton#SafetyChipBtn:hover {{
+    background: rgba(229, 152, 56, 26);
+}}
+QPushButton#ComposerCircleBtn {{
+    background: #F5F5F5;
+    color: #141414;
+    border: none;
+    border-radius: 15px;
+    font-size: 13px;
+    font-weight: 800;
+}}
+QPushButton#ComposerCircleBtn:hover {{
+    background: #FFFFFF;
+}}
+QCheckBox {{
+    color: #A1A1AA;
+    font-size: 11px;
+    spacing: 6px;
+}}
+"""
+
+
+# ---- QwenDive Codex-Style Desktop Console with Integrated Dark Top Status Bar ----
 class QwenDiveConsole(QtWidgets.QWidget):
-    def __init__(self, on_toggle_active, on_enroll_vp, on_toggle_draw, on_recenter, on_quit, on_open_settings=None):
+    def __init__(
+        self,
+        on_toggle_active,
+        on_enroll_vp,
+        on_toggle_draw,
+        on_recenter,
+        on_quit,
+        on_open_settings=None,
+        *,
+        on_toggle_annotate=None,
+        on_clear_annotations=None,
+        on_cycle_safety=None,
+        on_submit_text=None,
+        on_relaunch_admin=None,
+        on_apply_update=None,
+    ):
         super().__init__()
         self._active_ui = False
         self._voice_reply_on = False
+        self._annotate_only = False
+        self._safety_mode = "smart"
+        self._lanes_active = 0
+        self._lanes_max = 8
         self._draw_hk = "⌥D" if IS_MAC else "Alt+D"
+        self._on_toggle_active = on_toggle_active
+        self._on_submit_text = on_submit_text
+
+        self.setObjectName("CodexWindow")
         self.setWindowTitle(tr("console.win_title"))
         self.setWindowIcon(make_qwendive_tray_icon(False))
-        self.resize(560, 360)
-        self.setStyleSheet(
-            "QWidget { background: #0B0F19; color: #E2E8F0; font-family: 'Microsoft YaHei UI'; }"
-            "QPlainTextEdit { background: #111827; color: #CBD5E1; border: 1px solid #1E293B; border-radius: 8px; padding: 6px; font: 12px 'Consolas'; }"
-            "QPushButton { background: #1E293B; color: #F8FAFC; border: 1px solid #334155; border-radius: 8px; padding: 6px 11px; font: 600 11.5px 'Microsoft YaHei UI'; }"
-            "QPushButton:hover { background: #334155; }"
-        )
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
+        self.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.Window)
+        self.setStyleSheet(_CODEX_CONSOLE_QSS)
 
-        top = QtWidgets.QHBoxLayout()
-        top.setSpacing(8)
+        outer_lay = QtWidgets.QVBoxLayout(self)
+        outer_lay.setContentsMargins(0, 0, 0, 0)
+        outer_lay.setSpacing(0)
+
+        self._border_frame = QtWidgets.QFrame()
+        self._border_frame.setObjectName("CodexOuterBorder")
+        frame_lay = QtWidgets.QVBoxLayout(self._border_frame)
+        frame_lay.setContentsMargins(0, 0, 0, 0)
+        frame_lay.setSpacing(0)
+        outer_lay.addWidget(self._border_frame)
+
+        # 1. Integrated Frameless Dark Top Status Bar (Codex style)
+        self.top_bar = _CodexTopStatusBar(
+            self,
+            on_toggle_sidebar=self._toggle_sidebar,
+            on_open_settings=on_open_settings,
+            on_relaunch_admin=on_relaunch_admin,
+            on_apply_update=on_apply_update,
+        )
+        self.btn_lang = self.top_bar.btn_lang
+        frame_lay.addWidget(self.top_bar)
+
+        # 2. Main Split Body: Collapsible Left Rail + Center Codex Canvas
+        body = QtWidgets.QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        frame_lay.addLayout(body, 1)
+
+        # Left Sidebar (#181818)
+        self.sidebar = QtWidgets.QFrame()
+        self.sidebar.setObjectName("CodexSidebar")
+        self.sidebar.setFixedWidth(228)
+        side_lay = QtWidgets.QVBoxLayout(self.sidebar)
+        side_lay.setContentsMargins(10, 10, 10, 10)
+        side_lay.setSpacing(4)
+
         self.hdr_lbl = QtWidgets.QLabel(tr("console.header"))
-        self.hdr_lbl.setStyleSheet("font: 700 13.5px 'Microsoft YaHei UI'; color: #38BDF8;")
-        self.badge = QtWidgets.QLabel(tr("console.badge_standby"))
-        self.badge.setStyleSheet("font: 600 11.5px 'Microsoft YaHei UI'; color: #94A3B8;")
-        self.btn_lang = QtWidgets.QPushButton(tr("lang.toggle"))
-        self.btn_lang.setCursor(QtCore.Qt.PointingHandCursor)
-        self.btn_lang.setToolTip(tr("lang.toggle_tip"))
-        self.btn_lang.setStyleSheet(
-            "QPushButton { background: #0F172A; color: #38BDF8; border: 1px solid #1E3A5F; border-radius: 7px; padding: 3px 9px; font: 700 11px 'Microsoft YaHei UI'; }"
-            "QPushButton:hover { background: #1E293B; border-color: #38BDF8; }"
+        self.hdr_lbl.setStyleSheet("color:#F3F4F6; font-size:12.5px; font-weight:700; padding: 2px 6px 6px 6px; background:transparent;")
+        self.hdr_lbl.setWordWrap(True)
+        side_lay.addWidget(self.hdr_lbl)
+
+        self.btn_toggle = QtWidgets.QPushButton(tr("console.btn_wake"))
+        self.btn_toggle.setObjectName("SidePrimaryBtn")
+        self.btn_toggle.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_toggle.clicked.connect(on_toggle_active)
+        side_lay.addWidget(self.btn_toggle)
+
+        self._sec_controls = QtWidgets.QLabel(tr("console.nav_controls"))
+        self._sec_controls.setObjectName("SideSectionLbl")
+        side_lay.addWidget(self._sec_controls)
+
+        self.btn_draw = QtWidgets.QPushButton(tr("console.btn_draw", hk=self._draw_hk))
+        self.btn_draw.setObjectName("SideNavBtn")
+        self.btn_draw.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_draw.clicked.connect(on_toggle_draw)
+        side_lay.addWidget(self.btn_draw)
+
+        self.btn_annotate = QtWidgets.QPushButton(tr("console.btn_annotate_off"))
+        self.btn_annotate.setObjectName("SideNavBtn")
+        self.btn_annotate.setCursor(QtCore.Qt.PointingHandCursor)
+        if on_toggle_annotate is not None:
+            self.btn_annotate.clicked.connect(on_toggle_annotate)
+        side_lay.addWidget(self.btn_annotate)
+
+        self.btn_vp = QtWidgets.QPushButton(tr("console.btn_tts_off"))
+        self.btn_vp.setObjectName("SideNavBtn")
+        self.btn_vp.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_vp.clicked.connect(on_enroll_vp)
+        side_lay.addWidget(self.btn_vp)
+
+        self.btn_center = QtWidgets.QPushButton(tr("console.btn_center"))
+        self.btn_center.setObjectName("SideNavBtn")
+        self.btn_center.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_center.clicked.connect(on_recenter)
+        side_lay.addWidget(self.btn_center)
+
+        self.btn_clear_ink = QtWidgets.QPushButton(tr("console.btn_clear_ink"))
+        self.btn_clear_ink.setObjectName("SideNavBtn")
+        self.btn_clear_ink.setCursor(QtCore.Qt.PointingHandCursor)
+        if on_clear_annotations is not None:
+            self.btn_clear_ink.clicked.connect(on_clear_annotations)
+        side_lay.addWidget(self.btn_clear_ink)
+
+        self._sec_session = QtWidgets.QLabel(tr("console.nav_session"))
+        self._sec_session.setObjectName("SideSectionLbl")
+        side_lay.addWidget(self._sec_session)
+
+        self.sub_info = QtWidgets.QLabel("SenseVoice-int8 · CAM++ · UIA · Memory")
+        self.sub_info.setWordWrap(True)
+        self.sub_info.setStyleSheet(
+            "color:#8E8E93; font-size:11px; line-height:1.4; background:#141416; "
+            "border:1px solid #242428; border-radius:8px; padding:7px 8px;"
         )
-        self.btn_lang.clicked.connect(lambda: toggle_lang(persist=True))
-        top.addWidget(self.hdr_lbl)
-        top.addStretch(1)
-        top.addWidget(self.badge)
-        top.addWidget(self.btn_lang)
-        lay.addLayout(top)
-
-        self.sub_info = QtWidgets.QLabel("SenseVoice-int8 · CAM++ · UIA · SQLite Memory")
-        self.sub_info.setStyleSheet("font: 11px 'Microsoft YaHei UI'; color: #64748B;")
-        lay.addWidget(self.sub_info)
-
-        self.log_box = QtWidgets.QPlainTextEdit()
-        self.log_box.setReadOnly(True)
-        lay.addWidget(self.log_box, 1)
+        side_lay.addWidget(self.sub_info)
 
         if IS_MAC:
-            self.command_box = QtWidgets.QLineEdit()
-            self.command_box.setPlaceholderText(tr("console.mac_placeholder"))
-            self.command_box.setStyleSheet("QLineEdit { padding:9px; border:1px solid #334155; border-radius:8px; }")
-            lay.addWidget(self.command_box)
-            options = QtWidgets.QHBoxLayout()
             self.text_only = QtWidgets.QCheckBox(tr("console.mac_text_only"))
             self.guide = QtWidgets.QCheckBox(tr("console.mac_guide"))
             self.strict = QtWidgets.QCheckBox(tr("console.mac_strict"))
             for option in (self.text_only, self.guide, self.strict):
-                options.addWidget(option)
-            lay.addLayout(options)
+                side_lay.addWidget(option)
 
-        row = QtWidgets.QHBoxLayout()
-        self.btn_toggle = QtWidgets.QPushButton(tr("console.btn_wake"))
-        self.btn_toggle.setStyleSheet("background:#0284C7; color:#FFFFFF; border:none; border-radius:8px; padding:6px 13px; font:600 12px 'Microsoft YaHei UI';")
-        self.btn_toggle.clicked.connect(on_toggle_active)
+        side_lay.addStretch(1)
 
-        self.btn_vp = QtWidgets.QPushButton(tr("console.btn_tts_off"))
-        self.btn_vp.clicked.connect(on_enroll_vp)
+        sep = QtWidgets.QFrame()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background:#262626; border:none;")
+        side_lay.addWidget(sep)
 
-        self.btn_draw = QtWidgets.QPushButton(tr("console.btn_draw", hk=self._draw_hk))
-        self.btn_draw.clicked.connect(on_toggle_draw)
-
-        self.btn_center = QtWidgets.QPushButton(tr("console.btn_center"))
-        self.btn_center.clicked.connect(on_recenter)
-
-        row_btns = [self.btn_toggle, self.btn_vp, self.btn_draw, self.btn_center]
         self.btn_settings: QtWidgets.QPushButton | None = None
         if on_open_settings is not None:
             self.btn_settings = QtWidgets.QPushButton(tr("console.btn_settings"))
+            self.btn_settings.setObjectName("SideNavBtn")
+            self.btn_settings.setCursor(QtCore.Qt.PointingHandCursor)
             self.btn_settings.setToolTip(tr("console.btn_settings_tip"))
             self.btn_settings.clicked.connect(on_open_settings)
-            row_btns.append(self.btn_settings)
+            side_lay.addWidget(self.btn_settings)
 
         self.btn_quit = QtWidgets.QPushButton(tr("console.btn_quit"))
-        self.btn_quit.setStyleSheet("background:#DC2626; color:#FFFFFF; border:none; border-radius:8px; padding:6px 12px; font:600 12px 'Microsoft YaHei UI';")
+        self.btn_quit.setObjectName("SideDangerBtn")
+        self.btn_quit.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_quit.clicked.connect(on_quit)
-        row_btns.append(self.btn_quit)
+        side_lay.addWidget(self.btn_quit)
+        body.addWidget(self.sidebar)
 
-        for b in row_btns:
-            row.addWidget(b)
-        lay.addLayout(row)
+        # Right Main Canvas (#141414)
+        main_col = QtWidgets.QVBoxLayout()
+        main_col.setContentsMargins(0, 0, 0, 0)
+        main_col.setSpacing(0)
+        body.addLayout(main_col, 1)
+
+        # Sub-Header Bar (like Codex thread header)
+        sub_hdr = QtWidgets.QFrame()
+        sub_hdr.setObjectName("MainSubHeader")
+        sub_hdr.setFixedHeight(38)
+        sh_lay = QtWidgets.QHBoxLayout(sub_hdr)
+        sh_lay.setContentsMargins(18, 0, 14, 0)
+        sh_lay.setSpacing(8)
+        self._session_title = QtWidgets.QLabel(tr("console.bar_session"))
+        self._session_title.setStyleSheet("color:#ECECEC; font-size:13px; font-weight:600; background:transparent;")
+        self.badge = QtWidgets.QLabel(tr("console.badge_standby"))
+        self.badge.setStyleSheet("color:#8E8E93; font-size:11.5px; font-weight:500; background:transparent;")
+        self.btn_clear_log = QtWidgets.QPushButton(tr("console.btn_clear_log"))
+        self.btn_clear_log.setObjectName("ComposerGhostBtn")
+        self.btn_clear_log.setCursor(QtCore.Qt.PointingHandCursor)
+        sh_lay.addWidget(self._session_title)
+        sh_lay.addWidget(self.badge)
+        sh_lay.addStretch(1)
+        sh_lay.addWidget(self.btn_clear_log)
+        main_col.addWidget(sub_hdr)
+
+        # Conversation / Activity Stream
+        self.log_box = _CodexTranscriptView()
+        self.btn_clear_log.clicked.connect(self.log_box.clear_stream)
+        main_col.addWidget(self.log_box, 1)
+
+        # Centered Floating Status Pill above Composer (just like Codex's `∞ 休眠中` pill!)
+        pill_wrap = QtWidgets.QHBoxLayout()
+        pill_wrap.setContentsMargins(18, 4, 18, 6)
+        pill_wrap.addStretch(1)
+        self._status_pill_frame = QtWidgets.QFrame()
+        self._status_pill_frame.setObjectName("FloatingStatusPill")
+        sp_lay = QtWidgets.QHBoxLayout(self._status_pill_frame)
+        sp_lay.setContentsMargins(14, 4, 14, 4)
+        self._status_pill_lbl = QtWidgets.QLabel(tr("console.status_pill_standby"))
+        self._status_pill_lbl.setStyleSheet("color:#B0B0B6; font-size:11.5px; font-weight:500; background:transparent;")
+        sp_lay.addWidget(self._status_pill_lbl)
+        pill_wrap.addWidget(self._status_pill_frame)
+        pill_wrap.addStretch(1)
+        main_col.addLayout(pill_wrap)
+
+        # Bottom Floating Codex Composer Pill (#222225, 18px radius)
+        comp_outer = QtWidgets.QHBoxLayout()
+        comp_outer.setContentsMargins(20, 0, 20, 14)
+        self._composer = QtWidgets.QFrame()
+        self._composer.setObjectName("ComposerBox")
+        comp_lay = QtWidgets.QVBoxLayout(self._composer)
+        comp_lay.setContentsMargins(14, 10, 12, 8)
+        comp_lay.setSpacing(8)
+
+        self.command_box = QtWidgets.QLineEdit()
+        self.command_box.setObjectName("ComposerInput")
+        self.command_box.setPlaceholderText(tr("console.composer_ph"))
+        self.command_box.returnPressed.connect(self._on_composer_enter)
+        self.command_box.textChanged.connect(self._refresh_composer_cta)
+        comp_lay.addWidget(self.command_box)
+
+        comp_bar = QtWidgets.QHBoxLayout()
+        comp_bar.setContentsMargins(0, 0, 0, 0)
+        comp_bar.setSpacing(6)
+
+        self.btn_comp_draw = QtWidgets.QPushButton("✏️")
+        self.btn_comp_draw.setObjectName("ComposerGhostBtn")
+        self.btn_comp_draw.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_comp_draw.setToolTip(tr("console.btn_draw", hk=self._draw_hk))
+        self.btn_comp_draw.clicked.connect(on_toggle_draw)
+        comp_bar.addWidget(self.btn_comp_draw)
+
+        self.btn_safety_chip = QtWidgets.QPushButton(tr("console.safety_smart"))
+        self.btn_safety_chip.setObjectName("SafetyChipBtn")
+        self.btn_safety_chip.setCursor(QtCore.Qt.PointingHandCursor)
+        if on_cycle_safety is not None:
+            self.btn_safety_chip.clicked.connect(on_cycle_safety)
+        comp_bar.addWidget(self.btn_safety_chip)
+
+        comp_bar.addStretch(1)
+
+        self._comp_meta = QtWidgets.QLabel("⚡ QwenDive · 0/8")
+        self._comp_meta.setStyleSheet("color:#8E8E93; font-size:11.5px; font-weight:500; background:transparent; padding-right:4px;")
+        comp_bar.addWidget(self._comp_meta)
+
+        self.btn_comp_cta = QtWidgets.QPushButton("▶")
+        self.btn_comp_cta.setObjectName("ComposerCircleBtn")
+        self.btn_comp_cta.setFixedSize(30, 30)
+        self.btn_comp_cta.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_comp_cta.clicked.connect(self._on_cta_clicked)
+        comp_bar.addWidget(self.btn_comp_cta)
+
+        comp_lay.addLayout(comp_bar)
+        comp_outer.addWidget(self._composer)
+        main_col.addLayout(comp_outer)
+
+        # Subtle corner resize grip for frameless resizing
+        grip_row = QtWidgets.QHBoxLayout()
+        grip_row.setContentsMargins(0, 0, 2, 2)
+        grip_row.addStretch(1)
+        grip_row.addWidget(QtWidgets.QSizeGrip(self))
+        frame_lay.addLayout(grip_row)
+
+        self._fit_window()
+
+    def _fit_window(self) -> None:
+        screen = QtWidgets.QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            tw = min(880, max(620, int(avail.width() * 0.72)))
+            th = min(600, max(440, int(avail.height() * 0.74)))
+            self.setMinimumSize(min(600, tw), min(420, th))
+            self.resize(tw, th)
+            self.move(avail.x() + max(0, (avail.width() - tw) // 2), avail.y() + max(0, (avail.height() - th) // 2))
+        else:
+            self.setMinimumSize(600, 420)
+            self.resize(860, 580)
+
+    def _toggle_sidebar(self) -> None:
+        self.sidebar.setVisible(not self.sidebar.isVisible())
+
+    def _on_composer_enter(self) -> None:
+        txt = self.command_box.text().strip()
+        if not txt:
+            return
+        if self._on_submit_text is not None:
+            self._on_submit_text(txt)
+
+    def _on_cta_clicked(self) -> None:
+        txt = self.command_box.text().strip()
+        if txt and self._on_submit_text is not None:
+            self._on_submit_text(txt)
+        else:
+            self._on_toggle_active()
+
+    def _refresh_composer_cta(self) -> None:
+        has_txt = bool(self.command_box.text().strip())
+        if has_txt:
+            self.btn_comp_cta.setText("↑")
+            self.btn_comp_cta.setStyleSheet(
+                "QPushButton { background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-size:14px; font-weight:800; }"
+                "QPushButton:hover { background:#FFFFFF; }"
+            )
+        elif self._active_ui:
+            self.btn_comp_cta.setText("■")
+            self.btn_comp_cta.setStyleSheet(
+                "QPushButton { background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-size:11px; font-weight:800; }"
+                "QPushButton:hover { background:#FFFFFF; }"
+            )
+        else:
+            self.btn_comp_cta.setText("▶")
+            self.btn_comp_cta.setStyleSheet(
+                "QPushButton { background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-size:11px; font-weight:800; }"
+                "QPushButton:hover { background:#FFFFFF; }"
+            )
+
+    def set_lanes_ui(self, active: int, max_lanes: int) -> None:
+        self._lanes_active = int(active)
+        self._lanes_max = int(max_lanes)
+        self.top_bar.pill_lanes.setText(tr("console.bar_lanes", active=self._lanes_active, max=self._lanes_max))
+        self._comp_meta.setText(f"⚡ QwenDive · {self._lanes_active}/{self._lanes_max}")
+
+    def set_safety_ui(self, mode: str) -> None:
+        self._safety_mode = mode
+        key = {"strict": "console.safety_strict", "auto": "console.safety_auto"}.get(mode, "console.safety_smart")
+        self.btn_safety_chip.setText(tr(key))
+
+    def set_annotate_ui(self, annotate_only: bool) -> None:
+        self._annotate_only = bool(annotate_only)
+        self.btn_annotate.setText(tr("console.btn_annotate_on") if self._annotate_only else tr("console.btn_annotate_off"))
+
+    def set_live_caption(self, text: str) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            return
+        if self._active_ui:
+            self._status_pill_lbl.setText(f"● {clean[:48]}")
+
+    def set_update_badge(self, version: str) -> None:
+        if version:
+            self.top_bar.btn_top_update.setText(f"⬆️ v{version}")
+            self.top_bar.btn_top_update.show()
+        else:
+            self.top_bar.btn_top_update.hide()
 
     def apply_language(self) -> None:
         self.setWindowTitle(tr("console.win_title"))
         self.hdr_lbl.setText(tr("console.header"))
+        self._session_title.setText(tr("console.bar_session"))
+        self._sec_controls.setText(tr("console.nav_controls"))
+        self._sec_session.setText(tr("console.nav_session"))
         self.btn_lang.setText(tr("lang.toggle"))
         self.btn_lang.setToolTip(tr("lang.toggle_tip"))
+        self.top_bar.btn_sidebar.setToolTip(tr("console.sidebar_tip"))
+        self.top_bar.btn_min.setToolTip(tr("console.win_min"))
+        self.top_bar.btn_max.setToolTip(tr("console.win_max"))
+        self.top_bar.btn_close.setToolTip(tr("console.win_close"))
+        if self.top_bar.btn_admin_pill is not None:
+            self.top_bar.btn_admin_pill.setText(
+                f"🛡️ {tr('console.bar_admin')}" if is_client_admin() else f"🛡️ {tr('console.bar_elevate')}"
+            )
+        if self.top_bar.btn_top_settings is not None:
+            self.top_bar.btn_top_settings.setToolTip(tr("console.btn_settings_tip"))
+        self.set_lanes_ui(self._lanes_active, self._lanes_max)
+        self.set_safety_ui(self._safety_mode)
+        self.set_annotate_ui(self._annotate_only)
         self.set_active_ui(self._active_ui)
         self.btn_vp.setText(tr("console.btn_tts_on") if self._voice_reply_on else tr("console.btn_tts_off"))
         self.btn_draw.setText(tr("console.btn_draw", hk=self._draw_hk))
+        self.btn_comp_draw.setToolTip(tr("console.btn_draw", hk=self._draw_hk))
         self.btn_center.setText(tr("console.btn_center"))
+        self.btn_clear_ink.setText(tr("console.btn_clear_ink"))
+        self.btn_clear_log.setText(tr("console.btn_clear_log"))
+        self.command_box.setPlaceholderText(tr("console.composer_ph"))
         if self.btn_settings is not None:
             self.btn_settings.setText(tr("console.btn_settings"))
             self.btn_settings.setToolTip(tr("console.btn_settings_tip"))
         self.btn_quit.setText(tr("console.btn_quit"))
         if IS_MAC:
-            self.command_box.setPlaceholderText(tr("console.mac_placeholder"))
             self.text_only.setText(tr("console.mac_text_only"))
             self.guide.setText(tr("console.mac_guide"))
             self.strict.setText(tr("console.mac_strict"))
@@ -3631,18 +4439,37 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._active_ui = bool(active)
         if active:
             self.badge.setText(tr("console.badge_active"))
-            self.badge.setStyleSheet("font: 600 11.5px 'Microsoft YaHei UI'; color: #34D399;")
+            self.badge.setStyleSheet("color:#4ADE80; font-size:11.5px; font-weight:600; background:transparent;")
+            self.top_bar.pill_state.setText(f"● {tr('console.bar_active')}")
+            self.top_bar.pill_state.setStyleSheet(
+                "background:rgba(34,197,94,28); color:#4ADE80; border:1px solid rgba(34,197,94,80); "
+                "border-radius:10px; padding:2px 9px; font-size:11px; font-weight:700;"
+            )
+            self._status_pill_lbl.setText(tr("console.status_pill_active"))
+            self._status_pill_lbl.setStyleSheet("color:#E4E4E7; font-size:11.5px; font-weight:600; background:transparent;")
             self.btn_toggle.setText(tr("console.btn_sleep"))
-            self.btn_toggle.setStyleSheet("background:#475569; color:#FFFFFF; border:none; border-radius:8px; padding:6px 13px; font:600 12px 'Microsoft YaHei UI';")
+            self.btn_toggle.setObjectName("SideActiveBtn")
         else:
             self.badge.setText(tr("console.badge_standby"))
-            self.badge.setStyleSheet("font: 600 11.5px 'Microsoft YaHei UI'; color: #94A3B8;")
+            self.badge.setStyleSheet("color:#8E8E93; font-size:11.5px; font-weight:500; background:transparent;")
+            self.top_bar.pill_state.setText(f"● {tr('console.bar_standby')}")
+            self.top_bar.pill_state.setStyleSheet(
+                "background:#202022; color:#9A9AA0; border:1px solid #2C2C30; "
+                "border-radius:10px; padding:2px 9px; font-size:11px; font-weight:700;"
+            )
+            self._status_pill_lbl.setText(tr("console.status_pill_standby"))
+            self._status_pill_lbl.setStyleSheet("color:#9A9AA0; font-size:11.5px; font-weight:500; background:transparent;")
             self.btn_toggle.setText(tr("console.btn_wake"))
-            self.btn_toggle.setStyleSheet("background:#0284C7; color:#FFFFFF; border:none; border-radius:8px; padding:6px 13px; font:600 12px 'Microsoft YaHei UI';")
+            self.btn_toggle.setObjectName("SidePrimaryBtn")
+        self.btn_toggle.style().unpolish(self.btn_toggle)
+        self.btn_toggle.style().polish(self.btn_toggle)
+        self._refresh_composer_cta()
 
     def showEvent(self, ev):
         super().showEvent(ev)
-        exclude_hwnd_from_capture(int(self.winId()))
+        hwnd = int(self.winId())
+        exclude_hwnd_from_capture(hwnd)
+        _apply_win11_dark_frame(hwnd, rounded=True)
 
     def closeEvent(self, ev):
         ev.ignore()
@@ -3653,7 +4480,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.log_box.appendPlainText(f"[{ts}] {msg}")
 
 
-# ---- Non-Intrusive Auto-Update Ready Floating Toast (visible even in tray standby!) ----
+# ---- Non-Intrusive Auto-Update Ready Floating Toast (Codex Dark Graphite) ----
 class UpdateReadyBanner(QtWidgets.QFrame):
     def __init__(self, on_apply_update, parent=None):
         super().__init__(parent)
@@ -3668,13 +4495,13 @@ class UpdateReadyBanner(QtWidgets.QFrame):
         )
         self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
         self.setStyleSheet(
-            "QFrame { background: rgba(15, 23, 42, 245); border: 1.5px solid #10B981; border-radius: 12px; }"
-            "QLabel { color: #F8FAFC; font: 600 12.5px 'Microsoft YaHei UI'; border: none; background: transparent; }"
-            "QPushButton#UpdBtn { background: #10B981; color: #052E16; border: none; border-radius: 8px; padding: 5px 12px; font: 700 12px 'Microsoft YaHei UI'; }"
-            "QPushButton#UpdBtn:hover { background: #34D399; }"
-            "QPushButton#UpdBtn:disabled { background: #065F46; color: #A7F3D0; }"
-            "QPushButton#LaterBtn { background: #1E293B; color: #CBD5E1; border: 1px solid #334155; border-radius: 8px; padding: 5px 9px; font: 600 11.5px 'Microsoft YaHei UI'; }"
-            "QPushButton#LaterBtn:hover { background: #334155; }"
+            "QFrame { background: rgba(24, 24, 26, 248); border: 1px solid #3A3A40; border-radius: 14px; }"
+            "QLabel { color: #ECECEC; font: 600 12.5px 'Microsoft YaHei UI'; border: none; background: transparent; }"
+            "QPushButton#UpdBtn { background: #F5F5F5; color: #141414; border: none; border-radius: 8px; padding: 5px 12px; font: 700 12px 'Microsoft YaHei UI'; }"
+            "QPushButton#UpdBtn:hover { background: #FFFFFF; }"
+            "QPushButton#UpdBtn:disabled { background: #3F3F46; color: #A1A1AA; }"
+            "QPushButton#LaterBtn { background: #262629; color: #D4D4D8; border: 1px solid #34343A; border-radius: 8px; padding: 5px 9px; font: 600 11.5px 'Microsoft YaHei UI'; }"
+            "QPushButton#LaterBtn:hover { background: #323237; }"
         )
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(14, 9, 10, 9)
@@ -3772,7 +4599,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.pill.setFixedHeight(32)
         self.pill.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
         self.pill.setStyleSheet(
-            "QFrame { background: rgba(12, 12, 16, 232); border: 1px solid rgba(255, 255, 255, 42); border-radius: 16px; }"
+            "QFrame { background: rgba(24, 24, 26, 238); border: 1px solid rgba(255, 255, 255, 34); border-radius: 16px; }"
         )
         pl = QtWidgets.QHBoxLayout(self.pill)
         pl.setContentsMargins(14, 0, 5, 0)
@@ -3844,6 +4671,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.recenter_top,
             self.quit_app,
             on_open_settings=self._show_settings,
+            on_toggle_annotate=self._toggle_annotate,
+            on_clear_annotations=self.overlay.clear_annotations,
+            on_cycle_safety=self._cycle_safety_mode,
+            on_submit_text=self._submit_console_text,
+            on_relaunch_admin=self.relaunch_as_admin if IS_WIN else None,
+            on_apply_update=self._apply_pending_update,
         )
         self._icon_standby = make_qwendive_tray_icon(active=False)
         self._icon_active = make_qwendive_tray_icon(active=True)
@@ -3874,9 +4707,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._apply_language()
         self._refresh_sub_info()
         self.console.append_log(tr("console.init_log", max=self.worker.max_lanes))
+        self.console.set_lanes_ui(0, self.worker.max_lanes)
+        self.console.set_safety_ui(self.worker.safety_mode)
         if IS_MAC:
             self.console.command_box.textChanged.connect(lambda text: setattr(worker, "drafting", bool(text)))
-            self.console.command_box.returnPressed.connect(self._submit)
             # Accessibility clients toggle a checkbox without "clicked". Follow the visible state instead.
             self.console.text_only.toggled.connect(lambda on: setattr(worker, "mic_muted", on))
             self.console.guide.toggled.connect(lambda on: on != worker.annotate_only and self._toggle_annotate())
@@ -3885,17 +4719,34 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.console.append_log("首次试用建议勾选「仅画圈指路」。说「停一下」或双击 Esc 停止。")
 
     def _submit(self) -> None:
-        line = self.console.command_box.text().strip()
+        self._submit_console_text(self.console.command_box.text().strip())
+
+    def _submit_console_text(self, line: str) -> None:
+        clean = (line or "").strip()
+        if not clean:
+            return
+        self.console.command_box.clear()
         if not self.worker.is_active:
-            self.console.append_log("请先唤醒千跃，再输入指令。")
-        elif line:
-            self.console.command_box.clear()
+            self.set_session_active(True)
+        self.console.append_log(f"⌨️ {clean}")
+        if IS_MAC:
             self.console.hide()
-            self.worker.submit_text(line)
+        self.worker.submit_text(clean)
+
+    def _cycle_safety_mode(self) -> None:
+        order = ("smart", "strict", "auto")
+        cur = self.worker.safety_mode
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "smart"
+        self.worker.safety_mode = nxt
+        self.worker.enqueue({"type": "config", "safety_mode": nxt})
+        self.console.set_safety_ui(nxt)
+        if IS_MAC:
+            self.console.strict.setChecked(nxt == "strict")
 
     def _toggle_safety(self) -> None:
         self.worker.safety_mode = "smart" if self.worker.safety_mode == "strict" else "strict"
         self.worker.enqueue({"type": "config", "safety_mode": self.worker.safety_mode})
+        self.console.set_safety_ui(self.worker.safety_mode)
         if IS_MAC:
             self.console.strict.setChecked(self.worker.safety_mode == "strict")
 
@@ -3962,9 +4813,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.tray.setToolTip(tr("tray.tip_standby"))
         tmenu = QtWidgets.QMenu()
         tmenu.setStyleSheet(
-            "QMenu { background: #11131A; color: #F1F5F9; border: 1px solid #334155; border-radius: 8px; padding: 4px; font: 12px 'Microsoft YaHei UI'; }"
-            "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
-            "QMenu::item:selected { background: #1E293B; }"
+            "QMenu { background: #18181A; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 10px; padding: 5px; font: 12px 'Microsoft YaHei UI'; }"
+            "QMenu::item { padding: 6px 14px; border-radius: 6px; }"
+            "QMenu::item:selected { background: #26262B; }"
+            "QMenu::separator { height: 1px; background: #2A2A2F; margin: 4px 8px; }"
         )
         self._tray_update_act = tmenu.addAction(tr("upd.btn_now"))
         self._tray_update_act.setVisible(False)
@@ -4060,6 +4912,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.worker.active_lanes_count = active_count
         self.worker.max_lanes = max_lanes
         self._tray_lanes_act.setText(f"🔀 自动并发上限：{max_lanes} 路 (自动按需扩容)")
+        self.console.set_lanes_ui(active_count, max_lanes)
         self._refresh_sub_info()
 
     def set_session_active(self, active: bool):
@@ -4237,6 +5090,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.worker.trigger_stop()  # An action already waiting for approval must not run in guide mode.
         self.worker.annotate_only = not self.worker.annotate_only
         self.worker.enqueue({"type": "config", "annotate_only": self.worker.annotate_only})
+        self.console.set_annotate_ui(self.worker.annotate_only)
         if IS_MAC:
             self.console.guide.setChecked(self.worker.annotate_only)
         self._tray_ann_act.setText("🎯 切回实控电脑" if self.worker.annotate_only else "⭕ 仅画圈指路 (不碰鼠标)")
@@ -4288,6 +5142,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.btn_head_update.setText(tr("upd.btn_head"))
         self.update_bar.show()
         self._sync_height_only()
+        self.console.set_update_badge(version)
         self.update_banner.show_version(version)
         try:
             self.tray.showMessage(
@@ -4407,9 +5262,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
     def _show_context_menu(self, gpos: QtCore.QPoint):
         menu = QtWidgets.QMenu(self)
         menu.setStyleSheet(
-            "QMenu { background: #11131A; color: #F1F5F9; border: 1px solid #334155; border-radius: 8px; padding: 4px; font: 12px 'Microsoft YaHei UI'; }"
-            "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
-            "QMenu::item:selected { background: #1E293B; }"
+            "QMenu { background: #18181A; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 10px; padding: 5px; font: 12px 'Microsoft YaHei UI'; }"
+            "QMenu::item { padding: 6px 14px; border-radius: 6px; }"
+            "QMenu::item:selected { background: #26262B; }"
+            "QMenu::separator { height: 1px; background: #2A2A2F; margin: 4px 8px; }"
         )
         act_update = None
         if self._pending_update_ver and self._pending_update_path:
@@ -4517,6 +5373,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.overlay.set_state(st)
         if cap:
             self._on_caption(cap)
+        else:
+            self.console.set_live_caption(st)
 
     def _on_partial(self, cap: str):
         """Update ONLY floating pill quietly during live partial speech — ZERO console log spam!"""
@@ -4524,6 +5382,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         short = full if len(full) <= 22 else (full[:21] + "…")
         self.status_lbl.setText(short)
         self.pill.adjustSize()
+        self.console.set_live_caption(full)
 
     def _on_caption(self, cap: str):
         full = cap.strip()
@@ -4531,6 +5390,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.status_lbl.setText(short)
         self.status_lbl.setToolTip(full)
         self.pill.adjustSize()
+        self.console.set_live_caption(full)
         self.console.append_log(full)
 
     def _on_rms(self, r: float):

@@ -18,7 +18,7 @@ else:
 _ADDRESS = re.compile(r"地址|网址|搜索引擎|address|omnibox|urlbar|locationbar|editandsearch|search or", re.I)
 _BROWSER = re.compile(r"^(?:(?:msedge|chrome|firefox|brave|opera|vivaldi|iexplore|browser)\.exe\b"
                       r"|(?:safari|google chrome|microsoft edge|firefox|brave browser|arc) \| )", re.I)
-_READ = {"wait", "annotate", "callout", "recall_memory"}
+_READ = {"wait", "annotate", "draw", "callout", "recall_memory"}
 _POINTER = {"click", "double_click", "right_click"}
 _ARITHMETIC = re.compile(
     r"(?:请|帮我|给我|算一下|计算一下|计算|算算|算|输入|求|[\s，,])*"
@@ -264,7 +264,7 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
             if c and act == "click" and ident.startswith("u"):
                 action.update(target_id=ident, x=c["x"], y=c["y"])
                 selected = c if c.get("t") in {"Input", "Combo"} else None
-            elif c and act in ("annotate", "callout") and c.get("bbox"):
+            elif c and act in ("annotate", "draw", "callout") and c.get("bbox"):
                 action.setdefault("x", c["x"])
                 action.setdefault("y", c["y"])
                 action.setdefault("bbox", list(c["bbox"]))
@@ -288,7 +288,7 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
                     if act == "click" and str(c.get("id", "")).startswith("u"):
                         action["target_id"] = str(c["id"])
                         selected = c if c.get("t") in {"Input", "Combo"} else None
-        elif act in ("annotate", "callout") and not ({"x1", "y1", "x2", "y2"} <= action.keys() or action.get("bbox")):
+        elif act in ("annotate", "draw", "callout") and not ({"x1", "y1", "x2", "y2"} <= action.keys() or action.get("bbox")):
             c = _unique_uia_by_name(str(action.get("label") or action.get("title") or ""), controls)
             if c and isinstance(c.get("bbox"), list) and len(c["bbox"]) == 4:
                 gx, gy = action.get("x"), action.get("y")

@@ -26,7 +26,7 @@ _SKYDIVE_ANDROID_SYSTEM_BASE = (
     '  {"act":"phone_op","op":"back|home|recents|notifications|quick_settings","label":"系统导航"} (Android global Back / Home / Recents / Notification shade / Quick Settings)\n'
     '  {"act":"wait","ms":800,"label":"等待页面加载"} (Pause briefly when an app or webview is still loading)\n'
     '  {"act":"take_over","label":"请手动完成登录/支付/验证码，完成后点击继续"} (GLM-Phone Human-in-the-Loop checkpoint: pauses automation and lets the human interact safely)\n'
-    '  {"act":"draw","shape":"circle|rect|arrow|line|star|heart|check|cross|text|polyline|polygon|clear","x1":200,"y1":300,"x2":600,"y2":460,"points":[[200,300],[350,250]],"color":"#38BDF8|#FACC15|#FF3B30","fill":false,"stroke_width":4,"label":"可选短标签","duration_ms":10000} (General vector screen annotation — supports arrows, stars, hearts, boxes, labels, and freeform polylines!)\n'
+    '  {"act":"draw","shape":"circle|rect|arrow|line|star|heart|check|cross|text|polyline|polygon|clear","x1":200,"y1":300,"x2":600,"y2":460,"points":[[200,300],[350,250]],"color":"#38BDF8|#FACC15|#FF3B30","fill":false,"stroke_width":4,"duration_ms":10000,"label":"可选短标签"} (General vector screen annotation — ALWAYS include coordinates `x1,y1,x2,y2` or `points` and short `label` <=12 chars!)\n'
     '  {"act":"callout","x1":200,"y1":300,"x2":600,"y2":460,"title":"卡片标题","text":"简明讲解屏幕内容","circle":true,"duration_ms":12000}\n'
     "Mobile Rules (GLM-Phone Workflow):\n"
     "1. ONE CLEAR STEP PER OBSERVATION: Mobile UIs transition quickly (app splash, bottom sheets, IME keyboard). Prefer 1-2 tight actions per step (e.g. tap search box + type, or single tap/swipe), then observe the fresh screenshot!\n"

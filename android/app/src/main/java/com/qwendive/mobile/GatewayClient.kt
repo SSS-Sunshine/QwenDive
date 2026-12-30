@@ -142,7 +142,7 @@ class GatewayClient(
         val token = AppConfig.getToken(context)
         val sep = if (base.contains("?")) "&" else "?"
         val encTok = URLEncoder.encode(token, "UTF-8")
-        val fullUrl = "$base${sep}token=$encTok&version=0.6.5-android&platform=android"
+        val fullUrl = "$base${sep}token=$encTok&version=0.6.6-android&platform=android"
 
         val client = buildHttpClient()
         val req = Request.Builder()
@@ -192,7 +192,7 @@ class GatewayClient(
         sendJson(
             JSONObject().apply {
                 put("type", "config")
-                put("client_version", "0.6.5-android")
+                put("client_version", "0.6.6-android")
                 put("client_platform", "android")
                 put("safety_mode", AppConfig.getSafetyMode(context))
                 put("listen_mode", "smart")
@@ -359,11 +359,30 @@ class GatewayClient(
             "take_over_closed" -> sink.onTakeOverClosed()
 
             "annotate" -> {
-                val x1 = data.optDouble("x1", data.optDouble("x", 500.0) - 35.0).toFloat()
-                val y1 = data.optDouble("y1", data.optDouble("y", 500.0) - 35.0).toFloat()
-                val x2 = data.optDouble("x2", data.optDouble("x", 500.0) + 35.0).toFloat()
-                val y2 = data.optDouble("y2", data.optDouble("y", 500.0) + 35.0).toFloat()
-                val kind = data.optString("shape", "").ifEmpty { data.optString("kind", "circle") }
+                val bboxArr = data.optJSONArray("bbox")
+                val cx = data.optDouble("x", 500.0)
+                val cy = data.optDouble("y", 500.0)
+                val x1 = when {
+                    data.has("x1") && !data.isNull("x1") -> data.optDouble("x1", cx - 55.0).toFloat()
+                    bboxArr != null && bboxArr.length() == 4 -> bboxArr.optDouble(0, cx - 55.0).toFloat()
+                    else -> (cx - 55.0).toFloat()
+                }
+                val y1 = when {
+                    data.has("y1") && !data.isNull("y1") -> data.optDouble("y1", cy - 40.0).toFloat()
+                    bboxArr != null && bboxArr.length() == 4 -> bboxArr.optDouble(1, cy - 40.0).toFloat()
+                    else -> (cy - 40.0).toFloat()
+                }
+                val x2 = when {
+                    data.has("x2") && !data.isNull("x2") -> data.optDouble("x2", cx + 55.0).toFloat()
+                    bboxArr != null && bboxArr.length() == 4 -> bboxArr.optDouble(2, cx + 55.0).toFloat()
+                    else -> (cx + 55.0).toFloat()
+                }
+                val y2 = when {
+                    data.has("y2") && !data.isNull("y2") -> data.optDouble("y2", cy + 40.0).toFloat()
+                    bboxArr != null && bboxArr.length() == 4 -> bboxArr.optDouble(3, cy + 40.0).toFloat()
+                    else -> (cy + 40.0).toFloat()
+                }
+                val kind = data.optString("shape", "").ifEmpty { data.optString("kind", "circle") }.ifEmpty { "circle" }
                 val pts = ArrayList<Pair<Float, Float>>()
                 val rawPts = data.optJSONArray("points")
                 if (rawPts != null) {
@@ -422,7 +441,7 @@ class GatewayClient(
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $cleanTok")
-            .header("User-Agent", "QwenDive-Android/0.6.5")
+            .header("User-Agent", "QwenDive-Android/0.6.6")
             .post(body)
             .build()
         return try {

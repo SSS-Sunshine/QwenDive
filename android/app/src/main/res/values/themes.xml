@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.QwenDive" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#38BDF8</item>
-        <item name="colorPrimaryVariant">#0284C7</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="android:windowBackground">#0B0F19</item>
-        <item name="android:statusBarColor">#0B0F19</item>
-        <item name="android:navigationBarColor">#0B0F19</item>
+        <item name="colorPrimary">#F5F5F5</item>
+        <item name="colorPrimaryVariant">#263B70</item>
+        <item name="colorOnPrimary">#141414</item>
+        <item name="android:windowBackground">#141414</item>
+        <item name="android:statusBarColor">#181818</item>
+        <item name="android:navigationBarColor">#141414</item>
     </style>
 </resources>

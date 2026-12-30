@@ -84,6 +84,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
                 val cmd = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 if (cmd.isNotBlank()) gateway.sendTypedCommand(cmd)
             }
+            ACTION_SYNC_CONFIG -> gateway.sendConfig()
             ACTION_STOP_SERVICE -> stopSelf()
         }
         return START_STICKY
@@ -141,41 +142,50 @@ class FloatingOrbService : Service(), GatewayEventSink {
         }
 
         lblStatus = TextView(this).apply {
-            text = "✦ ${I18n.tr(this@FloatingOrbService, "pill.standby")}"
-            setTextColor(Color.parseColor("#E2E8F0"))
+            text = "● ${I18n.tr(this@FloatingOrbService, "pill.standby")}"
+            setTextColor(Color.parseColor("#ECECEC"))
             textSize = 13f
             maxLines = 1
-            setPadding(0, 0, 16, 0)
+            setPadding(4, 0, 14, 0)
         }
         topRow.addView(lblStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         btnMic = Button(this).apply {
             text = "🎤"
             textSize = 13f
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            setTextColor(Color.parseColor("#ECECEC"))
+            setPadding(0, 0, 0, 0)
             setOnClickListener { toggleMic() }
         }
-        topRow.addView(btnMic, LinearLayout.LayoutParams(110, 92))
+        topRow.addView(btnMic, LinearLayout.LayoutParams(96, 84).apply { marginEnd = 8 })
 
         val btnTypeToggle = Button(this).apply {
-            text = "⌨️"
-            textSize = 13f
+            text = "⌨"
+            textSize = 14f
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            setTextColor(Color.parseColor("#ECECEC"))
+            setPadding(0, 0, 0, 0)
             setOnClickListener {
                 val show = quickInputRow.visibility != View.VISIBLE
                 quickInputRow.visibility = if (show) View.VISIBLE else View.GONE
                 setPillFocusable(show)
             }
         }
-        topRow.addView(btnTypeToggle, LinearLayout.LayoutParams(110, 92))
+        topRow.addView(btnTypeToggle, LinearLayout.LayoutParams(96, 84).apply { marginEnd = 8 })
 
         btnStop = Button(this).apply {
-            text = "⏹"
-            textSize = 13f
+            text = "■"
+            textSize = 12f
+            setBackgroundResource(R.drawable.bg_btn_primary_white)
+            setTextColor(Color.parseColor("#141414"))
+            setPadding(0, 0, 0, 0)
             setOnClickListener {
                 gateway.sendManualBargeIn()
                 canvasView.clearAll()
             }
         }
-        topRow.addView(btnStop, LinearLayout.LayoutParams(110, 92))
+        topRow.addView(btnStop, LinearLayout.LayoutParams(84, 84))
         pillRoot.addView(topRow)
 
         // Optional quick text command row (hidden by default)
@@ -186,12 +196,16 @@ class FloatingOrbService : Service(), GatewayEventSink {
         }
         edQuickCmd = EditText(this).apply {
             hint = I18n.tr(this@FloatingOrbService, "hint.quick_cmd")
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.parseColor("#F5F5F5"))
+            setHintTextColor(Color.parseColor("#8E8E93"))
+            setBackgroundResource(R.drawable.bg_input_dark)
+            setPadding(24, 14, 24, 14)
             textSize = 13f
         }
         val btnSend = Button(this).apply {
-            text = I18n.tr(this@FloatingOrbService, "btn.send")
+            text = "↑"
+            setBackgroundResource(R.drawable.bg_btn_primary_white)
+            setTextColor(Color.parseColor("#141414"))
             setOnClickListener {
                 val txt = edQuickCmd.text.toString().trim()
                 if (txt.isNotEmpty()) {
@@ -202,8 +216,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
                 }
             }
         }
-        quickInputRow.addView(edQuickCmd, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        quickInputRow.addView(btnSend)
+        quickInputRow.addView(edQuickCmd, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 10 })
+        quickInputRow.addView(btnSend, LinearLayout.LayoutParams(96, 88))
         pillRoot.addView(quickInputRow)
 
         // Sensitive action Approval row
@@ -214,11 +228,13 @@ class FloatingOrbService : Service(), GatewayEventSink {
             setPadding(0, 12, 0, 0)
         }
         lblApproval = TextView(this).apply {
-            setTextColor(Color.parseColor("#FCD34D"))
+            setTextColor(Color.parseColor("#E59838"))
             textSize = 12f
         }
         val btnAppOk = Button(this).apply {
             text = I18n.tr(this@FloatingOrbService, "pill.approve")
+            setBackgroundResource(R.drawable.bg_btn_primary_white)
+            setTextColor(Color.parseColor("#141414"))
             setOnClickListener {
                 approvalRow.visibility = View.GONE
                 gateway.sendApprovalDecision(true)
@@ -226,6 +242,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
         }
         val btnAppNo = Button(this).apply {
             text = I18n.tr(this@FloatingOrbService, "pill.reject")
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            setTextColor(Color.parseColor("#ECECEC"))
             setOnClickListener {
                 approvalRow.visibility = View.GONE
                 gateway.sendApprovalDecision(false)
@@ -243,12 +261,14 @@ class FloatingOrbService : Service(), GatewayEventSink {
             setPadding(0, 12, 0, 0)
         }
         lblTakeover = TextView(this).apply {
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(Color.parseColor("#ECECEC"))
             textSize = 12.5f
         }
         val toBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val btnResume = Button(this).apply {
             text = I18n.tr(this@FloatingOrbService, "pill.resume")
+            setBackgroundResource(R.drawable.bg_btn_primary_white)
+            setTextColor(Color.parseColor("#141414"))
             setOnClickListener {
                 takeoverRow.visibility = View.GONE
                 gateway.sendTakeOverDone(true)
@@ -256,6 +276,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
         }
         val btnCancelTo = Button(this).apply {
             text = I18n.tr(this@FloatingOrbService, "pill.cancel")
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            setTextColor(Color.parseColor("#ECECEC"))
             setOnClickListener {
                 takeoverRow.visibility = View.GONE
                 gateway.sendTakeOverDone(false)
@@ -396,6 +418,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
 
     companion object {
         const val ACTION_SEND_TEXT = "com.qwendive.mobile.SEND_TEXT"
+        const val ACTION_SYNC_CONFIG = "com.qwendive.mobile.SYNC_CONFIG"
         const val ACTION_STOP_SERVICE = "com.qwendive.mobile.STOP"
         const val EXTRA_TEXT = "text"
 

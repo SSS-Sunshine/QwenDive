@@ -22,6 +22,14 @@ class FeedbackDialog(Qt.QDialog):
         self.store = store
         self.setWindowTitle("QwenDive · 本机反馈记录")
         self.resize(770, 620)
+        self.setStyleSheet(
+            "QDialog { background: #141414; color: #ECECEC; }"
+            "QLabel, QCheckBox { color: #ECECEC; }"
+            "QTreeWidget, QPlainTextEdit, QComboBox { background: #1C1C1E; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 7px; }"
+            "QHeaderView::section { background: #18181A; color: #9A9AA0; border: none; border-bottom: 1px solid #2A2A2F; padding: 4px 8px; }"
+            "QPushButton { background: #222225; color: #ECECEC; border: 1px solid #303035; border-radius: 7px; padding: 5px 11px; font-weight: 600; }"
+            "QPushButton:hover { background: #2C2C30; }"
+        )
         layout = Qt.QVBoxLayout(self)
         self.toggle = Qt.QCheckBox("在本机记录不满、纠正和连续失败的信号")
         self.toggle.setChecked(store.enabled)
@@ -78,7 +86,16 @@ class FeedbackDialog(Qt.QDialog):
         super().showEvent(event)
         if sys.platform == "win32":
             # Match the overlay's capture exclusion where the OS supports it.
-            ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(self.winId())), 0x11)
+            hwnd = int(self.winId())
+            ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)
+            try:
+                dwm = ctypes.windll.dwmapi
+                v_dark = ctypes.c_int(1)
+                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(v_dark), ctypes.sizeof(v_dark))
+                v_cap = ctypes.c_int(0x00181818)
+                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(v_cap), ctypes.sizeof(v_cap))
+            except Exception:
+                pass
 
     def _toggle(self, enabled):
         try:

@@ -57,6 +57,21 @@ object AppConfig {
 
     fun getSafetyMode(ctx: Context): String = prefs(ctx).getString(KEY_SAFETY_MODE, "smart") ?: "smart"
 
+    fun setSafetyMode(ctx: Context, mode: String) {
+        val norm = if (mode in setOf("smart", "strict", "auto")) mode else "smart"
+        prefs(ctx).edit().putString(KEY_SAFETY_MODE, norm).apply()
+    }
+
+    fun cycleSafetyMode(ctx: Context): String {
+        val next = when (getSafetyMode(ctx)) {
+            "smart" -> "strict"
+            "strict" -> "auto"
+            else -> "smart"
+        }
+        setSafetyMode(ctx, next)
+        return next
+    }
+
     fun isAnnotateOnly(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ANNOTATE_ONLY, false)
 
     fun setAnnotateOnly(ctx: Context, enabled: Boolean) {
@@ -87,11 +102,22 @@ object I18n {
     private val strings: Map<String, Pair<String, String>> = mapOf(
         // key to Pair(English, Chinese)
         "lang.toggle" to Pair("🌐 中文", "🌐 EN"),
-        "title" to Pair("QwenDive Mobile · No-Root Co-Pilot", "QwenDive 安卓版 · 免 Root 语音操控"),
+        "title" to Pair("QwenDive · No-Root", "QwenDive · 免 Root"),
+        "bar.brand" to Pair("QwenDive", "QwenDive"),
         "subtitle" to Pair(
-            "GLM-Phone perception-action workflow connected to your QwenDive Gateway (:8151).",
-            "参考 GLM-Phone 闭环工作流，免 Root 直连 QwenDive 网关（:8151）。"
+            "No-Root Mobile Co-Pilot · GLM-Phone Workflow",
+            "免 Root 安卓语音操控 · GLM-Phone 闭环工作流"
         ),
+        "bar.standby" to Pair("Standby", "待机"),
+        "bar.live" to Pair("Live", "在线"),
+        "bar.setup" to Pair("Setup", "配置"),
+        "status.standby" to Pair("∞ Standby · Floating Orb Off", "∞ 休眠待机中 · 悬浮球已关闭"),
+        "status.live" to Pair("● Listening · Floating Orb Active", "● 在线运行 · 悬浮球已就绪"),
+        "safety.smart" to Pair("+ Smart Confirm", "+ 智能确认"),
+        "safety.strict" to Pair("+ Confirm Steps", "+ 每步确认"),
+        "safety.auto" to Pair("+ Full Access", "+ 完全访问"),
+        "guide.on" to Pair("⭕ Guide: On", "⭕ 仅标注: 开"),
+        "guide.off" to Pair("⭕ Guide", "⭕ 仅标注"),
         "grp.conn" to Pair("1. Gateway & Beta Invite Code", "1. 网关地址与体验码"),
         "lbl.server" to Pair("Gateway WebSocket URL", "网关 WebSocket 地址"),
         "lbl.token" to Pair("Invite Code / Access Token", "专属体验码 / 访问密钥"),

@@ -387,14 +387,20 @@ QWENDIVE_STEP_SCHEMA: dict[str, Any] = {
                         "type": "string",
                         "enum": ACTION_TYPES,
                     },
-                    "app": {"type": "string"},
+                    "shape": {
+                        "type": "string",
+                        "enum": [
+                            "circle", "ellipse", "rect", "arrow", "line",
+                            "star", "heart", "check", "cross", "text",
+                            "polyline", "polygon", "clear",
+                        ],
+                    },
                     "op": {"type": "string"},
+                    "app": {"type": "string"},
                     "url": {"type": "string"},
                     "value": {"type": "string"},
+                    "query": {"type": "string"},
                     "tab_index": {"type": "integer"},
-                    "occurrence": {"type": "integer"},
-                    "double": {"type": "boolean"},
-                    "right": {"type": "boolean"},
                     "target_id": {"type": "string"},
                     "x": {"type": "integer"},
                     "y": {"type": "integer"},
@@ -402,8 +408,15 @@ QWENDIVE_STEP_SCHEMA: dict[str, Any] = {
                     "y1": {"type": "integer"},
                     "x2": {"type": "integer"},
                     "y2": {"type": "integer"},
-                    "text": {"type": "string"},
+                    "points": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "number"}},
+                    },
                     "title": {"type": "string"},
+                    "text": {"type": "string"},
+                    "occurrence": {"type": "integer"},
+                    "double": {"type": "boolean"},
+                    "right": {"type": "boolean"},
                     "clear": {"type": "boolean"},
                     "press_enter": {"type": "boolean"},
                     "click_first": {"type": "boolean"},
@@ -414,26 +427,13 @@ QWENDIVE_STEP_SCHEMA: dict[str, Any] = {
                     "dy": {"type": "integer"},
                     "ms": {"type": "integer"},
                     "circle": {"type": "boolean"},
-                    "duration_ms": {"type": "integer"},
-                    "shape": {
-                        "type": "string",
-                        "enum": [
-                            "circle", "ellipse", "rect", "arrow", "line",
-                            "star", "heart", "check", "cross", "text",
-                            "polyline", "polygon", "clear",
-                        ],
-                    },
                     "color": {"type": "string"},
                     "fill": {"type": "boolean"},
                     "stroke_width": {"type": "integer"},
                     "closed": {"type": "boolean"},
-                    "points": {
-                        "type": "array",
-                        "items": {"type": "array", "items": {"type": "number"}},
-                    },
                     "cmd": {"type": "string"},
-                    "query": {"type": "string"},
                     "minutes": {"type": "number"},
+                    "duration_ms": {"type": "integer"},
                     "label": {"type": "string"},
                 },
                 "required": ["act"],
@@ -455,7 +455,7 @@ _SKYDIVE_SYSTEM_BASE = (
     '  {"act":"focus_window","app":"Antigravity|msedge|Code|notepad|WeChat|...","label":"切换到已打开窗口"}\n'
     '  {"act":"open_app","app":"notepad|calc|msedge|chrome|explorer|cmd|powershell|settings|https://...","label":"打开应用或网页"}\n'
     '  {"act":"click","target_id":"3","label":"选择已观察的控件"} then type with click_first=false for a focused input.\n'
-    '  {"act":"click_text","text":"可见按钮文字","occurrence":1,"double":false,"right":false,"x":500,"y":500,"label":"精准文字点击"} (PREFER this on game launchers/Qt/Canvas/visual-only UIs without UIA! Client locates exact text via Windows OCR and clicks dead-center.)\n'
+    '  {"act":"click_text","x":500,"y":500,"text":"可见按钮文字","occurrence":1,"double":false,"right":false,"label":"精准文字点击"} (PREFER this on game launchers/Qt/Canvas/visual-only UIs without UIA! Client locates exact text via Windows OCR and clicks dead-center.)\n'
     '  {"act":"window_op","op":"maximize|minimize|restore|close|close_all|snap_left|snap_right|switch_prev|show_desktop","app":"","label":"窗口管理"}\n'
     '  {"act":"browser_op","op":"new_tab|close_tab|reopen_tab|next_tab|prev_tab|switch_tab|back|forward|refresh|find|goto","url":"","query":"","tab_index":1,"label":"浏览器语义操作"}\n'
     '  {"act":"system_op","op":"settings|explorer_path|check_file|clipboard_copy|clipboard_paste|clipboard_set|clipboard_read|volume_up|volume_down|volume_set|volume_mute|media_play_pause","value":"wifi|bluetooth|display|sound|apps|0-100|路径或文本","label":"Windows系统语义操作"}\n'
@@ -470,7 +470,7 @@ _SKYDIVE_SYSTEM_BASE = (
     '  {"act":"drag","x":200,"y":300,"x2":600,"y2":300,"duration_ms":380} left drag (cards/sliders/swipes/canvas), normalized 0..1000 endpoints.\n'
     '  For simultaneous actions use key_down/key_up (key) or mouse_down/mouse_up (button) around moves or waits in ONE batch. Pair all downs. release_all ends holds. Gesture duration_ms 1..5000, total continuous hold <6s. Keep each batch below 16s including waits.\n'
     '  {"act":"wait","ms":500,"label":"等待加载"}\n'
-    '  {"act":"annotate","shape":"circle|rect|arrow|line|star|heart|check|cross|text|polyline|polygon|clear","x1":220,"y1":160,"x2":540,"y2":480,"points":[[300,300],[360,260],[420,300]],"color":"#38BDF8|#FACC15|#FF3B30|#4ADE80|#F472B6","fill":false,"stroke_width":4,"label":"可选短标签","duration_ms":10000} (General Skydive-style on-screen vector pen! `act:"draw"` is an alias. For `arrow`/`line`, `(x1,y1)` is the START/tail and `(x2,y2)` is the END/tip pointing to the target; for `star`/`heart`/`rect`/`circle`/`check`/`cross`, give tight `x1,y1,x2,y2` matching actual size; for ANY custom doodle/diagram/crown/glasses/bracket, emit `shape:"polyline"` or `"polygon"` with normalized `points`! You may emit multiple `draw`/`annotate` actions in ONE batch to compose rich visuals, and `shape:"clear"` erases drawings.)\n'
+    '  {"act":"annotate","shape":"circle|rect|arrow|line|star|heart|check|cross|text|polyline|polygon|clear","x1":220,"y1":160,"x2":540,"y2":480,"points":[[300,300],[360,260],[420,300]],"color":"#38BDF8|#FACC15|#FF3B30|#4ADE80|#F472B6","fill":false,"stroke_width":4,"duration_ms":10000,"label":"可选短标签"} (General Skydive-style on-screen vector pen! `act:"draw"` is an alias. ALWAYS include coordinates `x1,y1,x2,y2` or `x,y` (or `points` for `polyline`/`polygon`) and keep `label` short <=12 chars with no emoji spam! For `arrow`/`line`, `(x1,y1)` is START/tail and `(x2,y2)` is END/tip pointing to the target; for `star`/`heart`/`rect`/`circle`/`check`/`cross`, give tight `x1,y1,x2,y2` matching actual size; you may emit multiple `draw`/`annotate` actions in ONE batch, and `shape:"clear"` erases drawings.)\n'
     '  {"act":"callout","x1":300,"y1":200,"x2":600,"y2":420,"title":"卡片标题","text":"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！","circle":true,"duration_ms":14000} (set circle=false when explaining the whole screen without one specific region)\n'
     '  {"act":"bg_subtask","title":"任务简名","cmd":"PowerShell只读/诊断命令","label":"后台执行"}\n'
     '  {"act":"recall_memory","query":"关键词","minutes":60,"label":"回溯记忆"}\n'
@@ -688,8 +688,28 @@ def _clamp_coord(v: Any) -> int | None:
         return None
 
 
-def _build_annotate_message(a: dict[str, Any], *, default_duration_ms: int = 10000) -> dict[str, Any] | None:
-    """Convert a VLM `annotate` / `draw` action into a rich client vector-overlay message."""
+def _norm_axis(v: Any, dim: int = 0, use_pixels: bool = False) -> int | None:
+    try:
+        fv = float(v)
+    except (TypeError, ValueError):
+        return None
+    if use_pixels and dim > 1000:
+        fv = (fv / float(dim)) * 1000.0
+    return max(0, min(1000, int(round(fv))))
+
+
+def _build_annotate_message(
+    a: dict[str, Any],
+    *,
+    default_duration_ms: int = 10000,
+    screen_w: int = 0,
+    screen_h: int = 0,
+) -> dict[str, Any] | None:
+    """Convert a VLM `annotate` / `draw` action into a rich client vector-overlay message.
+
+    Handles normalized 0..1000 coords, auto-rescales accidental pixel coords (>1000)
+    using `(screen_w, screen_h)`, and preserves point-anchored shapes (`x1==x2, y1==y2`).
+    """
     shape = str(a.get("shape") or a.get("kind") or "circle").strip().lower()
     if shape == "box":
         shape = "rect"
@@ -709,13 +729,40 @@ def _build_annotate_message(a: dict[str, Any], *, default_duration_ms: int = 100
         dur = default_duration_ms
     label = str(a.get("label") or a.get("text") or "")[:44]
 
-    # 1. Freeform vector path (`polyline` / `polygon`) via normalized `points`
+    # Auto-detect if model accidentally emitted native pixel coordinates (>1000) instead of 0..1000
+    raw_nums: list[float] = []
+    for k in ("x", "y", "x1", "y1", "x2", "y2"):
+        if a.get(k) is not None:
+            try:
+                raw_nums.append(float(a[k]))
+            except (TypeError, ValueError):
+                pass
+    raw_bbox = a.get("bbox")
+    if isinstance(raw_bbox, (list, tuple)):
+        for v in raw_bbox:
+            try:
+                raw_nums.append(float(v))
+            except (TypeError, ValueError):
+                pass
     raw_pts = a.get("points")
+    if isinstance(raw_pts, list):
+        for pt in raw_pts[:64]:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                try:
+                    raw_nums.extend([float(pt[0]), float(pt[1])])
+                except (TypeError, ValueError):
+                    pass
+    use_px = any(v > 1000.0 for v in raw_nums)
+    eff_w = screen_w if screen_w > 1000 else (max(int(max(raw_nums, default=1920)), 1920) if use_px else 0)
+    eff_h = screen_h if screen_h > 1000 else (1080 if use_px else 0)
+
+    # 1. Freeform vector path (`polyline` / `polygon`) via normalized `points`
     clean_pts: list[list[int]] = []
     if isinstance(raw_pts, list):
         for pt in raw_pts[:64]:
             if isinstance(pt, (list, tuple)) and len(pt) >= 2:
-                px, py = _clamp_coord(pt[0]), _clamp_coord(pt[1])
+                px = _norm_axis(pt[0], eff_w, use_px)
+                py = _norm_axis(pt[1], eff_h, use_px)
                 if px is not None and py is not None:
                     clean_pts.append([px, py])
     if shape in ("polyline", "polygon") and len(clean_pts) >= 2:
@@ -745,10 +792,10 @@ def _build_annotate_message(a: dict[str, Any], *, default_duration_ms: int = 100
 
     # 2. Directed shapes (`arrow` / `line`) MUST preserve exact start (x1,y1) -> end (x2,y2) direction!
     if shape in ("arrow", "line"):
-        sx = _clamp_coord(a.get("x1") if a.get("x1") is not None else a.get("x"))
-        sy = _clamp_coord(a.get("y1") if a.get("y1") is not None else a.get("y"))
-        ex = _clamp_coord(a.get("x2"))
-        ey = _clamp_coord(a.get("y2"))
+        sx = _norm_axis(a.get("x1") if a.get("x1") is not None else a.get("x"), eff_w, use_px)
+        sy = _norm_axis(a.get("y1") if a.get("y1") is not None else a.get("y"), eff_h, use_px)
+        ex = _norm_axis(a.get("x2"), eff_w, use_px)
+        ey = _norm_axis(a.get("y2"), eff_h, use_px)
         if sx is None or sy is None or ex is None or ey is None:
             return None
         return {
@@ -769,19 +816,32 @@ def _build_annotate_message(a: dict[str, Any], *, default_duration_ms: int = 100
             "duration_ms": dur,
         }
 
-    # 3. Bounded or centered shapes (`circle`, `ellipse`, `rect`, `star`, `heart`, `check`, `cross`, `text`)
-    bbox = _extract_bbox(a)
-    if bbox is None and all(a.get(k) is not None for k in ("x1", "y1", "x2", "y2")):
-        c1, c2 = _clamp_coord(a.get("x1")), _clamp_coord(a.get("x2"))
-        r1, r2 = _clamp_coord(a.get("y1")), _clamp_coord(a.get("y2"))
-        if None not in (c1, c2, r1, r2) and c1 != c2 and r1 != r2:
-            bbox = [min(c1, c2), min(r1, r2), max(c1, c2), max(r1, r2)]
-    cx = _clamp_coord(a.get("x"))
-    cy = _clamp_coord(a.get("y"))
+    # 3. Bounded or point-centered shapes (`circle`, `ellipse`, `rect`, `star`, `heart`, `check`, `cross`, `text`)
+    bbox: list[int] | None = None
+    c1 = c2 = r1 = r2 = None
+    if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4:
+        c1 = _norm_axis(raw_bbox[0], eff_w, use_px)
+        r1 = _norm_axis(raw_bbox[1], eff_h, use_px)
+        c2 = _norm_axis(raw_bbox[2], eff_w, use_px)
+        r2 = _norm_axis(raw_bbox[3], eff_h, use_px)
+    elif any(a.get(k) is not None for k in ("x1", "y1", "x2", "y2")):
+        c1 = _norm_axis(a.get("x1"), eff_w, use_px)
+        r1 = _norm_axis(a.get("y1"), eff_h, use_px)
+        c2 = _norm_axis(a.get("x2"), eff_w, use_px)
+        r2 = _norm_axis(a.get("y2"), eff_h, use_px)
+    if None not in (c1, c2, r1, r2) and c1 != c2 and r1 != r2:
+        bbox = [min(c1, c2), min(r1, r2), max(c1, c2), max(r1, r2)]
+    cx = _norm_axis(a.get("x"), eff_w, use_px)
+    cy = _norm_axis(a.get("y"), eff_h, use_px)
     if bbox is not None:
         cx = (bbox[0] + bbox[2]) // 2
         cy = (bbox[1] + bbox[3]) // 2
-    elif cx is None or cy is None:
+    else:
+        if cx is None and c1 is not None:
+            cx = (c1 + c2) // 2 if c2 is not None else c1
+        if cy is None and r1 is not None:
+            cy = (r1 + r2) // 2 if r2 is not None else r1
+    if cx is None or cy is None:
         return None
     msg: dict[str, Any] = {
         "type": "annotate",
@@ -1104,7 +1164,7 @@ async def _plan_skydive_windows_batch(
         has_artifact_goal=bool(actx.get("expected_artifact")),
         is_qa=qa_lane_mode,
     )
-    base_max_tokens = 580 if use_plan else 360
+    base_max_tokens = 720 if use_plan else 460
     req_max_tokens = max(base_max_tokens, THINKING_MAX_TOKENS) if step_effort != "none" else base_max_tokens
     messages = [
         {"role": "system", "content": sys_prompt},
@@ -1208,7 +1268,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.6",
+            "version": "5.6.7",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -2252,6 +2312,7 @@ class NativeSkydiveSession:
             # Render visual annotations (bbox-adaptive circles!) AND clean typing/clicking visuals!
             has_typing_or_click = bool(act_types & {"type", "click", "double_click", "right_click", "click_text"})
             allow_circle_annotations = self.annotate_only or _is_annotate_request(user_text) or not has_typing_or_click
+            emitted_visuals: list[dict[str, Any]] = []
             for a in actions:
                 act_k = str(a.get("act", "")).lower()
                 bbox = _extract_bbox(a)
@@ -2277,12 +2338,26 @@ class NativeSkydiveSession:
                     if bbox:
                         msg_co["bbox"] = bbox
                     await self.send_json(msg_co)
+                    emitted_visuals.append({"act": "callout", "x": cx, "y": cy, "title": msg_co["title"]})
                 elif act_k in _DRAW_ACTS:
                     if not allow_circle_annotations:
                         continue  # Avoid weird stray marks right before typing/clicking!
-                    msg_ann = _build_annotate_message(a, default_duration_ms=10000 if act_k == "draw" or a.get("shape") else 3800)
+                    msg_ann = _build_annotate_message(
+                        a,
+                        default_duration_ms=10000 if act_k == "draw" or a.get("shape") else 3800,
+                        screen_w=int(ctx.get("screen_w") or 0),
+                        screen_h=int(ctx.get("screen_h") or 0),
+                    )
                     if msg_ann is not None:
                         await self.send_json(msg_ann)
+                        emitted_visuals.append({
+                            "act": act_k,
+                            "shape": msg_ann.get("shape"),
+                            "x": msg_ann.get("x"),
+                            "y": msg_ann.get("y"),
+                            "bbox": msg_ann.get("bbox"),
+                            "label": msg_ann.get("label"),
+                        })
                 elif act_k in ("click", "double_click", "right_click"):
                     if has_xy:
                         await self.send_json(
@@ -2642,6 +2717,7 @@ class NativeSkydiveSession:
                     step=step,
                     track=track,
                     asr_text=user_text,
+                    actions=emitted_visuals[:6],
                     reply_text=explain_txt or speak_txt,
                     done=True,
                     llm_ms=plan_ms,
@@ -2891,7 +2967,12 @@ class NativeSkydiveSession:
         marks = [a for a in actions if str(a.get("act", "")).lower() in _DRAW_ACTS]
         emitted_marks = 0
         for a in marks:
-            m_ann = _build_annotate_message(a, default_duration_ms=10000 if a.get("act") == "draw" or a.get("shape") else 3800)
+            m_ann = _build_annotate_message(
+                a,
+                default_duration_ms=10000 if a.get("act") == "draw" or a.get("shape") else 3800,
+                screen_w=int(ctx.get("screen_w") or 0),
+                screen_h=int(ctx.get("screen_h") or 0),
+            )
             if m_ann is not None:
                 await self.send_json(m_ann)
                 emitted_marks += 1
@@ -3480,7 +3561,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.6",
+            "version": "5.6.7",
             "active_sessions": len(_native_sessions),
             "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,

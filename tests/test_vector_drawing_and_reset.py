@@ -71,6 +71,58 @@ class VectorDrawingProtocolTests(unittest.TestCase):
         for s in ("在我脸上画两颗星星", "画个箭头指着这里", "框出这个按钮", "draw a star here", "sketch an arrow"):
             self.assertTrue(gateway._is_annotate_request(s), f"Expected annotate request: {s!r}")
 
+    def test_xgrammar_schema_key_order_matches_all_prompt_examples(self) -> None:
+        """Prevent XGrammar key-order traps: every action example in system prompts must declare keys
+        in strictly increasing order of QWENDIVE_STEP_SCHEMA action properties."""
+        import json
+        import re
+        from server import android_skills
+
+        props = list(gateway.QWENDIVE_STEP_SCHEMA["properties"]["actions"]["items"]["properties"].keys())
+        pos = {k: i for i, k in enumerate(props)}
+        self.assertLess(pos["shape"], pos["x1"], "`shape` must precede x1/y1/x2/y2 under XGrammar")
+        self.assertLess(pos["shape"], pos["x"], "`shape` must precede x/y under XGrammar")
+
+        for label, prompt in (
+            ("windows", gateway._SKYDIVE_SYSTEM_BASE),
+            ("android", android_skills._SKYDIVE_ANDROID_SYSTEM_BASE),
+            ("linux", gateway._SKYDIVE_LINUX_SYSTEM_BASE),
+        ):
+            for m in re.finditer(r'\{"act":[^\n]+?\}', prompt):
+                snippet = m.group(0)
+                try:
+                    obj = json.loads(snippet)
+                except Exception:
+                    continue
+                keys = list(obj.keys())
+                idxs = [pos[k] for k in keys if k in pos]
+                self.assertEqual(
+                    idxs,
+                    sorted(idxs),
+                    f"Prompt {label} example violates XGrammar schema key order: {keys} (snippet={snippet})",
+                )
+
+    def test_pixel_coordinate_auto_normalization_and_point_box_fallback(self) -> None:
+        # Pixel coordinates (>1000) on 1920x1080 must normalize cleanly instead of collapsing to 1000==1000 -> None!
+        px_msg = gateway._build_annotate_message(
+            {"act": "annotate", "shape": "circle", "x1": 1200, "y1": 300, "x2": 1700, "y2": 700, "color": "#38BDF8"},
+            screen_w=1920,
+            screen_h=1080,
+        )
+        self.assertIsNotNone(px_msg)
+        assert px_msg is not None
+        self.assertEqual(px_msg["bbox"], [625, 278, 885, 648])
+        self.assertEqual((px_msg["x"], px_msg["y"]), (755, 463))
+
+        # Zero-area point box (x1==x2, y1==y2) must still emit a valid centered text/circle mark!
+        pt_msg = gateway._build_annotate_message(
+            {"act": "annotate", "shape": "text", "x1": 120, "y1": 80, "x2": 120, "y2": 80, "label": "Here"},
+        )
+        self.assertIsNotNone(pt_msg)
+        assert pt_msg is not None
+        self.assertEqual((pt_msg["x"], pt_msg["y"]), (120, 80))
+        self.assertEqual(pt_msg["shape"], "text")
+
 
 @unittest.skipUnless(sys.platform == "win32", "Windows PyQt5 GUI & Overlay tests")
 class OverlayAndRestoreDefaultsGuiTests(unittest.TestCase):
@@ -97,10 +149,50 @@ class OverlayAndRestoreDefaultsGuiTests(unittest.TestCase):
         ov.render(pix)
         self.assertFalse(pix.isNull())
 
+        # Regression: empty dict `extra={}` must preserve `kind` (never turn into "none"!)
+        ov.add_annotation(500, 500, "LegacyCircle", "circle", 5000, [420, 420, 580, 580], {})
+        ov.add_annotation(300, 400, "", "click", 1200, None, {})
+        self.assertEqual(ov._items[-2]["kind"], "circle")
+        self.assertEqual(ov._items[-1]["kind"], "click")
+
         # Clear shape removes all drawings cleanly
         ov.add_annotation(500, 500, "", "clear", 500, None, {"shape": "clear"})
         self.assertEqual(len(ov._items), 0)
         ov.close()
+        qapp.processEvents()
+
+    def test_codex_console_topbar_composer_and_bilingual_switch(self) -> None:
+        from PyQt5 import QtWidgets
+        from client import i18n, qwendive_app as app
+
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        submitted: list[str] = []
+        con = app.QwenDiveConsole(
+            on_toggle_active=lambda: None,
+            on_enroll_vp=lambda: None,
+            on_toggle_draw=lambda: None,
+            on_recenter=lambda: None,
+            on_quit=lambda: None,
+            on_open_settings=lambda: None,
+            on_submit_text=submitted.append,
+        )
+        i18n.set_lang("en", persist=False)
+        con.apply_language()
+        self.assertIn("Standby", con.top_bar.pill_state.text())
+        con.set_active_ui(True)
+        self.assertIn("Live", con.top_bar.pill_state.text())
+        con.set_lanes_ui(2, 8)
+        self.assertIn("2/8", con.top_bar.pill_lanes.text())
+        con.append_log("🎤 Draw a circle around the chart")
+        con.append_log("✦ [QwenDive] Done — circle drawn.")
+        self.assertIn("Draw a circle", con.log_box.toPlainText())
+        con.command_box.setText("open settings")
+        con._on_composer_enter()
+        self.assertEqual(submitted, ["open settings"])
+        i18n.set_lang("zh", persist=False)
+        con.apply_language()
+        self.assertIn("在线", con.top_bar.pill_state.text())
+        con.close()
         qapp.processEvents()
 
     def test_settings_restore_defaults_preserves_remote_beta_and_resets_parameters(self) -> None:

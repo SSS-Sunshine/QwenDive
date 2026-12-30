@@ -44,58 +44,59 @@ QDialog, QWidget {{
     font-size: 12px;
 }}
 QDialog {{
-    background: #0B0F19;
-    color: #E2E8F0;
+    background: #141414;
+    color: #ECECEC;
 }}
 QLabel#HeroTitle {{
     font-size: 16px;
     font-weight: 700;
-    color: #38BDF8;
+    color: #F5F5F5;
 }}
 QLabel#SubText {{
     font-size: 11.5px;
-    color: #94A3B8;
+    color: #8E8E93;
 }}
 QLineEdit {{
-    background: #0F172A;
-    color: #F8FAFC;
-    border: 1.5px solid #334155;
-    border-radius: 9px;
+    background: #141414;
+    color: #F5F5F5;
+    border: 1.5px solid #303036;
+    border-radius: 10px;
     padding: 9px 12px;
     font-size: 13.5px;
 }}
 QLineEdit:focus {{
-    border-color: #38BDF8;
+    border-color: #6B6B73;
 }}
 QPushButton {{
-    background: #1E293B;
-    color: #F8FAFC;
-    border: 1px solid #334155;
+    background: #222225;
+    color: #ECECEC;
+    border: 1px solid #303035;
     border-radius: 8px;
     padding: 8px 14px;
     font-weight: 600;
 }}
 QPushButton:hover {{
-    background: #334155;
+    background: #2C2C30;
 }}
 QPushButton#StartBtn {{
-    background: #0284C7;
+    background: #F5F5F5;
     border: none;
-    color: #FFFFFF;
+    color: #141414;
     padding: 9px 20px;
     font-size: 13.5px;
+    font-weight: 700;
 }}
 QPushButton#StartBtn:hover {{
-    background: #0369A1;
+    background: #FFFFFF;
 }}
 QPushButton#StartBtn:disabled {{
-    background: #1E3A5F;
-    color: #94A3B8;
+    background: #2A2A2F;
+    color: #7A7A82;
 }}
 QFrame#Card {{
-    background: #111827;
-    border: 1px solid #1E293B;
-    border-radius: 10px;
+    background: #1C1C1E;
+    border: 1px solid #2A2A2F;
+    border-radius: 12px;
 }}
 """
 
@@ -165,7 +166,13 @@ class BetaInviteDialog(QtWidgets.QDialog):
         super().showEvent(event)
         if sys.platform == "win32":
             try:
-                ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(self.winId())), 0x11)
+                hwnd = int(self.winId())
+                ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)
+                dwm = ctypes.windll.dwmapi
+                v_dark = ctypes.c_int(1)
+                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(v_dark), ctypes.sizeof(v_dark))
+                v_cap = ctypes.c_int(0x00181818)
+                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(v_cap), ctypes.sizeof(v_cap))
             except Exception:
                 pass
 

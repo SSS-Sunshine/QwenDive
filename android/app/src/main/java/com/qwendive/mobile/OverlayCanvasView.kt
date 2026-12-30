@@ -44,24 +44,24 @@ class OverlayCanvasView(context: Context) : View(context) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val cardBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#EB0F172A")
+        color = Color.parseColor("#F018181A")
         style = Paint.Style.FILL
     }
 
     private val cardBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#38BDF8")
+        color = Color.parseColor("#383840")
         style = Paint.Style.STROKE
         strokeWidth = 3f
     }
 
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#38BDF8")
+        color = Color.parseColor("#F5F5F5")
         textSize = 36f
         isFakeBoldText = true
     }
 
     private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F1F5F9")
+        color = Color.parseColor("#D4D4D8")
         textSize = 30f
     }
 
@@ -230,7 +230,9 @@ class OverlayCanvasView(context: Context) : View(context) {
                 }
 
                 "circle", "ellipse" -> {
-                    val box = RectF(min(rx1, rx2) - 8f, min(ry1, ry2) - 8f, max(rx1, rx2) + 8f, max(ry1, ry2) + 8f)
+                    val effRx = max(42f, (max(rx1, rx2) - min(rx1, rx2)) / 2f + 10f)
+                    val effRy = max(36f, (max(ry1, ry2) - min(ry1, ry2)) / 2f + 10f)
+                    val box = RectF(cx - effRx, cy - effRy, cx + effRx, cy + effRy)
                     val p = Path().apply { addOval(box, Path.Direction.CW) }
                     drawGlowPath(canvas, p, baseColor, it.strokeWidth, it.fill)
                 }

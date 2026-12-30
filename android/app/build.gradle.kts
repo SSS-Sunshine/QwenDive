@@ -11,8 +11,8 @@ android {
         applicationId = "com.qwendive.mobile"
         minSdk = 30
         targetSdk = 35
-        versionCode = 65
-        versionName = "0.6.5-android"
+        versionCode = 66
+        versionName = "0.6.6-android"
     }
 
     buildTypes {

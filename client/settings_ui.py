@@ -56,77 +56,79 @@ QDialog, QWidget {{
     font-size: 12px;
 }}
 QDialog {{
-    background: #0B0F19;
-    color: #E2E8F0;
+    background: #141414;
+    color: #ECECEC;
 }}
 QScrollArea {{
-    background: #111827;
+    background: #181818;
     border: none;
 }}
 QWidget#ScrollTabBody {{
-    background: #111827;
+    background: #181818;
 }}
 QScrollBar:vertical {{
-    background: #0B1220;
-    width: 8px;
-    border-radius: 4px;
+    background: #141414;
+    width: 7px;
+    border-radius: 3px;
 }}
 QScrollBar::handle:vertical {{
-    background: #334155;
-    border-radius: 4px;
+    background: #2E2E32;
+    border-radius: 3px;
     min-height: 24px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: #475569;
+    background: #44444A;
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0px;
 }}
 QLabel {{
-    color: #E2E8F0;
+    color: #ECECEC;
 }}
 QLabel#TitleLbl {{
     font-size: 15px;
     font-weight: 700;
-    color: #38BDF8;
+    color: #F5F5F5;
 }}
 QLabel#SubLbl {{
     font-size: 11px;
-    color: #94A3B8;
+    color: #8E8E93;
 }}
 QLabel#HintLbl {{
     font-size: 10.5px;
-    color: #64748B;
+    color: #7A7A82;
 }}
 QTabWidget::pane {{
-    border: 1px solid #1E293B;
-    border-radius: 9px;
-    background: #111827;
+    border: 1px solid #262626;
+    border-radius: 10px;
+    background: #181818;
     top: -1px;
 }}
 QTabBar::tab {{
-    background: #0F172A;
-    color: #94A3B8;
-    border: 1px solid #1E293B;
+    background: #141414;
+    color: #8E8E93;
+    border: 1px solid #262626;
     border-bottom: none;
-    border-top-left-radius: 7px;
-    border-top-right-radius: 7px;
-    padding: 5px 13px;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 6px 18px;
+    min-width: 152px;
     margin-right: 4px;
     font-weight: 600;
 }}
 QTabBar::tab:selected {{
-    background: #111827;
-    color: #38BDF8;
-    border-color: #334155;
+    background: #181818;
+    color: #F5F5F5;
+    border-color: #343438;
 }}
 QGroupBox {{
-    border: 1px solid #1E293B;
-    border-radius: 8px;
+    border: 1px solid #262626;
+    border-radius: 10px;
     margin-top: 8px;
-    padding: 9px 10px 8px 10px;
+    padding: 10px 11px 9px 11px;
     font-weight: 700;
-    color: #CBD5E1;
+    color: #D4D4D8;
+    background: #1C1C1E;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin;
@@ -134,78 +136,81 @@ QGroupBox::title {{
     padding: 0 5px;
 }}
 QLineEdit, QComboBox, QSpinBox {{
-    background: #0B1220;
-    color: #F8FAFC;
-    border: 1px solid #334155;
-    border-radius: 6px;
+    background: #141414;
+    color: #F5F5F5;
+    border: 1px solid #2E2E33;
+    border-radius: 7px;
     padding: 4px 8px;
-    min-height: 18px;
+    min-height: 19px;
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
-    border-color: #38BDF8;
+    border-color: #6B6B73;
 }}
 QComboBox QAbstractItemView {{
-    background: #0F172A;
-    color: #F8FAFC;
-    selection-background-color: #0284C7;
-    border: 1px solid #334155;
+    background: #1C1C1E;
+    color: #F5F5F5;
+    selection-background-color: #263B70;
+    border: 1px solid #303036;
 }}
 QCheckBox {{
     spacing: 7px;
-    color: #E2E8F0;
+    color: #ECECEC;
     font-weight: 600;
 }}
 QCheckBox::indicator {{
     width: 15px;
     height: 15px;
     border-radius: 4px;
-    border: 1px solid #475569;
-    background: #0B1220;
+    border: 1px solid #44444A;
+    background: #141414;
 }}
 QCheckBox::indicator:checked {{
-    background: #0284C7;
-    border-color: #38BDF8;
+    background: #F5F5F5;
+    border-color: #F5F5F5;
 }}
 QPushButton {{
-    background: #1E293B;
-    color: #F8FAFC;
-    border: 1px solid #334155;
-    border-radius: 7px;
+    background: #222225;
+    color: #ECECEC;
+    border: 1px solid #303035;
+    border-radius: 8px;
     padding: 5px 11px;
     font-weight: 600;
 }}
 QPushButton:hover {{
-    background: #334155;
+    background: #2C2C30;
+    border-color: #3E3E45;
 }}
 QPushButton:disabled {{
-    color: #64748B;
-    background: #131B2E;
+    color: #6E6E73;
+    background: #18181A;
 }}
 QPushButton#PrimaryBtn {{
-    background: #0284C7;
+    background: #F5F5F5;
     border: none;
-    color: #FFFFFF;
+    color: #141414;
     padding: 5px 16px;
+    font-weight: 700;
 }}
 QPushButton#PrimaryBtn:hover {{
-    background: #0369A1;
+    background: #FFFFFF;
 }}
 QPushButton#PresetBtn {{
-    background: #0F172A;
-    border: 1px solid #334155;
-    border-radius: 8px;
+    background: #18181A;
+    border: 1px solid #2C2C30;
+    border-radius: 9px;
     padding: 6px 8px;
     text-align: left;
+    color: #D4D4D8;
 }}
 QPushButton#PresetBtn:checked {{
-    background: #0C253D;
-    border: 1.5px solid #38BDF8;
-    color: #E0F2FE;
+    background: #24262E;
+    border: 1.5px solid #ECECEC;
+    color: #FFFFFF;
 }}
 QFrame#BannerBox {{
-    background: #0F172A;
-    border: 1px solid #1E293B;
-    border-radius: 8px;
+    background: #1C1C1E;
+    border: 1px solid #2A2A2F;
+    border-radius: 9px;
 }}
 """
 
@@ -307,7 +312,7 @@ class SettingsDialog(QtWidgets.QDialog):
         sc.setFrameShape(QtWidgets.QFrame.NoFrame)
         sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
         sc.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
-        sc.viewport().setStyleSheet("background: #111827;")
+        sc.viewport().setStyleSheet("background: #181818;")
         sc.setWidget(content)
         return sc
 
@@ -315,7 +320,13 @@ class SettingsDialog(QtWidgets.QDialog):
         super().showEvent(event)
         if sys.platform == "win32":
             try:
-                ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(self.winId())), 0x11)
+                hwnd = int(self.winId())
+                ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)
+                dwm = ctypes.windll.dwmapi
+                v_dark = ctypes.c_int(1)
+                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(v_dark), ctypes.sizeof(v_dark))
+                v_cap = ctypes.c_int(0x00181818)
+                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(v_cap), ctypes.sizeof(v_cap))
             except Exception:
                 pass
 

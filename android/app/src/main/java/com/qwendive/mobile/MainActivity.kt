@@ -4,11 +4,16 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -25,17 +30,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * English-default Page-1 Control Console for QwenDive Mobile (No-Root Android)
- * with instant `🌐 中文 / 🌐 EN` toggle, 3-step No-Root permission checklist,
- * Beta Invite Code verification, and Floating Orb launcher.
+ * Codex-styled Page-1 Control Console for QwenDive Mobile (No-Root Android):
+ *   - Sticky matte-graphite Top Status Bar (#181818) with live status pill, permission counter,
+ *     one-tap `🌐 中文 / 🌐 EN` toggle, and collapsible Setup drawer.
+ *   - Codex conversation stream (right-aligned #263B70 user bubbles, muted #8E8E93 action rows).
+ *   - Centered floating status pill + sticky bottom Codex Composer Pill (#222225) with amber
+ *     safety chip and crisp white circular CTA button (#F5F5F5).
  */
 class MainActivity : AppCompatActivity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    // Top Status Bar
     private lateinit var lblTitle: TextView
-    private lateinit var lblSubtitle: TextView
+    private lateinit var pillState: TextView
+    private lateinit var pillPerms: TextView
     private lateinit var btnLang: Button
+    private lateinit var btnToggleSetup: Button
+
+    // Collapsible Setup Panel (Gateway + 3-Step Permissions)
+    private lateinit var setupPanel: LinearLayout
+    private lateinit var lblSubtitle: TextView
     private lateinit var lblGrpConn: TextView
     private lateinit var lblServer: TextView
     private lateinit var edServer: EditText
@@ -55,12 +70,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lblMic: TextView
     private lateinit var btnMicPerm: Button
 
-    private lateinit var btnWake: Button
-    private lateinit var lblQuickCmd: TextView
-    private lateinit var edQuickCmd: EditText
-    private lateinit var btnSendCmd: Button
+    // Codex Stream + Bottom Composer
+    private lateinit var scrollView: ScrollView
     private lateinit var lblLogTitle: TextView
-    private lateinit var tvLog: TextView
+    private lateinit var feedContainer: LinearLayout
+    private lateinit var lblStatusChip: TextView
+    private lateinit var edQuickCmd: EditText
+    private lateinit var btnSafetyChip: TextView
+    private lateinit var btnGuideChip: TextView
+    private lateinit var btnWakeCta: Button
+
+    private var setupExpanded = true
 
     private val logListener: (String) -> Unit = {
         runOnUiThread { refreshLogs() }
@@ -72,6 +92,7 @@ class MainActivity : AppCompatActivity() {
         loadConfig()
         applyLanguage()
         refreshPermissions()
+        refreshWakeButton()
         refreshLogs()
         SessionLogBus.subscribe(logListener)
     }
@@ -89,36 +110,69 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun buildUi() {
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0F19"))
-            isFillViewport = true
+    private fun makePillDrawable(fillHex: String, strokeHex: String, radiusDp: Int = 12): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(Color.parseColor(fillHex))
+            setStroke(dp(1), Color.parseColor(strokeHex))
+            cornerRadius = dp(radiusDp).toFloat()
         }
+
+    private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(18), dp(16), dp(24))
+            setBackgroundColor(Color.parseColor("#141414"))
         }
 
-        // Header + Page-1 Bilingual Toggle
-        val hdr = LinearLayout(this).apply {
+        // ---- 1. Integrated Codex Dark Top Status Bar (#181818) ----
+        val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#181818"))
+            setPadding(dp(14), dp(10), dp(10), dp(10))
         }
-        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
         lblTitle = TextView(this).apply {
-            textSize = 18f
-            setTextColor(Color.parseColor("#38BDF8"))
+            textSize = 15.5f
+            setTextColor(Color.parseColor("#F5F5F5"))
             paint.isFakeBoldText = true
+            setPadding(0, 0, dp(8), 0)
         }
-        lblSubtitle = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+        topBar.addView(lblTitle)
+
+        pillState = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#9A9AA0"))
+            paint.isFakeBoldText = true
+            background = makePillDrawable("#202022", "#2C2C30", 10)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
         }
-        titleCol.addView(lblTitle)
-        titleCol.addView(lblSubtitle)
-        hdr.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(pillState, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { marginEnd = dp(6) })
+
+        pillPerms = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#9A9AA0"))
+            paint.isFakeBoldText = true
+            background = makePillDrawable("#202022", "#2C2C30", 10)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setOnClickListener { toggleSetupPanel() }
+        }
+        topBar.addView(pillPerms)
+
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
         btnLang = Button(this).apply {
+            textSize = 11.5f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#D4D4D8"))
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            minimumHeight = 0
+            minHeight = 0
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             setOnClickListener {
                 AppConfig.toggleLang(this@MainActivity)
                 applyLanguage()
@@ -126,8 +180,50 @@ class MainActivity : AppCompatActivity() {
                 refreshWakeButton()
             }
         }
-        hdr.addView(btnLang)
-        root.addView(hdr)
+        topBar.addView(btnLang, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { marginEnd = dp(6) })
+
+        btnToggleSetup = Button(this).apply {
+            text = "⚙"
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#ECECEC"))
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            minimumHeight = 0
+            minHeight = 0
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { toggleSetupPanel() }
+        }
+        topBar.addView(btnToggleSetup)
+        root.addView(topBar)
+
+        // Hairline divider under Top Status Bar
+        root.addView(View(this).apply { setBackgroundColor(Color.parseColor("#262626")) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
+
+        // ---- 2. Scrollable Middle Canvas (#141414) ----
+        scrollView = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#141414"))
+            isFillViewport = true
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(16))
+        }
+
+        // Collapsible Setup Drawer (Connection + 3-Step Permissions)
+        setupPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        lblSubtitle = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#8E8E93"))
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+        setupPanel.addView(lblSubtitle)
 
         // Card 1: Connection & Invite Code
         val connCard = makeCard()
@@ -144,25 +240,47 @@ class MainActivity : AppCompatActivity() {
         connCard.addView(lblToken)
         connCard.addView(edToken)
 
-        chkTls = CheckBox(this).apply { setTextColor(Color.parseColor("#E2E8F0")) }
-        chkTts = CheckBox(this).apply { setTextColor(Color.parseColor("#E2E8F0")) }
+        chkTls = CheckBox(this).apply {
+            setTextColor(Color.parseColor("#D4D4D8"))
+            textSize = 12.5f
+        }
+        chkTts = CheckBox(this).apply {
+            setTextColor(Color.parseColor("#D4D4D8"))
+            textSize = 12.5f
+        }
         connCard.addView(chkTls)
         connCard.addView(chkTts)
 
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnVerify = Button(this).apply { setOnClickListener { verifyInvite() } }
-        btnSave = Button(this).apply { setOnClickListener { saveConfig() } }
-        btnRow.addView(btnVerify, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        btnRow.addView(btnSave, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        btnVerify = Button(this).apply {
+            isAllCaps = false
+            textSize = 12.5f
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            setTextColor(Color.parseColor("#ECECEC"))
+            setOnClickListener { verifyInvite() }
+        }
+        btnSave = Button(this).apply {
+            isAllCaps = false
+            textSize = 12.5f
+            setBackgroundResource(R.drawable.bg_btn_primary_white)
+            setTextColor(Color.parseColor("#141414"))
+            paint.isFakeBoldText = true
+            setOnClickListener { saveConfig() }
+        }
+        btnRow.addView(btnVerify, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        btnRow.addView(btnSave, LinearLayout.LayoutParams(0, dp(40), 1f))
         connCard.addView(btnRow)
 
         lblVerifyResult = TextView(this).apply {
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.parseColor("#9A9AA0"))
             setPadding(0, dp(6), 0, 0)
         }
         connCard.addView(lblVerifyResult)
-        root.addView(connCard, cardParams())
+        setupPanel.addView(connCard, cardParams(topDp = 0))
 
         // Card 2: 3-Step No-Root Permissions
         val permCard = makeCard()
@@ -185,56 +303,157 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
         }
         lblMic = t3; btnMicPerm = b3; permCard.addView(r3)
-        root.addView(permCard, cardParams())
+        setupPanel.addView(permCard, cardParams(topDp = 10))
+        body.addView(setupPanel)
 
-        // Wake / Sleep Primary Button
-        btnWake = Button(this).apply {
-            textSize = 15f
-            setBackgroundColor(Color.parseColor("#0284C7"))
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(14), dp(12), dp(14))
-            setOnClickListener { toggleFloatingOrb() }
+        // Codex Conversation / Activity Stream Section
+        lblLogTitle = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#6E6E73"))
+            paint.isFakeBoldText = true
+            setPadding(dp(4), dp(14), dp(4), dp(6))
         }
-        root.addView(btnWake, cardParams())
+        body.addView(lblLogTitle)
 
-        // Quick Text Command Card
-        val cmdCard = makeCard()
-        lblQuickCmd = makeFieldLabel()
-        val cmdRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        edQuickCmd = makeEditText()
-        btnSendCmd = Button(this).apply {
-            setOnClickListener {
-                val txt = edQuickCmd.text.toString().trim()
-                if (txt.isEmpty()) return@setOnClickListener
-                if (!FloatingOrbService.isRunning) toggleFloatingOrb()
-                val itn = Intent(this@MainActivity, FloatingOrbService::class.java).apply {
-                    action = FloatingOrbService.ACTION_SEND_TEXT
-                    putExtra(FloatingOrbService.EXTRA_TEXT, txt)
+        feedContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+        body.addView(feedContainer)
+
+        scrollView.addView(body)
+        root.addView(scrollView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // ---- 3. Centered Floating Status Pill above Bottom Composer (Codex Style!) ----
+        val chipWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(4), dp(16), dp(6))
+        }
+        lblStatusChip = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#A1A1AA"))
+            background = makePillDrawable("#1C1C1F", "#2E2E33", 14)
+            setPadding(dp(14), dp(5), dp(14), dp(5))
+        }
+        chipWrap.addView(lblStatusChip)
+        root.addView(chipWrap)
+
+        // ---- 4. Bottom Sticky Codex Floating Composer Pill (#222225) ----
+        val compOuter = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, dp(14), dp(12))
+        }
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_composer_dark)
+            setPadding(dp(14), dp(10), dp(10), dp(8))
+        }
+
+        edQuickCmd = EditText(this).apply {
+            setTextColor(Color.parseColor("#F5F5F5"))
+            setHintTextColor(Color.parseColor("#7A7A82"))
+            background = null
+            textSize = 14f
+            maxLines = 3
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding(dp(2), dp(2), dp(2), dp(6))
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    dispatchComposerOrToggle()
+                    true
+                } else {
+                    false
                 }
-                startService(itn)
-                edQuickCmd.setText("")
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = refreshWakeButton()
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+        }
+        composer.addView(edQuickCmd)
+
+        val compBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        btnSafetyChip = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#E59838"))
+            paint.isFakeBoldText = true
+            setPadding(dp(6), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                AppConfig.cycleSafetyMode(this@MainActivity)
+                applySafetyAndGuideChips()
+                syncRunningServiceConfig()
             }
         }
-        cmdRow.addView(edQuickCmd, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        cmdRow.addView(btnSendCmd)
-        cmdCard.addView(lblQuickCmd)
-        cmdCard.addView(cmdRow)
-        root.addView(cmdCard, cardParams())
+        compBar.addView(btnSafetyChip)
 
-        // Live Log Card
-        val logCard = makeCard()
-        lblLogTitle = makeSectionTitle()
-        tvLog = TextView(this).apply {
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setPadding(0, dp(6), 0, 0)
+        btnGuideChip = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#9A9AA0"))
+            setPadding(dp(6), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                AppConfig.setAnnotateOnly(this@MainActivity, !AppConfig.isAnnotateOnly(this@MainActivity))
+                applySafetyAndGuideChips()
+                syncRunningServiceConfig()
+            }
         }
-        logCard.addView(lblLogTitle)
-        logCard.addView(tvLog)
-        root.addView(logCard, cardParams())
+        compBar.addView(btnGuideChip)
 
-        scroll.addView(root)
-        setContentView(scroll)
+        compBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
+        btnWakeCta = Button(this).apply {
+            text = "▶"
+            textSize = 14f
+            isAllCaps = false
+            setBackgroundResource(R.drawable.bg_btn_primary_white)
+            setTextColor(Color.parseColor("#141414"))
+            paint.isFakeBoldText = true
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { dispatchComposerOrToggle() }
+        }
+        compBar.addView(btnWakeCta, LinearLayout.LayoutParams(dp(36), dp(36)))
+
+        composer.addView(compBar)
+        compOuter.addView(composer)
+        root.addView(compOuter)
+
+        setContentView(root)
+    }
+
+    private fun toggleSetupPanel() {
+        setupExpanded = !setupExpanded
+        setupPanel.visibility = if (setupExpanded) View.VISIBLE else View.GONE
+    }
+
+    private fun syncRunningServiceConfig() {
+        if (FloatingOrbService.isRunning) {
+            val itn = Intent(this, FloatingOrbService::class.java).apply {
+                action = FloatingOrbService.ACTION_SYNC_CONFIG
+            }
+            startService(itn)
+        }
+    }
+
+    private fun dispatchComposerOrToggle() {
+        val txt = edQuickCmd.text.toString().trim()
+        if (txt.isNotEmpty()) {
+            if (!FloatingOrbService.isRunning) {
+                toggleFloatingOrb()
+            }
+            val itn = Intent(this, FloatingOrbService::class.java).apply {
+                action = FloatingOrbService.ACTION_SEND_TEXT
+                putExtra(FloatingOrbService.EXTRA_TEXT, txt)
+            }
+            startService(itn)
+            edQuickCmd.setText("")
+        } else {
+            toggleFloatingOrb()
+        }
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
@@ -243,28 +462,28 @@ class MainActivity : AppCompatActivity() {
         setPadding(dp(14), dp(12), dp(14), dp(12))
     }
 
-    private fun cardParams(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
+    private fun cardParams(topDp: Int = 10): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT,
-    ).apply { topMargin = dp(12) }
+    ).apply { topMargin = dp(topDp) }
 
     private fun makeSectionTitle(): TextView = TextView(this).apply {
-        textSize = 14f
-        setTextColor(Color.parseColor("#F8FAFC"))
+        textSize = 13.5f
+        setTextColor(Color.parseColor("#ECECEC"))
         paint.isFakeBoldText = true
         setPadding(0, 0, 0, dp(6))
     }
 
     private fun makeFieldLabel(): TextView = TextView(this).apply {
-        textSize = 12f
-        setTextColor(Color.parseColor("#94A3B8"))
-        setPadding(0, dp(6), 0, dp(2))
+        textSize = 11.5f
+        setTextColor(Color.parseColor("#8E8E93"))
+        setPadding(0, dp(6), 0, dp(3))
     }
 
     private fun makeEditText(): EditText = EditText(this).apply {
-        setTextColor(Color.WHITE)
-        setHintTextColor(Color.parseColor("#64748B"))
-        setBackgroundColor(Color.parseColor("#0B1220"))
+        setTextColor(Color.parseColor("#F5F5F5"))
+        setHintTextColor(Color.parseColor("#6E6E73"))
+        setBackgroundResource(R.drawable.bg_input_dark)
         setPadding(dp(10), dp(8), dp(10), dp(8))
         textSize = 13f
     }
@@ -277,9 +496,18 @@ class MainActivity : AppCompatActivity() {
         }
         val lbl = TextView(this).apply {
             textSize = 12.5f
-            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextColor(Color.parseColor("#D4D4D8"))
         }
-        val btn = Button(this).apply { setOnClickListener { onClick() } }
+        val btn = Button(this).apply {
+            isAllCaps = false
+            textSize = 11.5f
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            setTextColor(Color.parseColor("#ECECEC"))
+            minimumHeight = 0
+            minHeight = 0
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { onClick() }
+        }
         row.addView(lbl, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(btn)
         return Triple(row, lbl, btn)
@@ -298,14 +526,15 @@ class MainActivity : AppCompatActivity() {
         AppConfig.setTrustSelfSigned(this, chkTls.isChecked)
         AppConfig.setTtsEnabled(this, chkTts.isChecked)
         edServer.setText(AppConfig.getServerUrl(this))
-        lblVerifyResult.setTextColor(Color.parseColor("#6EE7B7"))
+        lblVerifyResult.setTextColor(Color.parseColor("#4ADE80"))
         lblVerifyResult.text = "✅ Saved"
         SessionLogBus.post("Settings saved")
+        syncRunningServiceConfig()
     }
 
     private fun verifyInvite() {
         saveConfig()
-        lblVerifyResult.setTextColor(Color.parseColor("#94A3B8"))
+        lblVerifyResult.setTextColor(Color.parseColor("#9A9AA0"))
         lblVerifyResult.text = "⏳ Verifying…"
         val srv = AppConfig.getServerUrl(this)
         val tok = AppConfig.getToken(this)
@@ -327,13 +556,25 @@ class MainActivity : AppCompatActivity() {
         })
         uiScope.launch {
             val (ok, msg) = withContext(Dispatchers.IO) { client.verifyInviteCode(srv, tok) }
-            lblVerifyResult.setTextColor(Color.parseColor(if (ok) "#6EE7B7" else "#FCA5A5"))
+            lblVerifyResult.setTextColor(Color.parseColor(if (ok) "#4ADE80" else "#FCA5A5"))
             lblVerifyResult.text = (if (ok) "✅ " else "❌ ") + msg
         }
     }
 
+    private fun applySafetyAndGuideChips() {
+        val sKey = when (AppConfig.getSafetyMode(this)) {
+            "strict" -> "safety.strict"
+            "auto" -> "safety.auto"
+            else -> "safety.smart"
+        }
+        btnSafetyChip.text = I18n.tr(this, sKey)
+        val guideOn = AppConfig.isAnnotateOnly(this)
+        btnGuideChip.text = I18n.tr(this, if (guideOn) "guide.on" else "guide.off")
+        btnGuideChip.setTextColor(Color.parseColor(if (guideOn) "#F5F5F5" else "#9A9AA0"))
+    }
+
     private fun applyLanguage() {
-        lblTitle.text = I18n.tr(this, "title")
+        lblTitle.text = I18n.tr(this, "bar.brand")
         lblSubtitle.text = I18n.tr(this, "subtitle")
         btnLang.text = I18n.tr(this, "lang.toggle")
         lblGrpConn.text = I18n.tr(this, "grp.conn")
@@ -347,10 +588,9 @@ class MainActivity : AppCompatActivity() {
         lblA11y.text = I18n.tr(this, "perm.a11y")
         lblOverlay.text = I18n.tr(this, "perm.overlay")
         lblMic.text = I18n.tr(this, "perm.mic")
-        lblQuickCmd.text = I18n.tr(this, "lbl.quick_cmd")
         edQuickCmd.hint = I18n.tr(this, "hint.quick_cmd")
-        btnSendCmd.text = I18n.tr(this, "btn.send")
         lblLogTitle.text = I18n.tr(this, "log.title")
+        applySafetyAndGuideChips()
         refreshWakeButton()
     }
 
@@ -361,12 +601,38 @@ class MainActivity : AppCompatActivity() {
         btnA11y.text = if (a11yOk) "✅ ${I18n.tr(this, "perm.ok")}" else I18n.tr(this, "perm.missing")
         btnOverlay.text = if (overlayOk) "✅ ${I18n.tr(this, "perm.ok")}" else I18n.tr(this, "perm.missing")
         btnMicPerm.text = if (micOk) "✅ ${I18n.tr(this, "perm.ok")}" else I18n.tr(this, "perm.missing")
+        val okCount = listOf(a11yOk, overlayOk, micOk).count { it }
+        pillPerms.text = "$okCount/3"
+        if (okCount == 3) {
+            pillPerms.setTextColor(Color.parseColor("#4ADE80"))
+            pillPerms.background = makePillDrawable("#182820", "#22543D", 10)
+        } else {
+            pillPerms.setTextColor(Color.parseColor("#E59838"))
+            pillPerms.background = makePillDrawable("#2A2218", "#5A4220", 10)
+        }
     }
 
     private fun refreshWakeButton() {
         val running = FloatingOrbService.isRunning
-        btnWake.text = I18n.tr(this, if (running) "btn.sleep" else "btn.wake")
-        btnWake.setBackgroundColor(Color.parseColor(if (running) "#334155" else "#0284C7"))
+        val hasText = edQuickCmd.text.toString().trim().isNotEmpty()
+        btnWakeCta.text = when {
+            hasText -> "↑"
+            running -> "■"
+            else -> "▶"
+        }
+        if (running) {
+            pillState.text = "● ${I18n.tr(this, "bar.live")}"
+            pillState.setTextColor(Color.parseColor("#4ADE80"))
+            pillState.background = makePillDrawable("#182820", "#22543D", 10)
+            lblStatusChip.text = I18n.tr(this, "status.live")
+            lblStatusChip.setTextColor(Color.parseColor("#ECECEC"))
+        } else {
+            pillState.text = "● ${I18n.tr(this, "bar.standby")}"
+            pillState.setTextColor(Color.parseColor("#9A9AA0"))
+            pillState.background = makePillDrawable("#202022", "#2C2C30", 10)
+            lblStatusChip.text = I18n.tr(this, "status.standby")
+            lblStatusChip.setTextColor(Color.parseColor("#9A9AA0"))
+        }
     }
 
     private fun toggleFloatingOrb() {
@@ -381,11 +647,48 @@ class MainActivity : AppCompatActivity() {
             val itn = Intent(this, FloatingOrbService::class.java)
             ContextCompat.startForegroundService(this, itn)
         }
-        btnWake.postDelayed({ refreshWakeButton() }, 250L)
+        btnWakeCta.postDelayed({ refreshWakeButton() }, 250L)
     }
 
     private fun refreshLogs() {
-        val items = SessionLogBus.snapshot().takeLast(14)
-        tvLog.text = if (items.isEmpty()) "Ready." else items.joinToString("\n")
+        feedContainer.removeAllViews()
+        val items = SessionLogBus.snapshot().takeLast(20)
+        if (items.isEmpty()) {
+            feedContainer.addView(TextView(this).apply {
+                text = "▸ Ready."
+                textSize = 12f
+                setTextColor(Color.parseColor("#6E6E73"))
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            })
+            return
+        }
+        for (line in items) {
+            val isUser = line.contains("🎤 ") || line.contains("⌨️ ")
+            if (isUser) {
+                val clean = line.substringAfter("🎤 ", line.substringAfter("⌨️ ", line)).trim()
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    setPadding(dp(44), dp(4), 0, dp(4))
+                }
+                val bubble = TextView(this).apply {
+                    text = clean
+                    textSize = 13f
+                    setTextColor(Color.parseColor("#F3F4F6"))
+                    setBackgroundResource(R.drawable.bg_user_bubble)
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                }
+                row.addView(bubble)
+                feedContainer.addView(row)
+            } else {
+                val tv = TextView(this).apply {
+                    text = "▸ $line"
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#8E8E93"))
+                    setPadding(dp(4), dp(3), dp(4), dp(3))
+                }
+                feedContainer.addView(tv)
+            }
+        }
     }
 }
