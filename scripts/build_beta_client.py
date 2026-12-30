@@ -484,6 +484,7 @@ def _build_inno_setup_exe(
                 "[UninstallDelete]\n"
                 'Type: filesandordirs; Name: "{app}\\runtime"\n'
                 'Type: filesandordirs; Name: "{app}\\client"\n'
+                'Type: filesandordirs; Name: "{app}\\assets"\n'
                 'Type: filesandordirs; Name: "{app}\\bin"\n'
                 'Type: files; Name: "{app}\\使用说明.txt"\n'
                 'Type: files; Name: "{app}\\LICENSE"\n'
@@ -733,6 +734,14 @@ def _copy_client_tree(stage_dir: Path, models_src: Path | None, ffmpeg_src: Path
         print(f"[FFmpeg] Bundling {ffmpeg_src} -> {dst_bin / 'ffmpeg.exe'}", flush=True)
         shutil.copy2(ffmpeg_src, dst_bin / "ffmpeg.exe")
 
+    # Copy official logo assets for runtime window/tray icons
+    dst_assets = stage_dir / "assets"
+    dst_assets.mkdir(parents=True, exist_ok=True)
+    for asset_name in ("qwendive_logo.png", "qwendive.ico", "qwendive.svg"):
+        af = ROOT / "assets" / asset_name
+        if af.is_file():
+            shutil.copy2(af, dst_assets / asset_name)
+
     # Copy `.env.example` and `LICENSE` for clean reference
     for fname in (".env.example", "LICENSE"):
         sf = ROOT / fname
@@ -943,7 +952,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--invite-code", default="", help="Optional per-tester invite code to pre-bake into .env")
     ap.add_argument("--label", default="", help="Optional suffix label for personalized package (e.g. alice)")
     ap.add_argument("--format", choices=("zip", "exe", "both"), default="exe", help="Output format: exe / zip / both (default exe)")
-    ap.add_argument("--version", default="0.6.8", help="Installer display version (default 0.6.8)")
+    ap.add_argument("--version", default="0.7.0", help="Installer display version (default 0.7.0)")
     ap.add_argument("--install-threads", type=int, default=16, help="Parallel decompression threads in Windows Setup EXE (default 16)")
     ap.add_argument("--iscc-path", default="", help="Explicit path to Inno Setup ISCC.exe")
     ap.add_argument("--models-dir", default="", help="Directory containing pre-downloaded ONNX edge models")

@@ -9,9 +9,9 @@ param(
     [Parameter(Mandatory = $false)]
     [string]$Token = "",
     [Parameter(Mandatory = $false)]
-    [string]$VersionName = "0.6.6-android",
+    [string]$VersionName = "0.7.0-android",
     [Parameter(Mandatory = $false)]
-    [int]$VersionCode = 66,
+    [int]$VersionCode = 70,
     [Parameter(Mandatory = $false)]
     [string]$GradleBin = "",
     [Parameter(Mandatory = $false)]

@@ -258,7 +258,8 @@ class GatewayDuplexAndQaFixesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(speaks, "Visual question should also populate non-empty speak_text")
 
     def test_readonly_prompts_and_version_bumped(self) -> None:
-        self.assertIn("STRICT READ-ONLY HONESTY", self.gw.SKYDIVE_SYSTEM_PARALLEL_QA)
+        self.assertIn("ACCURATE CAPABILITY & HONESTY", self.gw.SKYDIVE_SYSTEM_PARALLEL_QA)
+        self.assertIn("NEVER falsely promise", self.gw.SKYDIVE_SYSTEM_PARALLEL_QA)
         self.assertIn("NEVER falsely claim", self.gw.SKYDIVE_SYSTEM_ANNOTATE)
         self.assertTrue(self.gw._is_explain_request("这是什么？"))
         self.assertFalse(self.gw._is_explain_request("打开终端"))

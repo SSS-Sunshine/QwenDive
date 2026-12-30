@@ -74,7 +74,7 @@ SUFFIX=""
 APP_NAME="QwenDive.app"
 BUNDLE="$STAGE/$APP_NAME"
 RES="$BUNDLE/Contents/Resources"
-mkdir -p "$BUNDLE/Contents/MacOS" "$RES"/{client/models/sense-voice-int8,macos/qt,qt-deps,runtime}
+mkdir -p "$BUNDLE/Contents/MacOS" "$RES"/{assets,client/models/sense-voice-int8,macos/qt,qt-deps,runtime}
 
 echo "[1/6] Extracting standalone Python runtime..."
 tar -xzf "$CACHE_DIR/$PBS_ARCHIVE" -C "$RES/runtime"
@@ -106,11 +106,17 @@ cp "$ROOT/macos/qt/Info.plist" "$BUNDLE/Contents/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$BUNDLE/Contents/Info.plist" || true
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$BUNDLE/Contents/Info.plist" || true
 
-# Generate native macOS .icns icon from assets/qwendive.ico (matches Windows icon)
-if [[ -f "$ROOT/assets/qwendive.ico" ]]; then
+# Generate native macOS .icns icon from official master logo (matches Windows/Ubuntu/Android)
+LOGO_SRC=""
+if [[ -f "$ROOT/assets/qwendive_logo.png" ]]; then
+  LOGO_SRC="$ROOT/assets/qwendive_logo.png"
+elif [[ -f "$ROOT/assets/qwendive.ico" ]]; then
+  LOGO_SRC="$ROOT/assets/qwendive.ico"
+fi
+if [[ -n "$LOGO_SRC" ]]; then
   ICONSET="$STAGE/QwenDive.iconset"
   mkdir -p "$ICONSET"
-  "$BUNDLED_PY" - "$ROOT/assets/qwendive.ico" "$ICONSET" <<'PY' || true
+  "$BUNDLED_PY" - "$LOGO_SRC" "$ICONSET" <<'PY' || true
 import sys
 from pathlib import Path
 from PIL import Image
@@ -128,6 +134,8 @@ PY
 fi
 
 cp "$ROOT/LICENSE" "$ROOT/assets/qwendive.svg" "$RES/"
+[[ -f "$ROOT/assets/qwendive_logo.png" ]] && cp "$ROOT/assets/qwendive_logo.png" "$RES/assets/"
+[[ -f "$ROOT/assets/qwendive.ico" ]] && cp "$ROOT/assets/qwendive.ico" "$RES/assets/"
 cp "$ROOT/client/"*.py "$RES/client/"
 cp "$ROOT/macos/runtime.py" "$RES/macos/"
 cp "$ROOT/macos/qt/"*.py "$RES/macos/qt/"

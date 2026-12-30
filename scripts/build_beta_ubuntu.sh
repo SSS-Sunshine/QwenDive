@@ -20,7 +20,7 @@ INVITE_CODE=""
 LABEL=""
 MAX_LANES=8
 MODELS_DIR="${QWENDIVE_MODELS_DIR:-$ROOT/client/models}"
-VERSION="0.6.8"
+VERSION="0.7.0"
 PY_TAG="20240814"
 PY_VER="3.11.9"
 PIP_INDEX_URL=""
@@ -107,6 +107,8 @@ chmod +x "$APP_DIR/client/start_qwendive_ubuntu.sh" || true
 cp "$MODELS_DIR/silero_vad.onnx" "$MODELS_DIR/3dspeaker_campplus.onnx" "$APP_DIR/client/models/"
 cp "$MODELS_DIR/sense-voice-int8/model.int8.onnx" "$MODELS_DIR/sense-voice-int8/tokens.txt" "$APP_DIR/client/models/sense-voice-int8/"
 cp "$ROOT/assets/qwendive.svg" "$APP_DIR/assets/"
+[[ -f "$ROOT/assets/qwendive_logo.png" ]] && cp "$ROOT/assets/qwendive_logo.png" "$APP_DIR/assets/"
+[[ -f "$ROOT/assets/qwendive.ico" ]] && cp "$ROOT/assets/qwendive.ico" "$APP_DIR/assets/"
 cp "$ROOT/LICENSE" "$ROOT/.env.example" "$APP_DIR/"
 
 TOK="${INVITE_CODE:-ENTER_YOUR_INVITE_CODE}"
@@ -152,12 +154,18 @@ cat > "$APP_DIR/install.sh" <<'SH'
 set -euo pipefail
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_DIR="${HOME}/.local/share/qwendive"
-mkdir -p "${HOME}/.local/bin" "${HOME}/.local/share/applications" "${HOME}/.local/share/icons/hicolor/scalable/apps"
+mkdir -p "${HOME}/.local/bin" "${HOME}/.local/share/applications" "${HOME}/.local/share/icons/hicolor/512x512/apps"
 rm -rf "${TARGET_DIR}"
 cp -a "${SRC_DIR}" "${TARGET_DIR}"
 ln -sf "${TARGET_DIR}/bin/qwendive" "${HOME}/.local/bin/qwendive"
 ln -sf "${TARGET_DIR}/bin/qwendive-settings" "${HOME}/.local/bin/qwendive-settings"
-cp "${TARGET_DIR}/assets/qwendive.svg" "${HOME}/.local/share/icons/hicolor/scalable/apps/qwendive.svg"
+if [[ -f "${TARGET_DIR}/assets/qwendive_logo.png" ]]; then
+  cp "${TARGET_DIR}/assets/qwendive_logo.png" "${HOME}/.local/share/icons/hicolor/512x512/apps/qwendive.png"
+  rm -f "${HOME}/.local/share/icons/hicolor/scalable/apps/qwendive.svg"
+else
+  mkdir -p "${HOME}/.local/share/icons/hicolor/scalable/apps"
+  cp "${TARGET_DIR}/assets/qwendive.svg" "${HOME}/.local/share/icons/hicolor/scalable/apps/qwendive.svg"
+fi
 cat > "${HOME}/.local/share/applications/qwendive.desktop" <<DESK
 [Desktop Entry]
 Name=QwenDive
@@ -182,11 +190,16 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   echo "[5/5] Building .deb installer package..."
   DEB_ROOT="$STAGE/deb_pkg"
   mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/opt/qwendive" "$DEB_ROOT/usr/local/bin" \
-           "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
+           "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/icons/hicolor/512x512/apps"
   cp -a "$APP_DIR/." "$DEB_ROOT/opt/qwendive/"
   ln -sf "/opt/qwendive/bin/qwendive" "$DEB_ROOT/usr/local/bin/qwendive"
   ln -sf "/opt/qwendive/bin/qwendive-settings" "$DEB_ROOT/usr/local/bin/qwendive-settings"
-  cp "$APP_DIR/assets/qwendive.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/qwendive.svg"
+  if [[ -f "$APP_DIR/assets/qwendive_logo.png" ]]; then
+    cp "$APP_DIR/assets/qwendive_logo.png" "$DEB_ROOT/usr/share/icons/hicolor/512x512/apps/qwendive.png"
+  else
+    mkdir -p "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
+    cp "$APP_DIR/assets/qwendive.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/qwendive.svg"
+  fi
   cat > "$DEB_ROOT/usr/share/applications/qwendive.desktop" <<'DESK'
 [Desktop Entry]
 Name=QwenDive

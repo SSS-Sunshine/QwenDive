@@ -138,5 +138,23 @@ def main() -> None:
         run(False, False)
 
 
+def _reexec_as_module_if_direct_macos_script(module_name: str = "macos.qt.launch") -> bool:
+    """Guard against macOS 15+ Cocoa `_doOpenFile` -> PyQt5 `std::bad_alloc` SIGABRT (Issue #16).
+
+    When invoked directly as `python macos/qt/launch.py`, Cocoa sees a `.py` file path in raw argv
+    during `NSApplication.finishLaunching()` and crashes inside PyQt5. Re-executing via `-m` removes
+    the script path from argv so Cocoa launches cleanly while preserving all macOS flags & native hooks.
+    """
+    if sys.platform != "darwin" or __spec__ is not None or os.environ.get("QWENDIVE_MACOS_REEXEC") == "1":
+        return False
+    root = Path(__file__).resolve().parents[2]
+    env = os.environ.copy()
+    env["QWENDIVE_MACOS_REEXEC"] = "1"
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(root), env.get("PYTHONPATH", "")) if p)
+    os.execvpe(sys.executable, [sys.executable, "-m", module_name, *sys.argv[1:]], env)
+    return True
+
+
 if __name__ == "__main__":
+    _reexec_as_module_if_direct_macos_script("macos.qt.launch")
     main()

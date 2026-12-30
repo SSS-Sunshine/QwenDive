@@ -291,6 +291,86 @@ def _normalize_pointer_coords(action: dict, ctx: dict) -> None:
                 action[k] = nv
 
 
+def _sanitize_gesture_pairs(actions: list[dict]) -> list[dict]:
+    """Ensure stateful hold/release primitives within a single batch are paired cleanly.
+
+    Client `Gestures` starts each batch with an empty held set and releases all held
+    inputs at batch end. Two VLM protocol mistakes cause deterministic batch crashes:
+      1) Emitting `mouse_hold` (timed press+release) followed by `mouse_up` for the
+         same button instead of `mouse_down` -> ... -> `mouse_up`.
+      2) Emitting an orphan `mouse_up` / `key_up` with no matching preceding `*_down`
+         in the same batch (`ValueError: Input not held`).
+    """
+    out: list[dict] = []
+    held_mouse: set[str] = set()
+    held_keys: set[str] = set()
+    n = len(actions)
+    for i, action in enumerate(actions):
+        act = str(action.get("act", "")).lower()
+        if act == "mouse_down":
+            btn = str(action.get("button") or "left").strip().lower()
+            if btn in held_mouse:
+                continue
+            held_mouse.add(btn)
+            out.append(action)
+        elif act == "mouse_hold":
+            btn = str(action.get("button") or "left").strip().lower()
+            has_later_up = any(
+                str(actions[j].get("act", "")).lower() == "mouse_up"
+                and str(actions[j].get("button") or "left").strip().lower() == btn
+                for j in range(i + 1, n)
+            )
+            if has_later_up:
+                converted = {k: v for k, v in action.items() if k not in ("duration_ms", "duration", "ms")}
+                converted["act"] = "mouse_down"
+                converted["button"] = btn
+                if btn not in held_mouse:
+                    held_mouse.add(btn)
+                    out.append(converted)
+            else:
+                out.append(action)
+        elif act == "mouse_up":
+            btn = str(action.get("button") or "left").strip().lower()
+            if btn not in held_mouse:
+                continue
+            held_mouse.discard(btn)
+            out.append(action)
+        elif act == "key_down":
+            k = str(action.get("key") or "").strip().lower()
+            if not k or k in held_keys:
+                continue
+            held_keys.add(k)
+            out.append(action)
+        elif act == "key_hold":
+            k = str(action.get("key") or "").strip().lower()
+            has_later_up = bool(k) and any(
+                str(actions[j].get("act", "")).lower() == "key_up"
+                and str(actions[j].get("key") or "").strip().lower() == k
+                for j in range(i + 1, n)
+            )
+            if has_later_up:
+                converted = {kk: vv for kk, vv in action.items() if kk not in ("duration_ms", "duration", "ms")}
+                converted["act"] = "key_down"
+                if k not in held_keys:
+                    held_keys.add(k)
+                    out.append(converted)
+            else:
+                out.append(action)
+        elif act == "key_up":
+            k = str(action.get("key") or "").strip().lower()
+            if not k or k not in held_keys:
+                continue
+            held_keys.discard(k)
+            out.append(action)
+        elif act == "release_all":
+            held_mouse.clear()
+            held_keys.clear()
+            out.append(action)
+        else:
+            out.append(action)
+    return out
+
+
 def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = "", user_text: str = "") -> list[dict]:
     """Bind compact model target_ids & unique UIA control names to exact observed coordinates."""
     controls = (ctx.get("uia") or [])[:60]
@@ -300,6 +380,9 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
     for raw in actions:
         action = {k: v for k, v in raw.items() if not k.startswith("_")}
         act = action["act"] = str(action.get("act", "")).lower()
+        # Drop malformed bg_subtask without a real command so it never wastes a full turn
+        if act == "bg_subtask" and not str(action.get("cmd") or "").strip():
+            continue
         # Never steal focus to QwenDive's own console on casual greetings unless explicitly requested
         if act == "focus_window":
             target_app = str(action.get("app") or "").strip()
@@ -377,4 +460,4 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
         bound.append(action)
         if act in ("open_app", "focus_window") or is_high_risk_transition_action(action):
             break
-    return bound
+    return _sanitize_gesture_pairs(bound)

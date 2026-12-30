@@ -97,9 +97,12 @@ class GatewayClient(
     @Volatile
     private var ws: WebSocket? = null
     @Volatile
+    private var wsReady: Boolean = false
+    @Volatile
     private var shouldRun = false
     @Volatile
     private var activeExecJob: Job? = null
+    private val pendingOutbound = ArrayDeque<() -> Unit>()
 
     private fun buildHttpClient(): OkHttpClient {
         val b = OkHttpClient.Builder()
@@ -127,6 +130,8 @@ class GatewayClient(
 
     fun disconnect() {
         shouldRun = false
+        wsReady = false
+        synchronized(pendingOutbound) { pendingOutbound.clear() }
         activeExecJob?.cancel()
         try {
             ws?.close(1000, "sleep")
@@ -138,11 +143,13 @@ class GatewayClient(
 
     private fun openSocket() {
         if (!shouldRun) return
+        wsReady = false
         val base = AppConfig.getServerUrl(context)
         val token = AppConfig.getToken(context)
         val sep = if (base.contains("?")) "&" else "?"
         val encTok = URLEncoder.encode(token, "UTF-8")
-        val fullUrl = "$base${sep}token=$encTok&version=${BuildConfig.VERSION_NAME}&platform=android"
+        val encVer = URLEncoder.encode(BuildConfig.VERSION_NAME, "UTF-8")
+        val fullUrl = "$base${sep}token=$encTok&client_version=$encVer&version=$encVer&platform=android"
 
         val client = buildHttpClient()
         val req = Request.Builder()
@@ -155,9 +162,18 @@ class GatewayClient(
         )
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                wsReady = true
                 SessionLogBus.post("Connected to QwenDive Gateway (Android mode)")
                 sink.onConnectionState(true, "Connected")
                 sendConfig()
+                val queued = synchronized(pendingOutbound) {
+                    val copy = pendingOutbound.toList()
+                    pendingOutbound.clear()
+                    copy
+                }
+                for (fn in queued) {
+                    fn()
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -165,6 +181,7 @@ class GatewayClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                wsReady = false
                 val msg = sanitizeNetworkError(t)
                 SessionLogBus.post("WS disconnected: $msg")
                 sink.onConnectionState(false, msg)
@@ -177,6 +194,7 @@ class GatewayClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                wsReady = false
                 sink.onConnectionState(false, reason.ifEmpty { "Closed ($code)" })
             }
         })
@@ -214,55 +232,70 @@ class GatewayClient(
         })
     }
 
+    private fun runWhenConnected(task: () -> Unit) {
+        if (wsReady && ws != null) {
+            task()
+        } else {
+            synchronized(pendingOutbound) {
+                if (pendingOutbound.size >= 4) pendingOutbound.removeFirst()
+                pendingOutbound.addLast(task)
+            }
+        }
+    }
+
     fun sendVoiceTranscript(text: String, rmsPeak: Float) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        scope.launch {
-            val a11y = QwenDiveAccessibilityService.instance
-            val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
-                ?: JSONObject().put("client_os", "android")
-            val frame = a11y?.captureScreenJpegBase64().orEmpty()
-            if (frame.isNotEmpty()) {
+        runWhenConnected {
+            scope.launch {
+                val a11y = QwenDiveAccessibilityService.instance
+                val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
+                    ?: JSONObject().put("client_os", "android")
+                val frame = a11y?.captureScreenJpegBase64().orEmpty()
+                if (frame.isNotEmpty()) {
+                    sendJson(JSONObject().apply {
+                        put("type", "frame")
+                        put("image_b64", frame)
+                        put("win_ctx", ctx)
+                    })
+                }
                 sendJson(JSONObject().apply {
-                    put("type", "frame")
-                    put("image_b64", frame)
+                    put("type", "local_transcript")
+                    put("utt_id", UUID.randomUUID().toString().take(8))
+                    put("text", clean)
+                    put("rms_peak", rmsPeak.toDouble())
+                    put("voiceprint_zone", "owner")
                     put("win_ctx", ctx)
                 })
+                SessionLogBus.post("🎤 $clean")
             }
-            sendJson(JSONObject().apply {
-                put("type", "local_transcript")
-                put("utt_id", UUID.randomUUID().toString().take(8))
-                put("text", clean)
-                put("rms_peak", rmsPeak.toDouble())
-                put("voiceprint_zone", "owner")
-                put("win_ctx", ctx)
-            })
-            SessionLogBus.post("🎤 $clean")
         }
     }
 
     fun sendTypedCommand(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        scope.launch {
-            val a11y = QwenDiveAccessibilityService.instance
-            val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
-                ?: JSONObject().put("client_os", "android")
-            val frame = a11y?.captureScreenJpegBase64().orEmpty()
-            if (frame.isNotEmpty()) {
+        runWhenConnected {
+            scope.launch {
+                val a11y = QwenDiveAccessibilityService.instance
+                val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
+                    ?: JSONObject().put("client_os", "android")
+                val frame = a11y?.captureScreenJpegBase64().orEmpty()
+                if (frame.isNotEmpty()) {
+                    sendJson(JSONObject().apply {
+                        put("type", "frame")
+                        put("image_b64", frame)
+                        put("win_ctx", ctx)
+                    })
+                }
                 sendJson(JSONObject().apply {
-                    put("type", "frame")
-                    put("image_b64", frame)
+                    put("type", "text_input")
+                    put("utt_id", UUID.randomUUID().toString().take(8))
+                    put("text", clean)
                     put("win_ctx", ctx)
                 })
+                SessionLogBus.post("⌨️ $clean")
             }
-            sendJson(JSONObject().apply {
-                put("type", "text_input")
-                put("utt_id", UUID.randomUUID().toString().take(8))
-                put("text", clean)
-                put("win_ctx", ctx)
-            })
-            SessionLogBus.post("⌨️ $clean")
         }
     }
 
@@ -312,14 +345,21 @@ class GatewayClient(
                 }
             }
 
-            "execute_batch" -> {
+            "exec_batch", "execute_batch" -> {
                 val reqId = data.optString("req_id", "")
                 val actions = data.optJSONArray("actions") ?: JSONArray()
                 activeExecJob?.cancel()
                 activeExecJob = scope.launch {
                     val a11y = QwenDiveAccessibilityService.instance
                     val res = if (a11y != null) {
-                        a11y.executeBatch(actions)
+                        try {
+                            a11y.executeBatch(actions)
+                        } catch (e: Exception) {
+                            JSONObject().apply {
+                                put("ok", false)
+                                put("error", "Android exec error: ${e.message ?: e.javaClass.simpleName}")
+                            }
+                        }
                     } else {
                         JSONObject().apply {
                             put("ok", false)
@@ -330,6 +370,24 @@ class GatewayClient(
                     res.put("req_id", reqId)
                     sendJson(res)
                 }
+            }
+
+            "ready" -> {
+                val lbl = data.optString("user_label", "")
+                if (lbl.isNotEmpty()) SessionLogBus.post("✅ $lbl · Gateway ready")
+            }
+
+            "steering_ack" -> {
+                val txt = data.optString("text", "")
+                if (txt.isNotEmpty()) {
+                    sink.onStatusCaption("acting", "↪ $txt")
+                    SessionLogBus.post("↪ Steering: $txt")
+                }
+            }
+
+            "ignored" -> {
+                val r = data.optString("reason", "")
+                if (r.isNotEmpty()) SessionLogBus.post("· Ignored ($r)")
             }
 
             "cancel_batch", "barge_in" -> {
@@ -406,7 +464,7 @@ class GatewayClient(
                 )
             }
 
-            "callout" -> {
+            "callout", "callout_stream" -> {
                 val x1 = data.optDouble("x1", 200.0).toFloat()
                 val y1 = data.optDouble("y1", 250.0).toFloat()
                 val x2 = data.optDouble("x2", 800.0).toFloat()

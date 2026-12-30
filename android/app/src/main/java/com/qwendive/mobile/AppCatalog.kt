@@ -3,6 +3,7 @@ package com.qwendive.mobile
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import java.text.Normalizer
 
@@ -150,6 +151,33 @@ object AppCatalog {
                 LaunchOutcome(true, "launched", "Opened URL $raw")
             } catch (e: Exception) {
                 LaunchOutcome(false, "error", "Failed to open URL: ${e.message}")
+            }
+        }
+
+        // Direct Android Settings intent (works reliably even when OEM privacy guards filter launcher list)
+        if (raw.equals("com.android.settings", true) || raw.equals("settings", true) || raw == "设置") {
+            return try {
+                val intent = Intent(Settings.ACTION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(intent)
+                LaunchOutcome(true, "launched", "Opened System Settings")
+            } catch (e: Exception) {
+                LaunchOutcome(false, "error", "Failed to open Settings: ${e.message}")
+            }
+        }
+
+        // Direct package-name launch fallback (works even if OEM restricts queryIntentActivities)
+        if (raw.contains('.') && !raw.contains(' ')) {
+            val directIntent = ctx.packageManager.getLaunchIntentForPackage(raw)
+            if (directIntent != null) {
+                directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                return try {
+                    ctx.startActivity(directIntent)
+                    LaunchOutcome(true, "launched", "Launched package $raw")
+                } catch (e: Exception) {
+                    LaunchOutcome(false, "error", "Launch error for $raw: ${e.message}")
+                }
             }
         }
 

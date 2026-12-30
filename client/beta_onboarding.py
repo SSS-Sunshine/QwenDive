@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 if __package__:
     from .env_config import (
@@ -147,6 +147,11 @@ class BetaInviteDialog(QtWidgets.QDialog):
         self._verify_thread: _VerifyThread | None = None
 
         self.setWindowTitle(tr("onboard.win_title"))
+        _logo = Path(__file__).resolve().parent.parent / "assets" / "qwendive_logo.png"
+        if not _logo.is_file():
+            _logo = Path(__file__).resolve().parent.parent / "assets" / "qwendive.ico"
+        if _logo.is_file():
+            self.setWindowIcon(QtGui.QIcon(str(_logo)))
         self.setSizeGripEnabled(True)
         self.setStyleSheet(_ONBOARD_QSS)
         self._build_ui()

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 if __package__:
     from .env_config import (
@@ -290,6 +290,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.changed_keys: set[str] = set()
 
         self.setWindowTitle("QwenDive (千跃) · 可视化配置中心")
+        _logo = Path(__file__).resolve().parent.parent / "assets" / "qwendive_logo.png"
+        if not _logo.is_file():
+            _logo = Path(__file__).resolve().parent.parent / "assets" / "qwendive.ico"
+        if _logo.is_file():
+            self.setWindowIcon(QtGui.QIcon(str(_logo)))
         self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowMaximizeButtonHint)
         self.setSizeGripEnabled(True)
         self.setStyleSheet(_DIALOG_QSS)

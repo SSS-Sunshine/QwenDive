@@ -128,8 +128,20 @@ class VoiceController(
 
                 override fun onError(error: Int) {
                     listening = false
+                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        continuous = false
+                        onStatus("⚠️ Microphone permission required")
+                        return
+                    }
+                    if (error == SpeechRecognizer.ERROR_AUDIO) {
+                        onStatus("⚠️ Mic busy or audio error")
+                    }
                     if (continuous) {
-                        val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 600L else 350L
+                        val delay = when (error) {
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 700L
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1200L
+                            else -> 380L
+                        }
                         mainHandler.postDelayed({ if (continuous) startInternal() }, delay)
                     }
                 }
@@ -168,7 +180,8 @@ class VoiceController(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                val langTag = if (AppConfig.getLang(context) == "zh") "zh-CN" else "en-US"
+                val sysIsZh = Locale.getDefault().language.startsWith("zh", ignoreCase = true)
+                val langTag = if (AppConfig.getLang(context) == "zh" || sysIsZh) "zh-CN" else "en-US"
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
             }
             sr.startListening(intent)

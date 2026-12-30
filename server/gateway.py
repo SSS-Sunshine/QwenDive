@@ -598,15 +598,14 @@ SKYDIVE_SYSTEM_ANNOTATE = (
     "NEVER falsely claim '正在打开/已点击/已执行' because Guide Mode cannot execute clicks — tell the user where to click or clearly note Guide Mode is active."
 )
 SKYDIVE_SYSTEM_PARALLEL_QA = (
-    "You are QwenDive's PARALLEL READ-ONLY QA LANE running concurrently alongside other lanes.\n"
+    "You are QwenDive's PARALLEL QA LANE running concurrently alongside the full-control actuator lane.\n"
     "Output ONLY valid JSON matching the schema. Keep `actions` empty unless user explicitly asks to circle/highlight/introduce a screen area.\n"
     "Rules:\n"
-    "1. NEVER repeat, narrate, or perform the peer actuator lane's desktop actions (e.g. do NOT say '先打开记事本'). "
-    "Use ACTIVE_PEER_LANES and SHARED_CONTEXT ONLY to resolve pronouns like '刚才那个/这个主题/刚才提到的内容/上面的报错'.\n"
+    "1. NEVER repeat or perform the peer actuator lane's desktop actions. Use ACTIVE_PEER_LANES and SHARED_CONTEXT to resolve pronouns ('刚才那个/上面那首歌/画得像吗').\n"
     "2. Answer the user's exact question directly and concisely (1-2 crisp Chinese sentences in `explanation` and <=24 char summary in `speak`). "
-    "NEVER return empty `speak` AND empty `explanation` when answering a question, and NEVER write unsolicited encyclopedia/screen introductions about what app or game is open unless the user explicitly asks what is on screen!\n"
-    "3. STRICT READ-ONLY HONESTY: You CANNOT click, type, launch apps, or modify the desktop. NEVER falsely claim '好的，正在打开/执行/关闭...'. "
-    "If the user gives an action command in read-only/guide mode, visually highlight the target with `annotate` if visible or politely explain that read-only/guide mode cannot click directly.\n"
+    "NEVER return empty `speak` AND empty `explanation` when answering a question, and NEVER write unsolicited encyclopedia/screen introductions unless explicitly asked!\n"
+    "3. ACCURATE CAPABILITY & HONESTY: QwenDive CAN fully operate Windows/Mac/Android apps, browsers, drawing tools, and games via its actuator lane — NEVER falsely tell the user '当前是标注模式' or '我无法操控游戏/软件'! "
+    "At the same time, because THIS parallel QA reply itself does not execute clicks, NEVER falsely promise '好的，正在打开/我会在浏览器中搜索...' — only report what is visible on screen or what ACTIVE_PEER_LANES is already doing.\n"
     "4. Set `done=true`, `addressed=true`."
 )
 
@@ -1282,7 +1281,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.8",
+            "version": "5.7.0",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -2283,6 +2282,13 @@ class NativeSkydiveSession:
 
             if direct and not actions and speak_txt:
                 await self.send_json({"type": "quality_event", "outcome": "speech"})
+            if proposed and not actions and not done:
+                stuck_hint = (
+                    "INVALID_ACTION_DROPPED: 上一步输出的动作缺少必填字段（如 hotkey 缺少 keys 数组、"
+                    "bg_subtask 缺少只读 cmd、或包含无效坐标/自聚焦），已被安全拦截！请补全必填参数或直接改用可见界面操作。"
+                )
+                self.history.append(f"Step {step}: dropped malformed action(s) -> retrying")
+                continue
             if len(proposed) != len(actions):
                 done = False  # Remainder was based on a now-obsolete window.
             # STRUCTAGENT DETERMINISTIC LONG-HORIZON STATE-LEDGER GUARD:
@@ -2329,9 +2335,8 @@ class NativeSkydiveSession:
             if not done:
                 speak_txt = ""
 
-            # Render visual annotations (bbox-adaptive circles!) AND clean typing/clicking visuals!
-            has_typing_or_click = bool(act_types & {"type", "click", "double_click", "right_click", "click_text"})
-            allow_circle_annotations = self.annotate_only or _is_annotate_request(user_text) or not has_typing_or_click
+            # Render visual annotations ONLY when explicitly requested (or in annotate_only mode) — ZERO stray circles on action commands!
+            allow_circle_annotations = self.annotate_only or _is_annotate_request(user_text)
             emitted_visuals: list[dict[str, Any]] = []
             for a in actions:
                 act_k = str(a.get("act", "")).lower()
@@ -2699,7 +2704,10 @@ class NativeSkydiveSession:
                     if v_ctx:
                         self.win_ctx = v_ctx
                     if v_frame and turn_id == self.turn_id and not self.live_steering:
-                        v_ok, v_msg = await _verify_screen(v_frame, "desktop", user_text)
+                        effective_verify_goal = (
+                            f"{user_text}（用户最新纠正：{'；'.join(correction)}）" if correction else user_text
+                        )
+                        v_ok, v_msg = await _verify_screen(v_frame, "desktop", effective_verify_goal)
                         print(f"[SELF-VERIFY {turn_id}.{step}] ok={v_ok} msg={v_msg!r}", flush=True)
                         self._log_telemetry(
                             "self_verify",
@@ -3114,6 +3122,15 @@ class NativeSkydiveSession:
         # 2. Layer 1 + Layer 2 Fast Addressee Gate (<0.2 ms)
         in_followup = (self.last_addressed_ts > 0) and ((time.perf_counter() - self.last_addressed_ts) <= 15.0)
         fg_now = str(self.win_ctx.get("foreground_title", ""))
+        if (
+            not force_direct
+            and not override_frame_b64
+            and re.search(r"\b(?:lockapp|logonui)\.exe\b|默认锁屏", fg_now, re.I)
+            and not re.search(r"qwen\s*dive|sky\s*dive|千跃", clean, re.I)
+        ):
+            self._log_telemetry("ignored", track="lockscreen", asr_text=clean, reply_text="锁屏界面旁白过滤", vp_zone=voiceprint_zone)
+            await self.send_json({"type": "ignored", "text": clean, "reason": "锁屏界面旁白过滤", "llm_ms": 0.0})
+            return
         in_call_now = is_in_call_app(fg_now)
         if not force_direct and not override_frame_b64:
             dec, reason = fast_addressee_screen(
@@ -3354,7 +3371,9 @@ async def ws_skydive_native(ws: WebSocket):
     sess.principal = principal
     sess.owner_token_hash = principal.token_hash
     sess.session_id = sid
-    sess.client_version = str(ws.query_params.get("client_version", "") or "").strip()[:32]
+    sess.client_version = str(
+        ws.query_params.get("client_version", "") or ws.query_params.get("version", "") or ""
+    ).strip()[:32]
     sess.client_platform = str(ws.query_params.get("platform", "") or "").strip()[:24]
     sess.lanes.set_max_lanes(min(sess.lanes.max_lanes, principal.max_lanes))
     _native_sessions[sid] = sess
@@ -3602,7 +3621,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.8",
+            "version": "5.7.0",
             "active_sessions": len(_native_sessions),
             "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,

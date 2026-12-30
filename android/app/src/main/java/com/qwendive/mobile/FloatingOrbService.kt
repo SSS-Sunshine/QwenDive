@@ -6,16 +6,20 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -75,7 +79,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             onStatus = { st -> updateCaption(st) },
         )
         gateway.connect()
-        SessionLogBus.post("Floating Orb active — tap 🎤 or type a command")
+        SessionLogBus.post("Floating Orb active — tap Mic or type a command")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -109,6 +113,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             .setContentTitle("QwenDive Mobile")
             .setContentText("No-Root Co-Pilot Active")
             .setSmallIcon(R.drawable.ic_qwendive_orb)
+            .setLargeIcon(BitmapFactory.decodeResource(resources, R.drawable.ic_qwendive_logo))
             .setOngoing(true)
             .build()
         startForeground(1081, notif)
@@ -189,7 +194,20 @@ class FloatingOrbService : Service(), GatewayEventSink {
                 canvasView.clearAll()
             }
         }
-        topRow.addView(btnStop, LinearLayout.LayoutParams(84, 84))
+        topRow.addView(btnStop, LinearLayout.LayoutParams(78, 84).apply { marginEnd = 8 })
+
+        val btnClose = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            text = "✕"
+            textSize = UiTokens.SIZE_UI
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            setTextColor(Color.parseColor("#B4B4BE"))
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                stopSelf()
+            }
+        }
+        topRow.addView(btnClose, LinearLayout.LayoutParams(78, 84))
         pillRoot.addView(topRow)
 
         // Optional quick text command row (hidden by default)
@@ -206,6 +224,25 @@ class FloatingOrbService : Service(), GatewayEventSink {
             setBackgroundResource(R.drawable.bg_input_dark)
             setPadding(24, 14, 24, 14)
             textSize = UiTokens.SIZE_BODY
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            maxLines = 1
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, actionId, event ->
+                val isEnter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+                if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE || isEnter) {
+                    val txt = text.toString().trim()
+                    if (txt.isNotEmpty()) {
+                        setText("")
+                        quickInputRow.visibility = View.GONE
+                        setPillFocusable(false)
+                        gateway.sendTypedCommand(txt)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
         }
         val btnSend = Button(this).apply {
             typeface = UiTokens.FONT_FAMILY
@@ -283,7 +320,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             textSize = UiTokens.SIZE_UI
             text = I18n.tr(this@FloatingOrbService, "pill.resume")
             setBackgroundResource(R.drawable.bg_btn_primary_white)
-            setTextColor(Color.parseColor("#141414"))
+            setTextColor(Color.WHITE)
             setOnClickListener {
                 takeoverRow.visibility = View.GONE
                 gateway.sendTakeOverDone(true)
@@ -314,7 +351,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 110
+            y = (68 * resources.displayMetrics.density).toInt()
             width = (resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtMost(980)
         }
         pillParams = lp

@@ -3561,8 +3561,53 @@ class QwenDiveWorker(QtCore.QObject):
                         await asyncio.sleep(1.5)
 
 
-# ---- Custom 7-Lobe QwenDive Tray Icon (Standby Slate vs Active Sky-Blue + Green Dot!) ----
+# ---- Official QwenDive Logo Icon (Brand Artwork + Active Green Status Badge) ----
+def _find_qwendive_logo_path() -> Optional[Path]:
+    """Locate the bundled official QwenDive logo asset across repo, Windows, macOS & Ubuntu layouts."""
+    here = Path(__file__).resolve().parent
+    candidates = [
+        here.parent / "assets" / "qwendive_logo.png",
+        here / "assets" / "qwendive_logo.png",
+        here.parent / "assets" / "qwendive.ico",
+        here / "assets" / "qwendive.ico",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def make_qwendive_tray_icon(active: bool = False) -> QtGui.QIcon:
+    logo_path = _find_qwendive_logo_path()
+    if logo_path is not None:
+        base_pm = QtGui.QPixmap(str(logo_path))
+        if not base_pm.isNull():
+            icon = QtGui.QIcon()
+            for sz in (32, 64, 128):
+                pm = QtGui.QPixmap(sz, sz)
+                pm.fill(QtCore.Qt.transparent)
+                p = QtGui.QPainter(pm)
+                p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+                p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
+                scaled = base_pm.scaled(
+                    sz, sz,
+                    QtCore.Qt.KeepAspectRatio,
+                    QtCore.Qt.SmoothTransformation,
+                )
+                ox = (sz - scaled.width()) // 2
+                oy = (sz - scaled.height()) // 2
+                p.drawPixmap(ox, oy, scaled)
+                if active:
+                    r = sz * 0.145
+                    cx = sz - r - sz * 0.055
+                    cy = sz - r - sz * 0.055
+                    p.setBrush(QtGui.QColor(34, 197, 94))
+                    p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), max(1.5, sz * 0.04)))
+                    p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+                p.end()
+                icon.addPixmap(pm)
+            return icon
+
     pm = QtGui.QPixmap(64, 64)
     pm.fill(QtCore.Qt.transparent)
     p = QtGui.QPainter(pm)
@@ -3723,6 +3768,18 @@ class _CodexTopStatusBar(QtWidgets.QFrame):
         self.btn_sidebar.setToolTip(tr("console.sidebar_tip"))
         self.btn_sidebar.clicked.connect(on_toggle_sidebar)
         lay.addWidget(self.btn_sidebar)
+
+        self.brand_icon = QtWidgets.QLabel()
+        self.brand_icon.setFixedSize(20, 20)
+        self.brand_icon.setStyleSheet("background: transparent;")
+        _brand_logo = _find_qwendive_logo_path()
+        if _brand_logo is not None:
+            _pm = QtGui.QPixmap(str(_brand_logo))
+            if not _pm.isNull():
+                self.brand_icon.setPixmap(
+                    _pm.scaled(20, 20, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
+                )
+        lay.addWidget(self.brand_icon)
 
         self.brand_lbl = QtWidgets.QLabel("QwenDive")
         self.brand_lbl.setObjectName("TopBrandLbl")
@@ -5680,5 +5737,18 @@ def main() -> None:
     sys.exit(app.exec_())
 
 
+def _reexec_as_module_if_direct_macos_script(module_name: str = "client.qwendive_app") -> bool:
+    """Prevent macOS 15+ Cocoa `_doOpenFile` -> PyQt5 `std::bad_alloc` SIGABRT on direct script launch (Issue #16)."""
+    if sys.platform != "darwin" or __spec__ is not None or os.environ.get("QWENDIVE_MACOS_REEXEC") == "1":
+        return False
+    root = Path(__file__).resolve().parent.parent
+    env = os.environ.copy()
+    env["QWENDIVE_MACOS_REEXEC"] = "1"
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(root), env.get("PYTHONPATH", "")) if p)
+    os.execvpe(sys.executable, [sys.executable, "-m", module_name, *sys.argv[1:]], env)
+    return True
+
+
 if __name__ == "__main__":
+    _reexec_as_module_if_direct_macos_script("client.qwendive_app")
     main()

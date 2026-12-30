@@ -17,6 +17,14 @@ _EXPLORER_RE = re.compile(r"\bexplorer\.exe\b|文件资源管理器|此电脑|de
 _IDE_RE = re.compile(r"\b(?:code|cursor|antigravity|pycharm|idea64|devenv|windowsterminal|powershell|cmd)\.exe\b|visual studio|vscode", re.I)
 _CHAT_IM_RE = re.compile(r"\b(?:qq|weixin|wechat|wechataappex|feishu|lark|dingtalk|telegram|discord)\.exe\b", re.I)
 _OFFICE_RE = re.compile(r"\b(?:winword|excel|powerpnt|wps|et|wpp|onenote|notion|obsidian|visio)\.exe\b", re.I)
+_MEDIA_PLAYER_RE = re.compile(
+    r"\b(?:qqmusic|cloudmusic|spotify|kugou|kuwo|potplayer|vlc|foobar2000|music\.ui|wmplayer)\.exe\b|音乐|播放器",
+    re.I,
+)
+_CANVAS_PAINT_RE = re.compile(
+    r"\b(?:mspaint|paintdotnet|krita|gimp|photoshop|sai|clipstudiopaint|figma|excalidraw)\.exe\b|画图|画板|白板",
+    re.I,
+)
 _SAVE_INTENT_RE = re.compile(r"保存|另存为|存到|存为|导出|save\s+as|save\s+to", re.I)
 _SETTINGS_INTENT_RE = re.compile(
     r"设置|蓝牙|wi-?fi|无线网|网络|代理|音量|声音|亮度|显示|分辨率|存储|电源|壁纸|默认应用|开机启动|更新|剪贴板|复制|粘贴",
@@ -60,6 +68,10 @@ def classify_windows_domain(ctx: dict[str, Any] | None, user_text: str = "") -> 
         domains.append("chat_im")
     elif _OFFICE_RE.search(fg):
         domains.append("office_doc")
+    elif _CANVAS_PAINT_RE.search(fg):
+        domains.append("canvas_paint")
+    elif _MEDIA_PLAYER_RE.search(fg):
+        domains.append("media_player")
     elif not uia and (fg or ocr):
         domains.append("visual_only")
 
@@ -113,6 +125,18 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
         "1) **表格选区与公式**：选中多行/大范围单元格区域时，优先点左上角名称框或按 `hotkey:[\"ctrl\",\"g\"]`（定位）输入区域回车，切勿编造不存在的快捷键或把 `drag` 拖出屏幕边界；批量计算直接输入标准公式（如 `=AVERAGE(范围)` / `=SUM(范围)`）回车；"
         "2) **跨文档类型新建**：在表格/文档中按 `Ctrl+N` 只会新建**同类型**文件（在表格里按 `Ctrl+N` 只会新建工作簿，绝不会新建幻灯片）；若要新建**其他类型**文档（如在表格中新建演示文稿/PPT或文字文档），必须点顶部新建/首页菜单选择对应组件，或直接 `open_app` 启动对应应用，严禁重复连按 `Ctrl+N`；"
         "3) **快捷键与输入**：任何 `hotkey` 都必须带明确的 `keys` 数组（如 `[\"ctrl\",\"s\"]`）；大段文字优先 `system_op(clipboard_paste, value=...)`。"
+    ),
+    "canvas_paint": (
+        "[WIN_SKILL:CANVAS_PAINT] 通用绘图/白板软件操作准则："
+        "1) **工具只选一次**：选定画笔/铅笔工具后，后续步骤切勿每画一笔都重复去点工具栏图标，直接在画布区域连续合并 3~5 段 `drag` 笔画即可；"
+        "2) **禁止 `mouse_hold` 配 `mouse_up`**：画连续线条只用 `drag(x,y,x2,y2)`，或严格配对 `mouse_down -> mouse_move_relative -> mouse_up`；"
+        "3) 除非用户明确要求圈出标注，否则绝不要在画布上叠发 `annotate` 屏幕红圈。"
+    ),
+    "media_player": (
+        "[WIN_SKILL:MEDIA] 通用桌面音视频播放器准则："
+        "1) 切换歌曲/搜索前先确认窗口已聚焦，搜索输入务必 `clear:true, press_enter:true`；"
+        "2) 双击播放结果行时仔细核对曲名，若用户未要求伴奏/翻唱/Live，优先选原版，切勿点偏到「取消收藏」或底部无关按钮；"
+        "3) 以播放器底部/顶部「正在播放」曲名栏作为完成依据，切勿用 `annotate` 画圈充当播放完成。"
     ),
     "visual_only": (
         "[WIN_SKILL:VISUAL_UI] 当前窗口无 UIA 控件树（如游戏/卡牌/Canvas/Qt/Electron）："

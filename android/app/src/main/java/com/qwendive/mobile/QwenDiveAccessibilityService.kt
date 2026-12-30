@@ -17,8 +17,10 @@ import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -131,65 +133,95 @@ class QwenDiveAccessibilityService : AccessibilityService() {
 
     private suspend fun takeScreenshotOnce(maxLongEdge: Int, quality: Int): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
-        return suspendCancellableCoroutine { cont ->
-            try {
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    screenshotExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(screenshot: ScreenshotResult) {
-                            lastScreenshotAtMs = System.currentTimeMillis()
-                            var hwBmp: Bitmap? = null
-                            var swBmp: Bitmap? = null
-                            var scaled: Bitmap? = null
-                            try {
-                                hwBmp = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
-                                screenshot.hardwareBuffer.close()
-                                if (hwBmp == null) {
+        return withTimeoutOrNull(3500L) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        screenshotExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                lastScreenshotAtMs = System.currentTimeMillis()
+                                var hwBmp: Bitmap? = null
+                                var swBmp: Bitmap? = null
+                                var scaled: Bitmap? = null
+                                try {
+                                    hwBmp = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                    screenshot.hardwareBuffer.close()
+                                    if (hwBmp == null) {
+                                        if (cont.isActive) cont.resume("")
+                                        return
+                                    }
+                                    swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                                    val w = swBmp.width
+                                    val h = swBmp.height
+                                    val longEdge = max(w, h)
+                                    val outBmp = if (longEdge > maxLongEdge) {
+                                        val ratio = maxLongEdge.toFloat() / longEdge.toFloat()
+                                        scaled = Bitmap.createScaledBitmap(
+                                            swBmp,
+                                            max(1, (w * ratio).roundToInt()),
+                                            max(1, (h * ratio).roundToInt()),
+                                            true
+                                        )
+                                        scaled
+                                    } else {
+                                        swBmp
+                                    }
+                                    val baos = ByteArrayOutputStream()
+                                    outBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                                    val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                    if (cont.isActive) cont.resume(b64)
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Screenshot encode error: ${e.message}")
                                     if (cont.isActive) cont.resume("")
-                                    return
+                                } finally {
+                                    scaled?.recycle()
+                                    swBmp?.recycle()
+                                    hwBmp?.recycle()
                                 }
-                                swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
-                                val w = swBmp.width
-                                val h = swBmp.height
-                                val longEdge = max(w, h)
-                                val outBmp = if (longEdge > maxLongEdge) {
-                                    val ratio = maxLongEdge.toFloat() / longEdge.toFloat()
-                                    scaled = Bitmap.createScaledBitmap(
-                                        swBmp,
-                                        max(1, (w * ratio).roundToInt()),
-                                        max(1, (h * ratio).roundToInt()),
-                                        true
-                                    )
-                                    scaled
-                                } else {
-                                    swBmp
-                                }
-                                val baos = ByteArrayOutputStream()
-                                outBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                                if (cont.isActive) cont.resume(b64)
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Screenshot encode error: ${e.message}")
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                Log.w(TAG, "takeScreenshot failed with code=$errorCode")
                                 if (cont.isActive) cont.resume("")
-                            } finally {
-                                scaled?.recycle()
-                                swBmp?.recycle()
-                                hwBmp?.recycle()
                             }
                         }
-
-                        override fun onFailure(errorCode: Int) {
-                            Log.w(TAG, "takeScreenshot failed with code=$errorCode")
-                            if (cont.isActive) cont.resume("")
-                        }
-                    }
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "takeScreenshot threw: ${e.message}")
-                if (cont.isActive) cont.resume("")
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "takeScreenshot threw: ${e.message}")
+                    if (cont.isActive) cont.resume("")
+                }
             }
+        } ?: ""
+    }
+
+    private fun isImeOrSelfPackage(pkg: String): Boolean {
+        if (pkg.isEmpty() || pkg == packageName || pkg == "com.android.systemui") return true
+        val low = pkg.lowercase()
+        return low.contains("inputmethod") || low.contains(".ime") || low.contains("keyboard") ||
+            low.contains("gboard") || low.contains("sogou") || low.contains("iflytek")
+    }
+
+    private fun findBestAppRootNode(): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        val activePkg = active?.packageName?.toString()?.trim().orEmpty()
+        if (active != null && !isImeOrSelfPackage(activePkg)) {
+            return active
         }
+        try {
+            val allWins = windows
+            if (allWins != null) {
+                for (w in allWins) {
+                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val r = w.root ?: continue
+                    val p = r.packageName?.toString()?.trim().orEmpty()
+                    if (!isImeOrSelfPackage(p)) return r
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return active
     }
 
     /**
@@ -200,8 +232,8 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         val uiaArray = JSONArray()
         nodeBoundsById.clear()
 
-        val root = rootInActiveWindow
-        val fgPkg = root?.packageName?.toString()?.trim().takeUnless { it.isNullOrEmpty() || it == packageName }
+        val root = findBestAppRootNode()
+        val fgPkg = root?.packageName?.toString()?.trim().takeUnless { isImeOrSelfPackage(it.orEmpty()) }
             ?: lastFgPackage
         val fgTitle = resolveAppLabel(fgPkg).ifEmpty { lastFgLabel }
 
@@ -335,7 +367,11 @@ class QwenDiveAccessibilityService : AccessibilityService() {
                 }
 
                 "click", "click_text" -> {
-                    val (px, py) = resolvePoint(a, sw, sh)
+                    val (px, py) = if (act == "click_text") {
+                        resolveTextPoint(a.optString("text", ""), a, sw, sh)
+                    } else {
+                        resolvePoint(a, sw, sh)
+                    }
                     val ok = dispatchTap(px, py, durationMs = 75L)
                     details.add("tap($px,$py)=$ok")
                     if (!ok) {
@@ -487,23 +523,57 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         return dispatchGestureAwait(gesture)
     }
 
-    private suspend fun dispatchGestureAwait(gesture: GestureDescription): Boolean =
-        suspendCancellableCoroutine { cont ->
-            val started = dispatchGesture(
-                gesture,
-                object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(true)
-                    }
-
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(false)
-                    }
-                },
-                null
-            )
-            if (!started && cont.isActive) cont.resume(false)
+    private fun resolveTextPoint(needle: String, action: JSONObject, sw: Int, sh: Int): Pair<Float, Float> {
+        val q = needle.trim()
+        if (q.isNotEmpty()) {
+            val root = findBestAppRootNode()
+            val hitRect = root?.let { findNodeRectByText(it, q, sw, sh) }
+            if (hitRect != null) {
+                return Pair(hitRect.exactCenterX().coerceIn(2f, sw - 2f), hitRect.exactCenterY().coerceIn(2f, sh - 2f))
+            }
         }
+        return resolvePoint(action, sw, sh)
+    }
+
+    private fun findNodeRectByText(node: AccessibilityNodeInfo, needle: String, sw: Int, sh: Int, depth: Int = 0): Rect? {
+        if (depth > 16 || !node.isVisibleToUser) return null
+        val t = node.text?.toString()?.trim().orEmpty()
+        val d = node.contentDescription?.toString()?.trim().orEmpty()
+        if (t.equals(needle, ignoreCase = true) || d.equals(needle, ignoreCase = true) ||
+            (needle.length >= 2 && (t.contains(needle, ignoreCase = true) || d.contains(needle, ignoreCase = true)))
+        ) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() >= 10 && r.height() >= 10 && r.right > 0 && r.bottom > 0 && r.left < sw && r.top < sh) {
+                return r
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val c = node.getChild(i) ?: continue
+            findNodeRectByText(c, needle, sw, sh, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun dispatchGestureAwait(gesture: GestureDescription, timeoutMs: Long = 3500L): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val started = dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    null
+                )
+                if (!started && cont.isActive) cont.resume(false)
+            }
+        } ?: false
 
     /**
      * Inject Unicode text directly via Accessibility ACTION_SET_TEXT with automatic Clipboard+PASTE fallback

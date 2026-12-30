@@ -11,13 +11,16 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -112,7 +115,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingInstallAfterPerm: Boolean = false
 
     private val logListener: (String) -> Unit = {
-        runOnUiThread { refreshLogs() }
+        runOnUiThread {
+            refreshLogs()
+            refreshWakeButton()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -182,6 +188,14 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#181818"))
             setPadding(dp(14), dp(10), dp(10), dp(10))
         }
+
+        val ivBrandLogo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_qwendive_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        topBar.addView(ivBrandLogo, LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+            marginEnd = dp(8)
+        })
 
         lblTitle = TextView(this).apply {
             typeface = UiTokens.FONT_FAMILY
@@ -503,12 +517,17 @@ class MainActivity : AppCompatActivity() {
             setHintTextColor(Color.parseColor("#7A7A82"))
             background = null
             textSize = UiTokens.SIZE_BODY
-            maxLines = 3
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            maxLines = 1
             imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(dp(2), dp(6), dp(10), dp(6))
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                    dispatchComposerOrToggle()
+            setOnEditorActionListener { _, actionId, event ->
+                val isEnter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+                if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE || isEnter) {
+                    if (text.toString().trim().isNotEmpty()) {
+                        dispatchComposerOrToggle()
+                    }
                     true
                 } else {
                     false
@@ -895,9 +914,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         for (line in items) {
-            val isUser = line.contains("🎤 ") || line.contains("⌨️ ")
+            val isUser = line.contains("] 🎤 ") || line.contains("] ⌨️ ") || line.startsWith("🎤 ") || line.startsWith("⌨️ ")
             if (isUser) {
-                val clean = line.substringAfter("🎤 ", line.substringAfter("⌨️ ", line)).trim()
+                val clean = line.substringAfter("] 🎤 ", line.substringAfter("] ⌨️ ", line.substringAfter("🎤 ", line.substringAfter("⌨️ ", line)))).trim()
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.END
