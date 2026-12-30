@@ -214,5 +214,36 @@ class SettingsDialogGuiTests(unittest.TestCase):
                 dlg.render(pix)
                 self.assertFalse(pix.isNull())
 
+            # Mouse wheel over ComboBox / editable ComboBox / SpinBox MUST NOT mutate value and MUST scroll QScrollArea
+            from PyQt5 import QtCore
+            dlg.tabs.setCurrentIndex(1)
+            dlg.show()
+            qapp.processEvents()
+            sc = dlg.tabs.currentWidget()
+            sb = sc.verticalScrollBar()
+            sb.setValue(0)
+            effort_before = dlg.cb_effort.currentIndex()
+            asr_before = dlg.cb_asr_backend.currentIndex()
+            model_before = dlg.cb_asr_model.currentText()
+            lanes_before = dlg.sp_max_lanes.value()
+            for target in (dlg.cb_effort, dlg.cb_asr_backend, dlg.cb_asr_model, dlg.sp_max_lanes):
+                we = QtGui.QWheelEvent(
+                    QtCore.QPointF(10, 10),
+                    target.mapToGlobal(QtCore.QPoint(10, 10)),
+                    QtCore.QPoint(0, 0),
+                    QtCore.QPoint(0, -120),
+                    0,
+                    QtCore.Qt.Vertical,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoModifier,
+                )
+                QtWidgets.QApplication.sendEvent(target, we)
+                qapp.processEvents()
+            self.assertEqual(dlg.cb_effort.currentIndex(), effort_before)
+            self.assertEqual(dlg.cb_asr_backend.currentIndex(), asr_before)
+            self.assertEqual(dlg.cb_asr_model.currentText(), model_before)
+            self.assertEqual(dlg.sp_max_lanes.value(), lanes_before)
+            self.assertGreater(sb.value(), 0)
+
             dlg.close()
             qapp.processEvents()

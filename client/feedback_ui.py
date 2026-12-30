@@ -10,8 +10,10 @@ from PyQt5 import QtWidgets as Qt
 
 if __package__:
     from .feedback import FeedbackStore, KEEP_DAYS, MAX_EVENTS, REASONS
+    from .settings_ui import install_no_wheel_selection_guard
 else:
     from feedback import FeedbackStore, KEEP_DAYS, MAX_EVENTS, REASONS
+    from settings_ui import install_no_wheel_selection_guard
 
 
 class FeedbackDialog(Qt.QDialog):
@@ -69,6 +71,7 @@ class FeedbackDialog(Qt.QDialog):
         bottom.addWidget(Qt.QPushButton("关闭", clicked=self.accept))
         for button in self.findChildren(Qt.QPushButton):
             button.setAutoDefault(False)
+        self._wheel_guard = install_no_wheel_selection_guard(self)
         self._refresh()
 
     def showEvent(self, event):

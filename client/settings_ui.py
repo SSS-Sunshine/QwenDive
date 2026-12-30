@@ -206,6 +206,38 @@ QFrame#BannerBox {{
 """
 
 
+class _NoWheelValueChangeFilter(QtCore.QObject):
+    """Block accidental mouse-wheel value changes on closed ComboBox/SpinBox/Slider controls
+    and forward wheel events cleanly to the enclosing QScrollArea so page scrolling works smoothly."""
+
+    def eventFilter(self, obj: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        if event.type() == QtCore.QEvent.Wheel:
+            event.ignore()
+            parent = obj.parentWidget() if isinstance(obj, QtWidgets.QWidget) else None
+            while parent is not None:
+                if isinstance(parent, QtWidgets.QAbstractScrollArea):
+                    QtWidgets.QApplication.sendEvent(parent.viewport(), event)
+                    break
+                parent = parent.parentWidget()
+            return True
+        return False
+
+
+def install_no_wheel_selection_guard(root: QtWidgets.QWidget) -> _NoWheelValueChangeFilter:
+    """Apply wheel-scroll guard to every QComboBox / QAbstractSpinBox / QSlider under `root`."""
+    guard = _NoWheelValueChangeFilter(root)
+    targets: list[QtWidgets.QWidget] = []
+    targets.extend(root.findChildren(QtWidgets.QComboBox))
+    targets.extend(root.findChildren(QtWidgets.QAbstractSpinBox))
+    for slider in root.findChildren(QtWidgets.QAbstractSlider):
+        if not isinstance(slider, QtWidgets.QScrollBar):
+            targets.append(slider)
+    for w in targets:
+        w.setFocusPolicy(QtCore.Qt.StrongFocus)
+        w.installEventFilter(guard)
+    return guard
+
+
 class _ProbeWorker(QtCore.QThread):
     finished_probe = QtCore.pyqtSignal(object, object)
 
@@ -412,6 +444,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         for btn in self.findChildren(QtWidgets.QPushButton):
             btn.setAutoDefault(False)
+        self._wheel_guard = install_no_wheel_selection_guard(self)
 
     def _build_connection_tab(self) -> QtWidgets.QWidget:
         page = QtWidgets.QWidget()
