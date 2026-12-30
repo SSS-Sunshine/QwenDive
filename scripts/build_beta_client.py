@@ -596,8 +596,8 @@ def build_beta_package(
     max_lanes: int = 4,
     py_ver: str = DEFAULT_PY_VER,
     pip_index_url: str = "",
-    fmt: str = "both",
-    app_version: str = "0.6.0",
+    fmt: str = "exe",
+    app_version: str = "0.6.1",
     iscc_path: str = "",
     output_zip: Path | None = None,
     output_exe: Path | None = None,
@@ -684,8 +684,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--server", required=True, help="Hosted gateway URL, e.g. wss://YOUR_HOST:8151/ws/skydive-native")
     ap.add_argument("--invite-code", default="", help="Optional per-tester invite code to pre-bake into .env")
     ap.add_argument("--label", default="", help="Optional suffix label for personalized package (e.g. alice)")
-    ap.add_argument("--format", choices=("zip", "exe", "both"), default="both", help="Output format: exe / zip / both (default both)")
-    ap.add_argument("--version", default="0.6.0", help="Installer display version (default 0.6.0)")
+    ap.add_argument("--format", choices=("zip", "exe", "both"), default="exe", help="Output format: exe / zip / both (default exe)")
+    ap.add_argument("--version", default="0.6.1", help="Installer display version (default 0.6.1)")
     ap.add_argument("--iscc-path", default="", help="Explicit path to Inno Setup ISCC.exe")
     ap.add_argument("--models-dir", default="", help="Directory containing pre-downloaded ONNX edge models")
     ap.add_argument("--ffmpeg-path", default="", help="Explicit path to ffmpeg.exe to bundle")
