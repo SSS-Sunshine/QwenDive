@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">QwenDive</string>
+    <string name="a11y_service_label">QwenDive No-Root Co-Pilot</string>
+    <string name="a11y_service_desc">No-Root screen observation, UI tree reading, and touch/text automation for QwenDive Mobile (GLM-Phone workflow). Never runs while sleeping.</string>
+</resources>

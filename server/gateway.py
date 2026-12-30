@@ -49,7 +49,18 @@ if __package__:
         simple_expression,
     )
     from .utterance import parse_request
-    from .approval import contains_sensitive_command, sanitize_click_text_actions, sanitize_close_actions, voice_decision
+    from .approval import (
+        contains_sensitive_command,
+        sanitize_click_text_actions,
+        sanitize_close_actions,
+        voice_decision,
+        voice_takeover_decision,
+    )
+    from .android_skills import (
+        SKYDIVE_ANDROID_SYSTEM_ANNOTATE,
+        SKYDIVE_ANDROID_SYSTEM_CONTROL,
+        build_android_skill_hint,
+    )
     from .duplex_lanes import (
         DEFAULT_LANES,
         LaneManager,
@@ -101,7 +112,18 @@ else:
         simple_expression,
     )
     from utterance import parse_request
-    from approval import contains_sensitive_command, sanitize_click_text_actions, sanitize_close_actions, voice_decision
+    from approval import (
+        contains_sensitive_command,
+        sanitize_click_text_actions,
+        sanitize_close_actions,
+        voice_decision,
+        voice_takeover_decision,
+    )
+    from android_skills import (
+        SKYDIVE_ANDROID_SYSTEM_ANNOTATE,
+        SKYDIVE_ANDROID_SYSTEM_CONTROL,
+        build_android_skill_hint,
+    )
     from duplex_lanes import (
         DEFAULT_LANES,
         LaneManager,
@@ -164,7 +186,7 @@ THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.6.4")
+app = FastAPI(title="QwenDive-Gateway", version="5.6.5")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -336,9 +358,9 @@ BATCH_REPLY_RESERVE_S = 2.0
 
 ACTION_TYPES = [
     "key_down", "key_up", "key_hold", "mouse_down", "mouse_up", "mouse_hold",
-    "mouse_move_relative", "drag", "release_all",
+    "mouse_move_relative", "drag", "swipe", "long_press", "release_all",
     "focus_window", "open_app", "click", "click_text", "double_click", "right_click", "type",
-    "hotkey", "scroll", "window_op", "browser_op", "system_op",
+    "hotkey", "scroll", "window_op", "browser_op", "system_op", "phone_op", "take_over",
     "wait", "annotate", "callout", "bg_subtask", "recall_memory",
 ]
 
@@ -598,7 +620,7 @@ def _normalize_actions(raw_actions: Any) -> list[dict[str, Any]]:
             continue
         if item.get("act"):
             a = dict(item)
-            if str(a.get("act", "")).lower() == "drag":
+            if str(a.get("act", "")).lower() in ("drag", "swipe"):
                 if "x" not in a and "x1" in a:
                     a["x"] = a["x1"]
                 if "y" not in a and "y1" in a:
@@ -871,11 +893,15 @@ async def _plan_skydive_windows_batch(
     use_plan = _should_use_planning_mode(user_text, step=int(actx.get("step", 1)))
     track = "plan" if use_plan else "fast"
 
-    is_linux_client = str(win_ctx.get("client_os", os.environ.get("QWENDIVE_CLIENT_OS", ""))).lower() == "linux"
+    client_os_raw = str(win_ctx.get("client_os", os.environ.get("QWENDIVE_CLIENT_OS", ""))).strip().lower()
+    is_android_client = client_os_raw == "android"
+    is_linux_client = client_os_raw == "linux"
     if system_prompt:
         sys_prompt = system_prompt
     elif qa_lane_mode:
         sys_prompt = SKYDIVE_SYSTEM_PARALLEL_QA
+    elif is_android_client:
+        sys_prompt = SKYDIVE_ANDROID_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_ANDROID_SYSTEM_CONTROL
     elif is_linux_client:
         sys_prompt = SKYDIVE_LINUX_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_LINUX_SYSTEM_CONTROL
     else:
@@ -889,7 +915,7 @@ async def _plan_skydive_windows_batch(
     ledger_done = actx.get("goal_completed") or []
     live_steer = actx.get("live_steering") or []
     shared_ctx_block = str(actx.get("shared_context") or "").strip()
-    win_skill = build_windows_skill_hint(win_ctx, user_text)
+    win_skill = build_android_skill_hint(win_ctx, user_text) if is_android_client else build_windows_skill_hint(win_ctx, user_text)
     cont_hint = (
         "CONTINUOUS_AUTONOMOUS_MODE: 用户希望你持续自主游玩/执行，无固定步数上限；"
         "请放开手脚连贯推进每一回合（每批可合并 2~4 个流畅动作），仅在整局结束或用户叫停时设 done=true。\n"
@@ -1036,7 +1062,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.4",
+            "version": "5.6.5",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -1391,6 +1417,8 @@ class NativeSkydiveSession:
         self.pending_frame_fut: asyncio.Future | None = None
         self.pending_approval_ev: asyncio.Event | None = None
         self.pending_approval_ok: bool = False
+        self.pending_takeover_ev: asyncio.Event | None = None
+        self.pending_takeover_resumed: bool = False
         self.latest_frame_b64: str = ""
         self.canvas_im: Image.Image | None = None
         self.canvas_ts: float = 0.0
@@ -1762,6 +1790,9 @@ class NativeSkydiveSession:
         if self.pending_approval_ev is not None:
             self.pending_approval_ok = False
             self.pending_approval_ev.set()
+        if self.pending_takeover_ev is not None:
+            self.pending_takeover_resumed = False
+            self.pending_takeover_ev.set()
         self.lanes.cancel_all()
         if self.active_task is not None and not self.active_task.done():
             self.active_task.cancel()
@@ -1924,8 +1955,12 @@ class NativeSkydiveSession:
                 "force_addressed": force_addressed or (step > 1) or (self.listen_mode == "always") or bool(override_frame_b64),
             }
 
+            is_android = str(ctx.get("client_os") or self.client_platform or "").strip().lower() == "android"
+            if is_android:
+                ctx = dict(ctx)
+                ctx.setdefault("client_os", "android")
             direct = None
-            if not (self.annotate_only or override_frame_b64 or verify or correction or rejected) and (step == 1 or launched):
+            if (not is_android) and not (self.annotate_only or override_frame_b64 or verify or correction or rejected) and (step == 1 or launched):
                 direct = local_step(user_text, ctx, launched, scoped)
             if direct and actx["force_addressed"]:
                 plan, plan_ms, track = direct, 0.0, "local"
@@ -2147,6 +2182,34 @@ class NativeSkydiveSession:
                     stuck_hint = close_guard_note
                     if step < max_steps or max_steps == 0:
                         continue
+            # GLM-Phone Human-in-the-Loop Takeover checkpoint (login / payment / SMS OTP / CAPTCHA)
+            takeover_acts = [a for a in exec_actions if str(a.get("act", "")).lower() == "take_over"]
+            exec_actions = [a for a in exec_actions if str(a.get("act", "")).lower() != "take_over"]
+            if takeover_acts and not self.annotate_only:
+                reason_to = str(takeover_acts[0].get("label") or speak_txt or "Please complete this sensitive step manually, then tap Resume.").strip()
+                to_ev = asyncio.Event()
+                self.pending_takeover_ev = to_ev
+                self.pending_takeover_resumed = False
+                await self.send_json({"type": "take_over_request", "reason": reason_to})
+                await self.send_json({"type": "state", "state": "take_over", "caption": f"请手动接管：{reason_to[:28]}"})
+                await self.speak(turn_id, reason_to)
+                try:
+                    await asyncio.wait_for(to_ev.wait(), timeout=180.0)
+                except asyncio.TimeoutError:
+                    self.pending_takeover_resumed = False
+                finally:
+                    self.pending_takeover_ev = None
+                await self.send_json({"type": "take_over_closed"})
+                if not self.pending_takeover_resumed or turn_id != self.turn_id:
+                    await self.speak(turn_id, "已结束手动接管。")
+                    return
+                self.history.append(f"Step {step}: Manual take_over completed by user ({reason_to[:60]}). Re-observe fresh screen.")
+                self.latest_frame_b64 = ""
+                self.canvas_ts = 0.0
+                done = False
+                stuck_hint = ""
+                continue
+
             # Command rules can add an approval requirement, never clear a planner flag.
             sensitive = sensitive or contains_sensitive_command(exec_actions)
             replied = False
@@ -2774,6 +2837,14 @@ class NativeSkydiveSession:
         self._last_early_steer = ""
         self._last_spec_text = ""
 
+        if self.pending_takeover_ev is not None:
+            td = voice_takeover_decision(clean)
+            if td is not None:
+                self.pending_takeover_resumed = td
+                self.pending_takeover_ev.set()
+                await self.send_json({"type": "transcript_final", "text": clean, "asr_ms": round(asr_ms, 1)})
+                return
+
         if self.pending_approval_ev is not None:
             if is_stop_intent(clean):
                 await self.trigger_barge_in("voice_stop")
@@ -3223,6 +3294,10 @@ async def ws_skydive_native(ws: WebSocket):
                 if sess.pending_approval_ev is not None:
                     sess.pending_approval_ok = data.get("approved") is True
                     sess.pending_approval_ev.set()
+            elif mtype == "take_over_done":
+                if sess.pending_takeover_ev is not None:
+                    sess.pending_takeover_resumed = data.get("resumed", True) is True
+                    sess.pending_takeover_ev.set()
             elif mtype == "config":
                 if data.get("client_version"):
                     sess.client_version = str(data["client_version"]).strip()[:32]
@@ -3274,7 +3349,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.4",
+            "version": "5.6.5",
             "active_sessions": len(_native_sessions),
             "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,

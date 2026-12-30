@@ -1,0 +1,414 @@
+package com.qwendive.mobile
+
+import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Shared ring buffer for live log streaming between services and MainActivity.
+ */
+object SessionLogBus {
+    private val lines = ArrayDeque<String>(120)
+    private val listeners = HashSet<(String) -> Unit>()
+
+    @Synchronized
+    fun post(msg: String) {
+        val entry = "[${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())}] $msg"
+        if (lines.size >= 120) lines.removeFirst()
+        lines.addLast(entry)
+        for (l in listeners.toList()) {
+            try {
+                l(entry)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @Synchronized
+    fun snapshot(): List<String> = lines.toList()
+
+    @Synchronized
+    fun subscribe(listener: (String) -> Unit) {
+        listeners.add(listener)
+    }
+
+    @Synchronized
+    fun unsubscribe(listener: (String) -> Unit) {
+        listeners.remove(listener)
+    }
+}
+
+interface GatewayEventSink {
+    fun onConnectionState(connected: Boolean, detail: String)
+    fun onStatusCaption(state: String, caption: String)
+    fun onApprovalRequest(summary: String, sensitive: Boolean)
+    fun onApprovalClosed()
+    fun onTakeOverRequest(reason: String)
+    fun onTakeOverClosed()
+    fun onAnnotate(x1: Float, y1: Float, x2: Float, y2: Float, label: String, kind: String, durationMs: Long)
+    fun onCallout(x1: Float, y1: Float, x2: Float, y2: Float, title: String, text: String, circle: Boolean, durationMs: Long)
+    fun onSpeakText(text: String)
+}
+
+/**
+ * Full-duplex WebSocket client speaking the exact QwenDive-Gateway v5.6.5 protocol
+ * (`platform=android`, GLM-Phone `take_over` checkpoints, and beta invite verification).
+ */
+class GatewayClient(
+    private val context: Context,
+    private val sink: GatewayEventSink,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var ws: WebSocket? = null
+    @Volatile
+    private var shouldRun = false
+    @Volatile
+    private var activeExecJob: Job? = null
+
+    private fun buildHttpClient(): OkHttpClient {
+        val b = OkHttpClient.Builder()
+            .pingInterval(20, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+        if (AppConfig.isTrustSelfSigned(context)) {
+            val trustAll = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            val sslCtx = SSLContext.getInstance("TLS")
+            sslCtx.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
+            b.sslSocketFactory(sslCtx.socketFactory, trustAll)
+            b.hostnameVerifier { _, _ -> true }
+        }
+        return b.build()
+    }
+
+    fun connect() {
+        shouldRun = true
+        openSocket()
+    }
+
+    fun disconnect() {
+        shouldRun = false
+        activeExecJob?.cancel()
+        try {
+            ws?.close(1000, "sleep")
+        } catch (_: Exception) {
+        }
+        ws = null
+        sink.onConnectionState(false, "Disconnected")
+    }
+
+    private fun openSocket() {
+        if (!shouldRun) return
+        val base = AppConfig.getServerUrl(context)
+        val token = AppConfig.getToken(context)
+        val sep = if (base.contains("?")) "&" else "?"
+        val encTok = URLEncoder.encode(token, "UTF-8")
+        val fullUrl = "$base${sep}token=$encTok&version=0.6.5-android&platform=android"
+
+        val client = buildHttpClient()
+        val req = Request.Builder()
+            .url(fullUrl)
+            .header("Authorization", "Bearer $token")
+            .build()
+
+        SessionLogBus.post("Connecting to Gateway ($base)…")
+        ws = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                SessionLogBus.post("Connected to QwenDive Gateway (Android mode)")
+                sink.onConnectionState(true, "Connected")
+                sendConfig()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleMessage(text)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val msg = t.message ?: t.javaClass.simpleName
+                SessionLogBus.post("WS disconnected: $msg")
+                sink.onConnectionState(false, msg)
+                if (shouldRun) {
+                    scope.launch {
+                        delay(2500L)
+                        if (shouldRun) openSocket()
+                    }
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                sink.onConnectionState(false, reason.ifEmpty { "Closed ($code)" })
+            }
+        })
+    }
+
+    fun sendJson(obj: JSONObject) {
+        try {
+            ws?.send(obj.toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "sendJson error: ${e.message}")
+        }
+    }
+
+    fun sendConfig() {
+        sendJson(
+            JSONObject().apply {
+                put("type", "config")
+                put("client_version", "0.6.5-android")
+                put("client_platform", "android")
+                put("safety_mode", AppConfig.getSafetyMode(context))
+                put("listen_mode", "smart")
+                put("annotate_only", AppConfig.isAnnotateOnly(context))
+                put("show_screen_intro", false)
+                put("tts_engine", "client_sapi")
+                put("max_lanes", 4)
+            }
+        )
+    }
+
+    fun sendPartialTranscript(text: String) {
+        if (text.isBlank()) return
+        sendJson(JSONObject().apply {
+            put("type", "local_transcript_partial")
+            put("text", text.trim())
+        })
+    }
+
+    fun sendVoiceTranscript(text: String, rmsPeak: Float) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            val a11y = QwenDiveAccessibilityService.instance
+            val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
+                ?: JSONObject().put("client_os", "android")
+            val frame = a11y?.captureScreenJpegBase64().orEmpty()
+            if (frame.isNotEmpty()) {
+                sendJson(JSONObject().apply {
+                    put("type", "frame")
+                    put("image_b64", frame)
+                    put("win_ctx", ctx)
+                })
+            }
+            sendJson(JSONObject().apply {
+                put("type", "local_transcript")
+                put("utt_id", UUID.randomUUID().toString().take(8))
+                put("text", clean)
+                put("rms_peak", rmsPeak.toDouble())
+                put("voiceprint_zone", "owner")
+                put("win_ctx", ctx)
+            })
+            SessionLogBus.post("🎤 $clean")
+        }
+    }
+
+    fun sendTypedCommand(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            val a11y = QwenDiveAccessibilityService.instance
+            val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
+                ?: JSONObject().put("client_os", "android")
+            val frame = a11y?.captureScreenJpegBase64().orEmpty()
+            if (frame.isNotEmpty()) {
+                sendJson(JSONObject().apply {
+                    put("type", "frame")
+                    put("image_b64", frame)
+                    put("win_ctx", ctx)
+                })
+            }
+            sendJson(JSONObject().apply {
+                put("type", "text_input")
+                put("utt_id", UUID.randomUUID().toString().take(8))
+                put("text", clean)
+                put("win_ctx", ctx)
+            })
+            SessionLogBus.post("⌨️ $clean")
+        }
+    }
+
+    fun sendManualBargeIn() {
+        QwenDiveAccessibilityService.instance?.cancelCurrentBatch()
+        activeExecJob?.cancel()
+        sendJson(JSONObject().put("type", "manual_barge_in"))
+        SessionLogBus.post("⏹️ Stop / barge-in sent")
+    }
+
+    fun sendApprovalDecision(approved: Boolean) {
+        sendJson(JSONObject().apply {
+            put("type", "approval_decision")
+            put("approved", approved)
+        })
+    }
+
+    fun sendTakeOverDone(resumed: Boolean) {
+        sendJson(JSONObject().apply {
+            put("type", "take_over_done")
+            put("resumed", resumed)
+        })
+        SessionLogBus.post(if (resumed) "✅ Manual takeover resumed" else "✕ Manual takeover cancelled")
+    }
+
+    private fun handleMessage(raw: String) {
+        val data = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            return
+        }
+        when (data.optString("type", "")) {
+            "capture_now" -> {
+                scope.launch {
+                    val a11y = QwenDiveAccessibilityService.instance
+                    if (a11y == null) {
+                        SessionLogBus.post("⚠️ Accessibility Service not enabled — cannot capture screen")
+                        return@launch
+                    }
+                    val b64 = a11y.captureScreenJpegBase64()
+                    val ctx = a11y.buildWindowContext(includeInstalledApps = false)
+                    sendJson(JSONObject().apply {
+                        put("type", "frame")
+                        put("image_b64", b64)
+                        put("win_ctx", ctx)
+                    })
+                }
+            }
+
+            "execute_batch" -> {
+                val reqId = data.optString("req_id", "")
+                val actions = data.optJSONArray("actions") ?: JSONArray()
+                activeExecJob?.cancel()
+                activeExecJob = scope.launch {
+                    val a11y = QwenDiveAccessibilityService.instance
+                    val res = if (a11y != null) {
+                        a11y.executeBatch(actions)
+                    } else {
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("error", "Accessibility Service is disabled on phone")
+                        }
+                    }
+                    res.put("type", "exec_result")
+                    res.put("req_id", reqId)
+                    sendJson(res)
+                }
+            }
+
+            "cancel_batch", "barge_in" -> {
+                QwenDiveAccessibilityService.instance?.cancelCurrentBatch()
+                activeExecJob?.cancel()
+                sink.onApprovalClosed()
+                sink.onTakeOverClosed()
+            }
+
+            "state" -> {
+                val st = data.optString("state", "listening")
+                val cap = data.optString("caption", "")
+                sink.onStatusCaption(st, cap)
+                if (cap.isNotEmpty()) SessionLogBus.post("[$st] $cap")
+            }
+
+            "approval_request" -> {
+                sink.onApprovalRequest(data.optString("summary", ""), data.optBoolean("sensitive", true))
+            }
+
+            "approval_closed" -> sink.onApprovalClosed()
+
+            "take_over_request" -> {
+                val reason = data.optString("reason", "Complete manual step then tap Resume")
+                SessionLogBus.post("⚠️ Takeover: $reason")
+                sink.onTakeOverRequest(reason)
+            }
+
+            "take_over_closed" -> sink.onTakeOverClosed()
+
+            "annotate" -> {
+                val x1 = data.optDouble("x1", data.optDouble("x", 500.0) - 35.0).toFloat()
+                val y1 = data.optDouble("y1", data.optDouble("y", 500.0) - 35.0).toFloat()
+                val x2 = data.optDouble("x2", data.optDouble("x", 500.0) + 35.0).toFloat()
+                val y2 = data.optDouble("y2", data.optDouble("y", 500.0) + 35.0).toFloat()
+                val kind = data.optString("kind", "circle")
+                sink.onAnnotate(x1, y1, x2, y2, data.optString("label", ""), kind, data.optLong("duration_ms", 2000L))
+            }
+
+            "callout" -> {
+                val x1 = data.optDouble("x1", 200.0).toFloat()
+                val y1 = data.optDouble("y1", 250.0).toFloat()
+                val x2 = data.optDouble("x2", 800.0).toFloat()
+                val y2 = data.optDouble("y2", 450.0).toFloat()
+                sink.onCallout(
+                    x1, y1, x2, y2,
+                    data.optString("title", "QwenDive"),
+                    data.optString("text", ""),
+                    data.optBoolean("circle", true),
+                    data.optLong("duration_ms", 10_000L),
+                )
+            }
+
+            "speak_text" -> {
+                val t = data.optString("text", "")
+                if (t.isNotEmpty()) sink.onSpeakText(t)
+            }
+
+            "quota_exceeded" -> {
+                val m = data.optString("message", "Quota reached")
+                SessionLogBus.post("⚠️ $m")
+                sink.onStatusCaption("listening", m)
+            }
+        }
+    }
+
+    /** Verify invite code / token against `POST /api/beta/verify`. */
+    suspend fun verifyInviteCode(wsUrl: String, token: String): Pair<Boolean, String> {
+        val cleanTok = token.trim()
+        if (cleanTok.isEmpty()) return Pair(false, "Please enter your invite code / token first.")
+        val url = AppConfig.buildHttpApiUrl(wsUrl, "/api/beta/verify")
+        val body = JSONObject().put("token", cleanTok).toString()
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $cleanTok")
+            .header("User-Agent", "QwenDive-Android/0.6.5")
+            .post(body)
+            .build()
+        return try {
+            val client = buildHttpClient()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                val ok = resp.isSuccessful && json.optBoolean("ok", true)
+                val msg = json.optString("message", if (ok) "Verified!" else "HTTP ${resp.code}")
+                Pair(ok, msg)
+            }
+        } catch (e: Exception) {
+            Pair(false, "Connection failed: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    companion object {
+        private const val TAG = "QwenDiveWS"
+    }
+}

@@ -140,3 +140,17 @@ def voice_decision(text: str) -> bool | None:
     }:
         return False
     return None
+
+
+def voice_takeover_decision(text: str) -> bool | None:
+    """Voice resume/cancel detector during a GLM-Phone manual `take_over` checkpoint."""
+    reply = text.casefold().strip(" \t\r\n。！.!，,")
+    if reply in {
+        "好了", "弄好了", "完成了", "完成", "继续", "继续吧", "继续执行", "可以了", "搞定了", "行了",
+        "登录好了", "输好了", "验证好了", "付好了",
+        "done", "resume", "continue", "ready", "ok", "finished",
+    }:
+        return True
+    if is_stop_intent(reply) or reply in {"取消", "算了", "不用了", "cancel", "abort", "no"}:
+        return False
+    return None

@@ -1,0 +1,576 @@
+package com.qwendive.mobile
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.util.Base64
+import android.util.DisplayMetrics
+import android.util.Log
+import android.view.Display
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * No-Root GLM-Phone Core Service for Android 11+ (API 30+):
+ *  - Native AccessibilityService.takeScreenshot() (ZERO MediaProjection dialog nag!)
+ *  - Live AccessibilityNodeInfo UI tree -> normalized [0..1000] `uia` nodes (compatible with Gateway `bind_actions`)
+ *  - Atomic touch/gesture/text/navigation executor (`click`, `double_click`, `long_press`, `swipe`, `type`, `open_app`, `phone_op`, `wait`)
+ */
+class QwenDiveAccessibilityService : AccessibilityService() {
+
+    private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private val cancelFlag = AtomicBoolean(false)
+
+    @Volatile
+    private var lastFgPackage: String = ""
+
+    @Volatile
+    private var lastFgLabel: String = ""
+
+    @Volatile
+    private var lastScreenshotAtMs: Long = 0L
+
+    private val nodeBoundsById = HashMap<String, Rect>()
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        Log.i(TAG, "QwenDiveAccessibilityService connected (No-Root Android mode ready)")
+        SessionLogBus.post("Accessibility Service connected (No-Root ready)")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString()?.trim().orEmpty()
+        if (pkg.isNotEmpty() && pkg != packageName && pkg != "com.android.systemui") {
+            lastFgPackage = pkg
+            lastFgLabel = resolveAppLabel(pkg)
+        }
+    }
+
+    override fun onInterrupt() {
+        cancelFlag.set(true)
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        screenshotExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    fun cancelCurrentBatch() {
+        cancelFlag.set(true)
+    }
+
+    fun getScreenSize(): Pair<Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            Pair(max(1, b.width()), max(1, b.height()))
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            Pair(max(1, dm.widthPixels), max(1, dm.heightPixels))
+        }
+    }
+
+    private fun resolveAppLabel(pkg: String): String {
+        if (pkg.isEmpty()) return ""
+        return try {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+        } catch (_: Exception) {
+            pkg
+        }
+    }
+
+    /**
+     * Capture the current screen via Android 11+ No-Root AccessibilityService.takeScreenshot(),
+     * temporarily hiding QwenDive's own floating overlay so Qwen4 sees the clean foreground app.
+     */
+    suspend fun captureScreenJpegBase64(maxLongEdge: Int = 1080, quality: Int = 78): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+        val now = System.currentTimeMillis()
+        val gap = now - lastScreenshotAtMs
+        if (gap in 0..320) {
+            delay(340L - gap)
+        }
+        FloatingOrbService.setOverlayVisibilityForCapture(false)
+        delay(55L)
+        return try {
+            var b64 = takeScreenshotOnce(maxLongEdge, quality)
+            if (b64.isEmpty()) {
+                // Retry once after OEM rate-limit cooldown (~650ms on some Android 11-14 devices)
+                delay(650L)
+                b64 = takeScreenshotOnce(maxLongEdge, quality)
+            }
+            b64
+        } finally {
+            FloatingOrbService.setOverlayVisibilityForCapture(true)
+        }
+    }
+
+    private suspend fun takeScreenshotOnce(maxLongEdge: Int, quality: Int): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    screenshotExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            lastScreenshotAtMs = System.currentTimeMillis()
+                            var hwBmp: Bitmap? = null
+                            var swBmp: Bitmap? = null
+                            var scaled: Bitmap? = null
+                            try {
+                                hwBmp = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                screenshot.hardwareBuffer.close()
+                                if (hwBmp == null) {
+                                    if (cont.isActive) cont.resume("")
+                                    return
+                                }
+                                swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                                val w = swBmp.width
+                                val h = swBmp.height
+                                val longEdge = max(w, h)
+                                val outBmp = if (longEdge > maxLongEdge) {
+                                    val ratio = maxLongEdge.toFloat() / longEdge.toFloat()
+                                    scaled = Bitmap.createScaledBitmap(
+                                        swBmp,
+                                        max(1, (w * ratio).roundToInt()),
+                                        max(1, (h * ratio).roundToInt()),
+                                        true
+                                    )
+                                    scaled
+                                } else {
+                                    swBmp
+                                }
+                                val baos = ByteArrayOutputStream()
+                                outBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                if (cont.isActive) cont.resume(b64)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Screenshot encode error: ${e.message}")
+                                if (cont.isActive) cont.resume("")
+                            } finally {
+                                scaled?.recycle()
+                                swBmp?.recycle()
+                                hwBmp?.recycle()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            Log.w(TAG, "takeScreenshot failed with code=$errorCode")
+                            if (cont.isActive) cont.resume("")
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "takeScreenshot threw: ${e.message}")
+                if (cont.isActive) cont.resume("")
+            }
+        }
+    }
+
+    /**
+     * Build the Gateway-compatible `win_ctx` JSON including normalized [0..1000] Accessibility UI controls.
+     */
+    fun buildWindowContext(includeInstalledApps: Boolean = false): JSONObject {
+        val (sw, sh) = getScreenSize()
+        val uiaArray = JSONArray()
+        nodeBoundsById.clear()
+
+        val root = rootInActiveWindow
+        val fgPkg = root?.packageName?.toString()?.trim().takeUnless { it.isNullOrEmpty() || it == packageName }
+            ?: lastFgPackage
+        val fgTitle = resolveAppLabel(fgPkg).ifEmpty { lastFgLabel }
+
+        if (root != null) {
+            val collected = ArrayList<JSONObject>()
+            collectUiNodes(root, sw, sh, collected, depth = 0)
+            for (obj in collected) {
+                uiaArray.put(obj)
+            }
+        }
+
+        val ctx = JSONObject().apply {
+            put("client_os", "android")
+            put("screen_w", sw)
+            put("screen_h", sh)
+            put("foreground_app", fgPkg)
+            put("foreground_title", fgTitle)
+            put("uipi_blocked", false)
+            put("open_windows", JSONArray().apply {
+                if (fgPkg.isNotEmpty()) put("$fgPkg | $fgTitle")
+            })
+            put("uia", uiaArray)
+        }
+        if (includeInstalledApps) {
+            val apps = AppCatalog.getInstalledApps(this)
+            val appArr = JSONArray()
+            for (a in apps.take(48)) {
+                appArr.put(a.label)
+            }
+            ctx.put("installed_apps", appArr)
+        }
+        return ctx
+    }
+
+    private fun collectUiNodes(
+        node: AccessibilityNodeInfo,
+        sw: Int,
+        sh: Int,
+        out: MutableList<JSONObject>,
+        depth: Int,
+    ) {
+        if (out.size >= 60 || depth > 14 || !node.isVisibleToUser) return
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val validBox = rect.width() >= 12 && rect.height() >= 12 &&
+            rect.right > 0 && rect.bottom > 0 && rect.left < sw && rect.top < sh
+
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim().orEmpty() else ""
+        val label = when {
+            text.isNotEmpty() -> text
+            desc.isNotEmpty() -> desc
+            hint.isNotEmpty() -> hint
+            else -> ""
+        }.replace('\n', ' ').take(48)
+
+        val cls = node.className?.toString().orEmpty()
+        val isEditable = node.isEditable || cls.contains("EditText", ignoreCase = true)
+        val isInteractive = node.isClickable || isEditable || node.isCheckable || node.isLongClickable
+
+        if (validBox && (isInteractive || label.isNotEmpty())) {
+            val id = "u${out.size + 1}"
+            val x1 = ((rect.left.toFloat() / sw) * 1000f).roundToInt().coerceIn(0, 1000)
+            val y1 = ((rect.top.toFloat() / sh) * 1000f).roundToInt().coerceIn(0, 1000)
+            val x2 = ((rect.right.toFloat() / sw) * 1000f).roundToInt().coerceIn(0, 1000)
+            val y2 = ((rect.bottom.toFloat() / sh) * 1000f).roundToInt().coerceIn(0, 1000)
+            val cx = (x1 + x2) / 2
+            val cy = (y1 + y2) / 2
+            val role = when {
+                isEditable -> "Input"
+                cls.contains("Button", true) -> "Button"
+                cls.contains("CheckBox", true) || cls.contains("Switch", true) -> "Toggle"
+                node.isClickable -> "Button"
+                else -> "Text"
+            }
+            if (label.isNotEmpty() || isEditable) {
+                nodeBoundsById[id] = Rect(rect)
+                out.add(
+                    JSONObject().apply {
+                        put("id", id)
+                        put("t", role)
+                        put("n", label.ifEmpty { if (isEditable) "TextField" else role })
+                        put("x", cx)
+                        put("y", cy)
+                        put("bbox", JSONArray().apply { put(x1); put(y1); put(x2); put(y2) })
+                    }
+                )
+            }
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectUiNodes(child, sw, sh, out, depth + 1)
+        }
+    }
+
+    /**
+     * Execute a Gateway action batch atomically on Android (GLM-Phone No-Root workflow).
+     */
+    suspend fun executeBatch(actions: JSONArray): JSONObject {
+        cancelFlag.set(false)
+        val (sw, sh) = getScreenSize()
+        val details = ArrayList<String>()
+        var allOk = true
+        var lastError = ""
+        var launchCandidates: List<String> = emptyList()
+        var launchHints: List<String> = emptyList()
+
+        for (i in 0 until actions.length()) {
+            if (cancelFlag.get()) {
+                allOk = false
+                lastError = "aborted"
+                break
+            }
+            val a = actions.optJSONObject(i) ?: continue
+            val act = a.optString("act", "").trim().lowercase()
+            when (act) {
+                "open_app", "focus_window" -> {
+                    val app = a.optString("app", "").trim()
+                    val out = AppCatalog.launch(this, app)
+                    details.add(out.detail)
+                    if (!out.ok) {
+                        allOk = false
+                        lastError = out.detail
+                        launchCandidates = out.candidates
+                        launchHints = out.installedHints
+                        break
+                    }
+                    delay(850L)
+                }
+
+                "click", "click_text" -> {
+                    val (px, py) = resolvePoint(a, sw, sh)
+                    val ok = dispatchTap(px, py, durationMs = 75L)
+                    details.add("tap($px,$py)=$ok")
+                    if (!ok) {
+                        allOk = false
+                        lastError = "Tap gesture rejected at ($px,$py)"
+                        break
+                    }
+                    delay(260L)
+                }
+
+                "double_click" -> {
+                    val (px, py) = resolvePoint(a, sw, sh)
+                    val ok1 = dispatchTap(px, py, 60L)
+                    delay(75L)
+                    val ok2 = dispatchTap(px, py, 60L)
+                    details.add("double_tap($px,$py)=${ok1 && ok2}")
+                    delay(240L)
+                }
+
+                "long_press", "mouse_hold" -> {
+                    val (px, py) = resolvePoint(a, sw, sh)
+                    val dur = a.optInt("duration_ms", 650).coerceIn(350, 3000).toLong()
+                    val ok = dispatchTap(px, py, dur)
+                    details.add("long_press($px,$py,${dur}ms)=$ok")
+                    delay(280L)
+                }
+
+                "swipe", "drag" -> {
+                    val x1 = normToPx(a.optDouble("x", a.optDouble("x1", 500.0)), sw)
+                    val y1 = normToPx(a.optDouble("y", a.optDouble("y1", 750.0)), sh)
+                    val x2 = normToPx(a.optDouble("x2", 500.0), sw)
+                    val y2 = normToPx(a.optDouble("y2", 250.0), sh)
+                    val dur = a.optInt("duration_ms", 360).coerceIn(120, 2000).toLong()
+                    val ok = dispatchSwipe(x1, y1, x2, y2, dur)
+                    details.add("swipe($x1,$y1->$x2,$y2)=$ok")
+                    delay(320L)
+                }
+
+                "scroll" -> {
+                    val cx = normToPx(a.optDouble("x", 500.0), sw)
+                    val dy = a.optInt("dy", -450)
+                    // Negative dy = scroll down -> finger drags UP
+                    val y1 = if (dy < 0) (sh * 0.76f) else (sh * 0.28f)
+                    val y2 = if (dy < 0) (sh * 0.26f) else (sh * 0.78f)
+                    val ok = dispatchSwipe(cx, y1, cx, y2, 340L)
+                    details.add("scroll(dy=$dy)=$ok")
+                    delay(300L)
+                }
+
+                "type" -> {
+                    val text = a.optString("text", "")
+                    val clickFirst = a.optBoolean("click_first", true)
+                    val clear = a.optBoolean("clear", false)
+                    val pressEnter = a.optBoolean("press_enter", false)
+                    if (clickFirst && a.has("x") && a.has("y")) {
+                        val (px, py) = resolvePoint(a, sw, sh)
+                        dispatchTap(px, py, 70L)
+                        delay(300L)
+                    }
+                    val ok = injectTextIntoFocusedNode(text, clear = clear, pressEnter = pressEnter)
+                    details.add("type(len=${text.length},enter=$pressEnter)=$ok")
+                    if (!ok) {
+                        allOk = false
+                        lastError = "No editable input box focused for typing"
+                        break
+                    }
+                    delay(260L)
+                }
+
+                "phone_op" -> {
+                    val op = a.optString("op", "").trim().lowercase()
+                    val ok = executePhoneOp(op)
+                    details.add("phone_op($op)=$ok")
+                    delay(380L)
+                }
+
+                "browser_op" -> {
+                    val op = a.optString("op", "").trim().lowercase()
+                    if (op == "back") {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        details.add("back")
+                        delay(320L)
+                    } else if (op == "goto" && a.optString("url", "").isNotEmpty()) {
+                        AppCatalog.launch(this, a.optString("url"))
+                        details.add("goto")
+                        delay(800L)
+                    }
+                }
+
+                "wait" -> {
+                    val ms = a.optInt("ms", 600).coerceIn(100, 5000).toLong()
+                    delay(ms)
+                    details.add("wait(${ms}ms)")
+                }
+
+                else -> details.add("skip($act)")
+            }
+        }
+
+        // Brief post-action settle then capture fresh screenshot + UI tree for next GLM-Phone step
+        delay(280L)
+        val freshB64 = captureScreenJpegBase64()
+        val freshCtx = buildWindowContext(includeInstalledApps = !allOk && launchHints.isNotEmpty())
+
+        return JSONObject().apply {
+            put("ok", allOk)
+            put("detail", details.joinToString("; "))
+            if (lastError.isNotEmpty()) put("error", lastError)
+            if (launchCandidates.isNotEmpty()) {
+                put("candidates", JSONArray(launchCandidates))
+            }
+            if (launchHints.isNotEmpty()) {
+                put("installed_hints", JSONArray(launchHints))
+            }
+            if (freshB64.isNotEmpty()) put("image_b64", freshB64)
+            put("win_ctx", freshCtx)
+        }
+    }
+
+    private fun resolvePoint(action: JSONObject, sw: Int, sh: Int): Pair<Float, Float> {
+        val tid = action.optString("target_id", "").trim().removePrefix("#")
+        if (tid.isNotEmpty()) {
+            nodeBoundsById[tid]?.let { r ->
+                return Pair(r.exactCenterX().coerceIn(2f, sw - 2f), r.exactCenterY().coerceIn(2f, sh - 2f))
+            }
+        }
+        val px = normToPx(action.optDouble("x", 500.0), sw)
+        val py = normToPx(action.optDouble("y", 500.0), sh)
+        return Pair(px, py)
+    }
+
+    private fun normToPx(norm: Double, maxDim: Int): Float =
+        ((norm / 1000.0) * maxDim).toFloat().coerceIn(2f, max(2, maxDim - 2).toFloat())
+
+    private suspend fun dispatchTap(x: Float, y: Float, durationMs: Long): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(30L))
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureAwait(gesture)
+    }
+
+    private suspend fun dispatchSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(80L))
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureAwait(gesture)
+    }
+
+    private suspend fun dispatchGestureAwait(gesture: GestureDescription): Boolean =
+        suspendCancellableCoroutine { cont ->
+            val started = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                },
+                null
+            )
+            if (!started && cont.isActive) cont.resume(false)
+        }
+
+    /**
+     * Inject Unicode text directly via Accessibility ACTION_SET_TEXT with automatic Clipboard+PASTE fallback
+     * so Chinese & English input works out-of-the-box with ZERO ADBKeyboard installation!
+     */
+    private fun injectTextIntoFocusedNode(text: String, clear: Boolean, pressEnter: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findFirstEditable(root)
+            ?: return false
+
+        val existing = if (clear) "" else (target.text?.toString() ?: "")
+        val combined = if (clear || existing.isEmpty()) text else "$existing$text"
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, combined)
+        }
+        var ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+        if (!ok) {
+            // Fallback: Clipboard + ACTION_PASTE for custom WebView/Compose/Flutter inputs
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("QwenDive", text))
+                ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } catch (_: Exception) {
+                ok = false
+            }
+        }
+
+        if (ok && pressEnter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        return ok
+    }
+
+    private fun findFirstEditable(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth > 14 || !node.isVisibleToUser) return null
+        if (node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            val c = node.getChild(i) ?: continue
+            findFirstEditable(c, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun executePhoneOp(op: String): Boolean {
+        val action = when (op) {
+            "back" -> GLOBAL_ACTION_BACK
+            "home" -> GLOBAL_ACTION_HOME
+            "recents", "overview" -> GLOBAL_ACTION_RECENTS
+            "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+            "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "lock", "lock_screen" -> GLOBAL_ACTION_LOCK_SCREEN
+            else -> return false
+        }
+        return performGlobalAction(action)
+    }
+
+    companion object {
+        private const val TAG = "QwenDiveA11y"
+
+        @Volatile
+        var instance: QwenDiveAccessibilityService? = null
+            private set
+
+        val isConnected: Boolean
+            get() = instance != null
+    }
+}
