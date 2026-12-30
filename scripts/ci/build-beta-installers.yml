@@ -17,9 +17,14 @@ on:
         required: false
         default: "0.5.0"
         type: string
+      release_tag:
+        description: "Optional GitHub Release tag to auto-attach built installers (e.g. v0.5.0); leave blank to only upload Artifacts"
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -53,6 +58,13 @@ jobs:
             dist/QwenDive-Beta-Setup-Win64.exe
             dist/QwenDive-Beta-Win64.zip
           retention-days: 14
+      - name: Attach Windows Installers to Release (optional)
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release upload "${{ inputs.release_tag }}" dist/QwenDive-Beta-Setup-Win64.exe dist/QwenDive-Beta-Win64.zip --clobber
 
   build-macos:
     name: macOS Apple Silicon (.dmg)
@@ -76,6 +88,12 @@ jobs:
           name: QwenDive-Beta-macOS-arm64
           path: dist/QwenDive-Beta-macOS-arm64.dmg
           retention-days: 14
+      - name: Attach macOS DMG to Release (optional)
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" dist/QwenDive-Beta-macOS-arm64.dmg --clobber
 
   build-ubuntu:
     name: Ubuntu x64 (.deb + .tar.gz)
@@ -101,3 +119,9 @@ jobs:
             dist/qwendive-beta_*_amd64.deb
             dist/QwenDive-Beta-Ubuntu-x64.tar.gz
           retention-days: 14
+      - name: Attach Ubuntu Installers to Release (optional)
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" dist/qwendive-beta_*_amd64.deb dist/QwenDive-Beta-Ubuntu-x64.tar.gz --clobber

@@ -23,14 +23,24 @@
 
 [查看讲解卡片](assets/callout_preview.png) · [架构与实测数据](docs/ARCHITECTURE.md) · [多路并发全双工架构](docs/FULL_DUPLEX.md) · [多人尝鲜托管与免安装包指南](docs/MULTI_USER_BETA_zh.md) · [连续键鼠与拖拽协议](docs/INPUT.md) · [MIT 许可](LICENSE)
 
-## [v0.4.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.4.0) 最新更新
+## 免费试用与开源交流群（下载即用）
 
-- **内置 PyQt5 可视化配置中心（告别手改 `.env`，响应 Issue #5）**：新增 `client/settings_ui.py`、`client/env_config.py` 与一键入口 `client/open_settings.bat`（亦可在托盘右键 / 悬浮球菜单 / 控制台打开），内置阿里百炼（零显卡）、OpenAI 兼容 API、远端 GPU 服务器 3 套预设，支持中文实时校验防写坏、密文显隐与随机密钥生成、异步「🔍 测试连接」、保留注释的无损原子写回与客户端热更新。
-- **可插拔端侧 ASR / VAD 后端（PR #12，关闭 Issue #8）**：解耦语音前端为 `client/asr_backends.py` 与 `client/vad_backends.py`，通过 `.env` 一键切换 `sherpa`（默认 0 显存离线）、`faster-whisper`、`qwen3-asr`（0.6B/1.7B 中英混说最强）、`cloud`（复用 `QWENDIVE_API_KEY` 直连 OpenAI/DashScope `/audio/transcriptions`）及 `funasr`/`firered` 预留位；VAD 支持 `silero` / `energy` 切换与灵敏度调参。
-- **服务端神经语音 TTS 播放闭环（PR #11，关闭 Issue #10）**：客户端接入 `tts_audio`（WAV / MP3）解码与共享队列打断回放，CPU 网关模式下支持按需启用服务端 MeloTTS / Edge Neural TTS（`QWENDIVE_TTS_ENGINE=local|edge`，默认仍保持零外网延迟的 `client_sapi`）。
-- **macOS Apple Silicon 速度与精度全面升级（PR #13 & PR #14）**：支持 `--local` 复用本机 oMLX / `mlx-vlm` / LM Studio OpenAI 兼容视觉服务、可配置截图缩图（`QWENDIVE_LOCAL_IMAGE_MAX_SIDE=1280`，单步推理提速 ~2.7x）与单 GPU 并发锁；修复 16:10 MacBook 屏幕 `ScreenCaptureKit` 白边导致的 ~13% 水平点击偏移，新增单次批量 IPC 拉取 AX 控件树 + Chrome/Electron 无障碍唤醒、DOM-first 纯文本快路径与 Retina ROI OCR 精修。**全仓 235 项自动化测试（含 19 项 macOS 本地/精度测试）全通过。**
+想零配置直接体验 **QwenDive (千跃)**？直接前往 [**GitHub Releases (`v0.5.0`)**](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) 下载对应系统安装包（免装 Python、内置端侧语音识别模型与 FFmpeg），首次打开填入体验码即可直连官方托管的 Qwen4-35B-A3B 体验服（也可以点击弹窗左下角「⚙️ 高级配置」切换为你自己的阿里百炼 API Key 或本地服务器）。
 
-> 历史版本：[v0.3.1](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.1)（另存为与长程可靠性加固、macOS 本地一体模式与 Ubuntu X11 客户端） · [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0)（零显卡云端 API、自适应红圈与视觉自检） · [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)（8 路全双工与 Windows 语义接口）。
+- **Windows 10/11 (x64)**：下载 `QwenDive-Beta-Setup-Win64.exe` 双击一路下一步安装（免管理员权限），或下载便携版 `QwenDive-Beta-Win64.zip` 解压双击 `QwenDive.exe`。
+- **Ubuntu (x64, X11)**：下载 `qwendive-beta_0.5.0_amd64.deb` 执行 `sudo apt install ./qwendive-beta_0.5.0_amd64.deb`，或下载 `QwenDive-Beta-Ubuntu-x64.tar.gz` 解压运行 `./install.sh`。
+- **macOS 14+ (Apple Silicon)**：详见下方 Releases 页面与 [macOS 客户端说明](macos/qt/README_zh.md)（支持通过 `scripts/build_beta_macos.sh` 构建独立 `.dmg`）。
+
+> **🎁 进群领取体验码 / 交流反馈**：欢迎加入 **QwenDive 开源试用交流 QQ 群：`1135886453`**（扫码或搜群号加入）：
+>
+> <p align="center"><img src="assets/qq-group-qr.jpg" width="240" alt="QwenDive 开源试用交流 QQ 群 1135886453"></p>
+
+## [v0.5.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) 最新更新
+
+- **多人托管网关与体验码准入系统**：新增 `server/access_control.py` 与 `server/beta_admin.py`（热加载 `invites.json`、单人独立体验码、有效期/每日额度/每分钟限流/并发设备与并行车道限制、支持「永久不限量」一键切换与秒级吊销）；升级 `server/gateway.py`（`v5.4.0`）支持最高 **32 并发会话**、**16 并发 VLM 公平调度信号量**、128 连接池、空闲超时自动回收（`4408`）、跨用户会话 ID 防冲突与视频通道归属强校验，以及 `/api/beta/verify`、`/api/admin/*` 管理接口。
+- **零配置跨平台安装包与首次体验码引导**：新增 `client/beta_onboarding.py` 深色首次激活弹窗、只读安装目录自动回落 `~/.qwendive/.env`；新增单文件 Windows 安装向导 `QwenDive-Beta-Setup-Win64.exe`（免 UAC + 原生无黑窗 `QwenDive.exe` / `QwenDive配置中心.exe` + 系统卸载项）、Ubuntu `.deb` / `.tar.gz` 打包脚本 `scripts/build_beta_ubuntu.sh`、Apple Silicon macOS 独立 `.dmg` 打包脚本 `scripts/build_beta_macos.sh` 与三端云构建工作流模板 `scripts/ci/build-beta-installers.yml`。详见 [多人尝鲜托管与跨平台安装包指南](docs/MULTI_USER_BETA_zh.md)。
+
+> 历史版本：[v0.4.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.4.0)（PyQt5 可视化配置中心、可插拔 ASR/VAD、服务端神经 TTS 与 macOS MLX/16:10 精度升级） · [v0.3.1](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.1)（另存为与长程可靠性加固、macOS 本地一体模式与 Ubuntu X11 客户端） · [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0)（零显卡云端 API、自适应红圈与视觉自检） · [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0)（8 路全双工与 Windows 语义接口）。
 
 ## 实测表现
 

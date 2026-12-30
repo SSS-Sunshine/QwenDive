@@ -23,14 +23,24 @@
 
 [Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [Multi-lane full-duplex](docs/FULL_DUPLEX.md) · [Multi-user beta hosting & portable client (Chinese)](docs/MULTI_USER_BETA_zh.md) · [Timed & relative input](docs/INPUT.md) · [MIT license](LICENSE)
 
-## What's New in [v0.4.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.4.0)
+## Free Beta Trial & Community Group (Zero-Setup Installers)
 
-- **Built-in PyQt5 Visual Settings Center (Zero-Manual `.env`, Issue #5)**: adds `client/settings_ui.py`, zero-dependency lossless `.env` manager `client/env_config.py`, and one-click `client/open_settings.bat` (also accessible from tray menu, floating orb menu, and console toolbar) with 3 one-click presets (DashScope Bailian zero-GPU, OpenAI-compatible, remote GPU server), inline pre-save validation, masked secrets & random token generator, async live connectivity probing, comment-preserving atomic writes, and live client hot-reload.
-- **Pluggable Edge ASR / VAD Backends (PR #12, closes Issue #8)**: decouples on-device voice front-end into `client/asr_backends.py` and `client/vad_backends.py`, switching via `.env` across `sherpa` (default zero-VRAM offline), `faster-whisper`, `qwen3-asr` (0.6B/1.7B), `cloud` (OpenAI/DashScope `/audio/transcriptions` reusing `QWENDIVE_API_KEY`), and reserved `funasr`/`firered` slots, plus pluggable `silero`/`energy` VAD.
-- **Server-Side Neural TTS Playback Fix (PR #11, closes Issue #10)**: wires `tts_audio` (WAV/MP3) decoding and barge-in-safe playback in `client/qwendive_app.py` and initializes `DualStreamingTTS()` in CPU gateway mode for opt-in `QWENDIVE_TTS_ENGINE=local|edge` while keeping instant offline `client_sapi` as default.
-- **macOS Apple Silicon Accuracy & Local MLX/OpenAI VLM Upgrade (PR #13 & PR #14)**: lets `--local` reuse existing oMLX / `mlx-vlm` / LM Studio endpoints with configurable screenshot downscaling (`QWENDIVE_LOCAL_IMAGE_MAX_SIDE=1280`, ~2.7x faster TTFT) and single-GPU serialization; fixes the ~13% 16:10 MacBook `ScreenCaptureKit` pillarbox horizontal click drift, adds batched AX inspection + Chromium/Electron AX wake-up, DOM-first pure-text fast path, and Retina ROI Vision OCR snapping. **235 automated tests (including 19 macOS local/accuracy tests) passing.**
+Want to try **QwenDive** without installing Python or renting a GPU? Download the pre-packaged installer from [**GitHub Releases (`v0.5.0`)**](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) (bundles an isolated Python 3.11 runtime, on-device SenseVoice/Silero ONNX models, and FFmpeg) and paste a trial invite code on first launch — or click **⚙️ Advanced Settings** to use your own Alibaba Cloud DashScope / OpenAI-compatible API key.
 
-> Previous release highlights: [v0.3.1](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.1) (Save-As & Long-Horizon Reliability, macOS Local Mode & Ubuntu X11 Client) · [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0) (Zero-GPU Cloud APIs, BBox Circles & Self-Verification) · [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0) (Auto-8-Lane Full-Duplex & Windows OS Interface).
+- **Windows 10/11 (x64)**: Download `QwenDive-Beta-Setup-Win64.exe` (single-file wizard, no admin UAC required) or portable `QwenDive-Beta-Win64.zip` (unzip & run `QwenDive.exe`).
+- **Ubuntu (x64, X11)**: Download `qwendive-beta_0.5.0_amd64.deb` (`sudo apt install ./qwendive-beta_0.5.0_amd64.deb`) or portable `QwenDive-Beta-Ubuntu-x64.tar.gz` (`./install.sh`).
+- **macOS 14+ (Apple Silicon)**: See the Releases page and [macOS guide](macos/qt/README.md) (standalone `.dmg` builder in `scripts/build_beta_macos.sh`).
+
+> **🎁 Join the QQ Community Group for Trial Invite Codes & Feedback**: **QQ Group `1135886453`**
+>
+> <p align="center"><img src="assets/qq-group-qr.jpg" width="240" alt="QwenDive Open-Source Trial QQ Group 1135886453"></p>
+
+## What's New in [v0.5.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0)
+
+- **Multi-User Hosted Gateway & Invite Code Control**: adds `server/access_control.py` and `server/beta_admin.py` (hot-reloaded `invites.json`, per-user invite codes with configurable expiry/daily quota/RPM/max devices/lanes, one-command unlimited mode & instant revocation); upgrades `server/gateway.py` (`v5.4.0`) to **32 concurrent sessions**, **16 in-flight VLM fair semaphore scheduling**, 128-connection pooling, idle session reclamation (`4408`), strict cross-user session/video isolation, plus `/api/beta/verify` and `/api/admin/*` endpoints.
+- **Zero-Setup Cross-Platform Beta Packaging & Onboarding**: adds `client/beta_onboarding.py` first-run invite activation dialog and `~/.qwendive/.env` read-only install directory support; ships single-file Windows Setup `.exe` installer (`QwenDive-Beta-Setup-Win64.exe` with native console-free `QwenDive.exe` & `QwenDive配置中心.exe`), Ubuntu `.deb`/`.tar.gz` builder (`scripts/build_beta_ubuntu.sh`), relocatable Apple Silicon macOS `.dmg` builder (`scripts/build_beta_macos.sh`), and 3-OS GitHub Actions workflow template (`scripts/ci/build-beta-installers.yml`). See [docs/MULTI_USER_BETA_zh.md](docs/MULTI_USER_BETA_zh.md).
+
+> Previous release highlights: [v0.4.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.4.0) (Visual Settings Center, Pluggable ASR/VAD, Server Neural TTS & macOS MLX/16:10 Accuracy) · [v0.3.1](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.1) (Save-As & Long-Horizon Reliability, macOS Local Mode & Ubuntu X11 Client) · [v0.3.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.3.0) (Zero-GPU Cloud APIs, BBox Circles & Self-Verification) · [v0.2.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.2.0) (Auto-8-Lane Full-Duplex & Windows OS Interface).
 
 ## Performance
 
