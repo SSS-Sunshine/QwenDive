@@ -54,8 +54,11 @@ QDialog {{
     color: #E2E8F0;
 }}
 QScrollArea {{
-    background: transparent;
+    background: #111827;
     border: none;
+}}
+QWidget#ScrollTabBody {{
+    background: #111827;
 }}
 QScrollBar:vertical {{
     background: #0B1220;
@@ -258,11 +261,13 @@ class SettingsDialog(QtWidgets.QDialog):
             self.resize(720, 600)
 
     def _wrap_scroll(self, content: QtWidgets.QWidget) -> QtWidgets.QScrollArea:
+        content.setObjectName("ScrollTabBody")
         sc = QtWidgets.QScrollArea()
         sc.setWidgetResizable(True)
         sc.setFrameShape(QtWidgets.QFrame.NoFrame)
         sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
         sc.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        sc.viewport().setStyleSheet("background: #111827;")
         sc.setWidget(content)
         return sc
 
