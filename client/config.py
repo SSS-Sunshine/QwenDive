@@ -5,9 +5,43 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _dir_is_writable(directory: Path) -> bool:
+    try:
+        return directory.is_dir() and os.access(str(directory), os.W_OK)
+    except OSError:
+        return False
+
+
+def resolve_profile_dir() -> Path:
+    """Resolve mutable client state dir (voiceprint, SQLite memory, thumbnails, user `.env`)."""
+    value = os.environ.get("QWENDIVE_PROFILE_DIR")
+    if value:
+        p = Path(value).expanduser()
+        return p if p.is_absolute() else (ROOT / p)
+    return Path.home() / ".qwendive"
+
+
+def resolve_writable_env_path() -> Path:
+    """Return writable `.env` path: app root when writable, or `~/.qwendive/.env` for read-only `.app`/`.deb` installs."""
+    if _dir_is_writable(ROOT):
+        return ROOT / ".env"
+    prof = resolve_profile_dir()
+    try:
+        prof.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return prof / ".env"
+
+
 def load_defaults() -> None:
-    """Lightweight .env loader (no extra dependency) checking repo root and client dir."""
-    for env_path in (ROOT / ".env", ROOT / "client" / ".env"):
+    """Lightweight .env loader checking app root and user profile dir (supports read-only `.app`/`.deb`)."""
+    user_env = resolve_profile_dir() / ".env"
+    if _dir_is_writable(ROOT):
+        candidates = (ROOT / ".env", ROOT / "client" / ".env", user_env)
+    else:
+        # Installed under read-only `/Applications/QwenDive.app` or `/opt/qwendive`: user activation takes precedence!
+        candidates = (user_env, ROOT / ".env", ROOT / "client" / ".env")
+    for env_path in candidates:
         if not env_path.is_file():
             continue
         try:
@@ -29,15 +63,6 @@ def resolve_models_dir() -> Path:
     value = os.environ.get("QWENDIVE_MODELS_DIR") or "client/models"
     p = Path(value).expanduser()
     return p if p.is_absolute() else (ROOT / p)
-
-
-def resolve_profile_dir() -> Path:
-    """Resolve mutable client state dir (voiceprint, SQLite memory, thumbnails)."""
-    value = os.environ.get("QWENDIVE_PROFILE_DIR")
-    if value:
-        p = Path(value).expanduser()
-        return p if p.is_absolute() else (ROOT / p)
-    return Path.home() / ".qwendive"
 
 
 load_defaults()

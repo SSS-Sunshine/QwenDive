@@ -1,0 +1,103 @@
+name: Build Cross-Platform Beta Installers (Win / macOS / Ubuntu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Hosted QwenDive Gateway WSS URL (e.g. wss://YOUR_HOST:8151/ws/skydive-native)"
+        required: true
+        type: string
+      max_lanes:
+        description: "Default parallel lanes per beta tester (1-8)"
+        required: false
+        default: "4"
+        type: string
+      version:
+        description: "Installer version label (e.g. 0.5.0)"
+        required: false
+        default: "0.5.0"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Windows x64 (.exe + .zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Inno Setup 6 & FFmpeg
+        shell: pwsh
+        run: |
+          choco install innosetup ffmpeg --no-progress -y
+      - name: Download Edge ONNX Models
+        shell: pwsh
+        run: python scripts/download_models.py
+      - name: Build Windows Setup EXE & Portable ZIP
+        shell: pwsh
+        run: |
+          python scripts/build_beta_client.py `
+            --server "${{ inputs.server_url }}" `
+            --max-lanes "${{ inputs.max_lanes }}" `
+            --version "${{ inputs.version }}" `
+            --format both
+      - name: Upload Windows Beta Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: QwenDive-Beta-Windows-x64
+          path: |
+            dist/QwenDive-Beta-Setup-Win64.exe
+            dist/QwenDive-Beta-Win64.zip
+          retention-days: 14
+
+  build-macos:
+    name: macOS Apple Silicon (.dmg)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Download Edge ONNX Models
+        run: python3 scripts/download_models.py
+      - name: Build macOS Beta DMG
+        run: |
+          bash scripts/build_beta_macos.sh \
+            --server "${{ inputs.server_url }}" \
+            --max-lanes "${{ inputs.max_lanes }}" \
+            --version "${{ inputs.version }}"
+      - name: Upload macOS Beta Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QwenDive-Beta-macOS-arm64
+          path: dist/QwenDive-Beta-macOS-arm64.dmg
+          retention-days: 14
+
+  build-ubuntu:
+    name: Ubuntu x64 (.deb + .tar.gz)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Download Edge ONNX Models
+        run: python3 scripts/download_models.py
+      - name: Build Ubuntu Beta DEB & Portable Tarball
+        run: |
+          bash scripts/build_beta_ubuntu.sh \
+            --server "${{ inputs.server_url }}" \
+            --max-lanes "${{ inputs.max_lanes }}" \
+            --version "${{ inputs.version }}"
+      - name: Upload Ubuntu Beta Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: QwenDive-Beta-Ubuntu-x64
+          path: |
+            dist/qwendive-beta_*_amd64.deb
+            dist/QwenDive-Beta-Ubuntu-x64.tar.gz
+          retention-days: 14

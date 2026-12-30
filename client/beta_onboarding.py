@@ -290,11 +290,15 @@ class BetaInviteDialog(QtWidgets.QDialog):
 
         extra = ""
         exp = float(quota.get("expires_at") or 0) if isinstance(quota, dict) else 0.0
+        rem = quota.get("daily_remaining") if isinstance(quota, dict) else None
         if exp > 0:
             extra += f" · 有效期至 {datetime.datetime.fromtimestamp(exp).strftime('%m-%d %H:%M')}"
-        rem = quota.get("daily_remaining") if isinstance(quota, dict) else None
+        elif isinstance(rem, int) and rem < 0:
+            extra += " · 永久不限量"
         if isinstance(rem, int) and rem >= 0:
             extra += f" · 今日剩余 {rem} 次"
+        elif exp > 0 and isinstance(rem, int) and rem < 0:
+            extra += " · 不限量"
         self.status_lbl.setStyleSheet("font-size: 12.5px; color: #6EE7B7; font-weight: 700;")
         self.status_lbl.setText(f"✅ {res.get('message', '激活成功！')}{extra}")
         QtCore.QTimer.singleShot(450, self.accept)

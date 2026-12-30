@@ -40,6 +40,19 @@ def run(check: bool, model: bool) -> None:
     QtGui.QFont.insertSubstitution("Microsoft YaHei UI", "PingFang SC")
     QtGui.QFont.insertSubstitution("Consolas", "Menlo")
     app.setWindowIcon(qt.make_qwendive_tray_icon())
+
+    if external and not check:
+        from client.env_config import needs_invite_onboarding
+        if needs_invite_onboarding(args.server, args.token):
+            from client.beta_onboarding import BetaInviteDialog
+            ob = BetaInviteDialog(args.server)
+            if ob.exec_() != QtWidgets.QDialog.Accepted or not ob.activated_token:
+                return
+            args.server = ob.activated_server or args.server
+            args.token = ob.activated_token
+            url = urlsplit(args.server)
+            ob.deleteLater()
+
     overlay = qt.QwenDiveOverlay()
     gateway = None
     if external:

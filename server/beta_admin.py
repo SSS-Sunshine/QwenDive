@@ -39,6 +39,14 @@ def _fmt_exp(ts: float) -> str:
     return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
 
 
+def _fmt_quota(val: int) -> str:
+    return "不限量" if int(val or 0) <= 0 else str(val)
+
+
+def _fmt_rpm(val: int) -> str:
+    return "不限速" if int(val or 0) <= 0 else f"{val} 次/分"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="QwenDive Multi-User Beta Invite Code Manager")
     ap.add_argument("--file", default=str(_default_invite_file()), help="Path to invites.json")
@@ -75,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
     p_rev = sub.add_parser("revoke", help="Revoke an invite by exact code, user_id, or label")
     p_rev.add_argument("target", help="Exact code, user_id, or label to revoke")
 
+    p_unlim = sub.add_parser("unlimited", help="Set existing invite code(s) to unlimited quota/RPM/expiry")
+    p_unlim.add_argument("targets", nargs="+", help="One or more labels, user_ids, or exact codes")
+    p_unlim.add_argument("--max-sessions", type=int, default=4, help="Concurrent devices allowed (default 4)")
+
     args = ap.parse_args(argv)
     ac = AccessController(invite_file=Path(args.file))
 
@@ -97,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  用户   : {rec['label']} ({rec['user_id']})")
             print(f"  体验码 : {rec['code']}")
             print(f"  有效期 : {_fmt_exp(rec['expires_at'])}")
-            print(f"  配额   : {rec['daily_quota']} 次/天 · {rec['rpm_limit']} 次/分 · {rec['max_sessions']} 设备 · {rec['max_lanes']} 路并发")
+            print(f"  配额   : {_fmt_quota(rec['daily_quota'])}/天 · {_fmt_rpm(rec['rpm_limit'])} · {rec['max_sessions']} 设备 · {rec['max_lanes']} 路并发")
         return 0
 
     if args.cmd == "batch":
@@ -123,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{'用户':<12} {'体验码':<32} {'有效期':<18} {'额度/天'}")
             print("-" * 74)
             for r in created:
-                print(f"{r['label']:<12} {r['code']:<32} {_fmt_exp(r['expires_at']):<18} {r['daily_quota']}")
+                print(f"{r['label']:<12} {r['code']:<32} {_fmt_exp(r['expires_at']):<18} {_fmt_quota(r['daily_quota'])}")
         return 0
 
     if args.cmd == "list":
@@ -137,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             print("-" * 82)
             for r in rows:
                 st = "停用" if not r["enabled"] else ("过期" if r["expired"] else "有效")
-                print(f"{st:<6} {r['label']:<12} {r['code']:<32} {_fmt_exp(r['expires_at']):<18} {r['daily_quota']}")
+                print(f"{st:<6} {r['label']:<12} {r['code']:<32} {_fmt_exp(r['expires_at']):<18} {_fmt_quota(r['daily_quota'])}")
         return 0
 
     if args.cmd == "revoke":
@@ -146,6 +158,30 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[OK] 已停用 {n} 个体验码（匹配：{args.target}）")
             return 0
         print(f"[MISS] 未找到有效体验码：{args.target}")
+        return 1
+
+    if args.cmd == "unlimited":
+        target_set = {t.strip().lower() for t in args.targets if t.strip()}
+        updated = 0
+        with ac._lock:
+            ac._reload_if_needed()
+            for rec in ac._invites:
+                if (
+                    rec.code.lower() in target_set
+                    or rec.user_id.lower() in target_set
+                    or rec.label.lower() in target_set
+                ):
+                    rec.daily_quota = 0
+                    rec.rpm_limit = 0
+                    rec.expires_at = 0.0
+                    rec.max_sessions = max(1, min(16, int(args.max_sessions)))
+                    updated += 1
+            if updated:
+                ac._persist_invites()
+        if updated:
+            print(f"[OK] 已将 {updated} 个体验码设为永久不限量（最大并发设备={args.max_sessions}）")
+            return 0
+        print(f"[MISS] 未匹配到任何体验码：{', '.join(args.targets)}")
         return 1
 
     return 0

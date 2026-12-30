@@ -1,6 +1,6 @@
-# QwenDive 多人尝鲜内测部署与免安装客户端分发指南
+# QwenDive 多人尝鲜内测部署与跨平台安装包分发指南
 
-本指南面向希望在一台 GPU 服务器上同时向多位体验者（例如 10–32 人）开放 QwenDive 尝鲜体验，并下发「解压双击即用」免安装 Windows 客户端的管理员与团队。
+本指南面向希望在一台 GPU 服务器上同时向多位体验者（例如 10–32 人）开放 QwenDive 尝鲜体验，并下发**免配置安装程序（Windows `.exe` / 便携 `.zip`、macOS `.dmg`、Ubuntu `.deb` / `.tar.gz`）**的管理员与团队。
 
 ---
 
@@ -8,7 +8,7 @@
 
 1. **一人一体验码（热加载，无需重启网关）**：
    - `QWENDIVE_TOKEN` 保持为**管理员主密钥**（不限额、最高 8 路并发、拥有 `/api/admin/*` 管理权限）。
-   - 每位体验者持有独立体验码（保存在服务器本地 `invites.json`，由 `QWENDIVE_INVITE_FILE` 指定），支持独立设置**有效期（天）、每日调用额度、每分钟频率上限（RPM）、同时在线设备数与最大并发通道数**，随时单人吊销，改完立即生效。
+   - 每位体验者持有独立体验码（保存在服务器本地 `invites.json`，由 `QWENDIVE_INVITE_FILE` 指定），支持独立设置**有效期（`0`=永久）、每日调用额度（`0`=不限量）、每分钟频率上限（`0`=不限速）、同时在线设备数与最大并发通道数**，随时单人吊销或设为不限量，改完立即生效。
 2. **多租户会话与画面严格隔离**：
    - `/ws/skydive-native` 与 `/ws/skydive-video` 均强制校验 `owner_token_hash`，不同体验者即便使用相同的 `session` 参数也会被自动隔离为独立会话 ID，杜绝跨用户视频帧或窗口上下文串流。
    - 空闲会话超过 `QWENDIVE_SESSION_IDLE_TIMEOUT_S`（默认 1800 秒）自动释放席位。
@@ -30,14 +30,17 @@ QWENDIVE_SESSION_IDLE_TIMEOUT_S=1800
 QWENDIVE_INVITE_FILE=./invites.json
 ```
 
-2. 签发、查看或吊销体验码（修改 `invites.json` 后网关自动热加载，无需重启）：
+2. 签发、调整不限量、查看或吊销体验码（修改 `invites.json` 后网关自动热加载，无需重启）：
 
 ```bash
 # 批量生成 10 个 7 天内测体验码（每人 300 次/天、30 次/分、最多 2 台设备、4 路并发）
 python -m server.beta_admin batch --prefix beta --count 10 --days 7 --daily-quota 300 --rpm 30 --max-lanes 4
 
-# 单独为某位体验者生成体验码
-python -m server.beta_admin create --user alice --days 14 --daily-quota 500
+# 单独生成永久不限量体验码（--days 0 --daily-quota 0 --rpm 0）
+python -m server.beta_admin create --user alice --days 0 --daily-quota 0 --rpm 0 --max-sessions 4
+
+# 将已有体验码一键调整为永久不限量
+python -m server.beta_admin unlimited beta-01 beta-02 beta-03
 
 # 查看当前所有体验码
 python -m server.beta_admin list
@@ -63,32 +66,67 @@ curl -sk -X POST https://YOUR_SERVER_HOST:8151/api/beta/verify \
 
 ---
 
-## 三、构建免安装 Windows 绿色体验包
+## 三、Windows 一键 `.exe` 安装包与便携 `.zip`（现已完整支持）
 
-无需体验者安装 Python、Conda、pip 或 FFmpeg，`scripts/build_beta_client.py` 会自动拉取官方嵌入式 Python 3.11 运行时、精简客户端依赖、端侧 ONNX 语音模型（SenseVoice-int8 / Silero VAD / CAM++）与 `ffmpeg.exe`，打包为单个绿色 ZIP（产物默认输出到 `dist/`，已被 `.gitignore` 忽略）：
+无需体验者安装 Python、Conda、pip 或 FFmpeg，`scripts/build_beta_client.py` 会自动拉取官方隔离版 Python 3.11 运行时、精简客户端依赖、端侧 ONNX 语音模型（SenseVoice-int8 / Silero VAD / CAM++）、`ffmpeg.exe`，编译原生无黑窗 GUI 启动器 **`QwenDive.exe`** 与 **`QwenDive配置中心.exe`**，并调用 Inno Setup 6 输出单文件 Windows 安装向导 **`QwenDive-Beta-Setup-Win64.exe`**（无需管理员 UAC 权限，自动建桌面图标、开始菜单与系统卸载项，升级时自动保留已激活体验码）：
 
-### 方式 A：发同一份通用包 + 每人私信一个专属体验码（推荐）
+### 方式 A：发同一份通用安装包 + 每人私信一个专属体验码（推荐）
 
 ```powershell
+# 如本机尚未安装 Inno Setup 6，一行免管理员安装：
+winget install --id JRSoftware.InnoSetup --scope user --silent
+
+# 同时构建单文件 Setup .exe 安装包 + 绿色免安装 .zip（也可传 --format exe 或 --format zip）
 python scripts/build_beta_client.py `
   --server wss://YOUR_SERVER_HOST:8151/ws/skydive-native `
   --max-lanes 4 `
+  --format both `
   --pip-index-url https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
-生成 `dist/QwenDive-Beta-Win64.zip`。体验者解压后双击 **`启动QwenDive体验版.bat`**：
-- 首次启动自动弹出「**✨ 欢迎体验 QwenDive 内测版**」激活窗口；
-- 粘贴管理员发给他的专属体验码 → 实时核验服务器与额度 → 自动保存 `.env` 并直接进入右下角托盘待机；
-- 后续随时双击 **`修改配置或更换体验码.bat`** 即可可视化更换体验码或切换为自己的阿里百炼 API Key。
+产物输出在 `dist/`（已被 `.gitignore` 忽略）：
+- **`dist/QwenDive-Beta-Setup-Win64.exe`**：体验者双击 → 一路 Next → 自动创建桌面「QwenDive 体验版」图标 → 首次启动弹出深色体验码激活窗 → 粘贴体验码点「验证并开始体验」→ 自动常驻右下角托盘。
+- **`dist/QwenDive-Beta-Win64.zip`**：绿色便携版，解压到任意目录（支持中文与空格路径）后双击 **`QwenDive.exe`** 即可使用。
 
-### 方式 B：为 VIP 体验者生成预埋专属码的「零输入」一键包
+### 方式 B：为 VIP 体验者生成预埋专属码的「零输入」专属安装包
 
 ```powershell
 python scripts/build_beta_client.py `
   --server wss://YOUR_SERVER_HOST:8151/ws/skydive-native `
   --invite-code qd-beta-alice-xxxx `
   --label alice `
+  --format exe `
   --max-lanes 4
 ```
 
-生成 `dist/QwenDive-Beta-Win64-alice.zip`，对方解压后双击即连，连体验码都不用输入。
+生成 `dist/QwenDive-Beta-Setup-Win64-alice.exe`，对方安装完成启动即连，无需输入任何体验码。
+
+---
+
+## 四、跨平台构建：macOS `.dmg` 与 Ubuntu `.deb` / `.tar.gz`
+
+项目已复用 PR #11（Ubuntu X11）与 PR #13/#14（macOS 原生 Swift + Qt）的跨平台底座，三端共享同一套体验码激活弹窗与 `~/.qwendive/.env` 只读安装目录隔离机制：
+
+| 平台 | 构建脚本 | 输出产物 | 体验者安装方式 |
+| :--- | :--- | :--- | :--- |
+| **Windows x64** | `scripts/build_beta_client.py` | `QwenDive-Beta-Setup-Win64.exe` + `.zip` | 双击 `.exe` 下一步安装（免管理员） |
+| **macOS Apple Silicon (14+)** | `scripts/build_beta_macos.sh` | `QwenDive-Beta-macOS-arm64.dmg` | 打开 `.dmg` 将 `QwenDive.app` 拖入「应用程序」 |
+| **Ubuntu x64 (X11)** | `scripts/build_beta_ubuntu.sh` | `qwendive-beta_*_amd64.deb` + `.tar.gz` | `sudo apt install ./qwendive-beta_*.deb` 或解压执行 `./install.sh` |
+
+### 本地构建命令
+
+```bash
+# macOS (Apple Silicon / macOS 14+)
+bash scripts/build_beta_macos.sh --server wss://YOUR_SERVER_HOST:8151/ws/skydive-native --max-lanes 4
+
+# Ubuntu x64 (X11)
+bash scripts/build_beta_ubuntu.sh --server wss://YOUR_SERVER_HOST:8151/ws/skydive-native --max-lanes 4
+```
+
+### 没 Mac/Linux 本机？用 GitHub Actions 一键三端云构建
+
+仓库已提供可直接启用的三端构建工作流模板 [`scripts/ci/build-beta-installers.yml`](../scripts/ci/build-beta-installers.yml)：
+1. 将其复制到仓库的 `.github/workflows/build-beta-installers.yml`（在 GitHub 网页端直接新建粘贴，或运行 `gh auth refresh -s workflow` 后推送）；
+2. 打开 GitHub 仓库 → **Actions** → **Build Cross-Platform Beta Installers (Win / macOS / Ubuntu)**；
+3. 点击 **Run workflow**，在弹窗里填入你的公网 `server_url`（运行时注入，绝不写入 Git 仓库）；
+4. 约 4–6 分钟后即可在 Artifacts 一键下载 **Windows `.exe`、macOS Apple Silicon `.dmg`、Ubuntu `.deb` / `.tar.gz`** 全部三端安装包。
