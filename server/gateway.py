@@ -13,14 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import asynccontextmanager
 import io
 from decimal import Decimal, InvalidOperation
 import json
 import os
+from pathlib import Path
 import re
 import struct
 import time
 import uuid
+import weakref
 import zlib
 from typing import Any
 
@@ -28,7 +31,7 @@ import av
 import httpx
 import numpy as np
 from PIL import Image
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -78,6 +81,7 @@ if __package__:
         resolve_thinking_max_tokens,
     )
     from .windows_skills import build_windows_skill_hint
+    from .access_control import AccessController, AuthPrincipal, AuthResult
 else:
     import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -126,6 +130,7 @@ else:
         resolve_thinking_max_tokens,
     )
     from windows_skills import build_windows_skill_hint
+    from access_control import AccessController, AuthPrincipal, AuthResult
 
 from client.stop_intent import is_stop_intent
 
@@ -134,12 +139,17 @@ SYSTEM2_VLLM_URLS = parse_vllm_urls(os.environ.get("QWENDIVE_VLLM_URLS"), SYSTEM
 SYSTEM2_MODEL = os.environ.get("QWENDIVE_VLLM_MODEL", "Qwen4-35B-A3B-FP8")
 DEFAULT_MAX_LANES = clamp_max_lanes(os.environ.get("QWENDIVE_MAX_LANES"), DEFAULT_LANES)
 LAPTOP_AGENT_TOKEN = os.environ.get("QWENDIVE_TOKEN", os.environ.get("SKYDIVE_AGENT_TOKEN", "qwendive-dev-token"))
+ADMIN_TOKEN = os.environ.get("QWENDIVE_ADMIN_TOKEN", "")
+INVITE_FILE = os.environ.get("QWENDIVE_INVITE_FILE", str(Path(__file__).resolve().parent.parent / "invites.json"))
+MAX_CONCURRENT_SESSIONS = max(1, min(512, int(os.environ.get("QWENDIVE_MAX_CONCURRENT_SESSIONS", "32"))))
+MAX_INFLIGHT_VLM = max(1, min(128, int(os.environ.get("QWENDIVE_MAX_INFLIGHT_VLM", "16"))))
+SESSION_IDLE_TIMEOUT_S = max(0, int(os.environ.get("QWENDIVE_SESSION_IDLE_TIMEOUT_S", "1800")))
 SELF_VERIFY_ENABLED = os.environ.get("QWENDIVE_SELF_VERIFY", "1") == "1"
 REASONING_EFFORT = resolve_reasoning_effort_config("none")
 COMPLEX_REASONING_EFFORT = resolve_complex_reasoning_effort("low")
 THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 
-app = FastAPI(title="QwenDive-Gateway", version="5.3.0")
+app = FastAPI(title="QwenDive-Gateway", version="5.4.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -148,9 +158,46 @@ _tts: DualStreamingTTS | None = None
 _vllm_pool = VllmBackendPool(SYSTEM2_VLLM_URLS)
 _http = httpx.AsyncClient(
     timeout=httpx.Timeout(45.0, connect=5.0),
-    limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+    limits=httpx.Limits(max_connections=128, max_keepalive_connections=64),
 )
 _native_sessions: dict[str, "NativeSkydiveSession"] = {}
+_access = AccessController(
+    master_token=LAPTOP_AGENT_TOKEN,
+    admin_token=ADMIN_TOKEN,
+    invite_file=INVITE_FILE,
+    max_concurrent_sessions=MAX_CONCURRENT_SESSIONS,
+)
+_vlm_loop_sems: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+_vlm_inflight_state = {"count": 0}
+
+
+def _authenticate_token(token: str) -> AuthResult:
+    _access.master_token = LAPTOP_AGENT_TOKEN
+    _access.admin_token = ADMIN_TOKEN or LAPTOP_AGENT_TOKEN
+    return _access.authenticate(token)
+
+
+def _extract_bearer(req: Request, body_token: str = "") -> str:
+    auth_hdr = (req.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    return (body_token or req.query_params.get("token") or "").strip()
+
+
+@asynccontextmanager
+async def _vlm_slot():
+    """Global fair-concurrency semaphore so 24-32 concurrent beta testers smoothly share vLLM."""
+    loop = asyncio.get_running_loop()
+    sem = _vlm_loop_sems.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(MAX_INFLIGHT_VLM)
+        _vlm_loop_sems[loop] = sem
+    async with sem:
+        _vlm_inflight_state["count"] += 1
+        try:
+            yield
+        finally:
+            _vlm_inflight_state["count"] = max(0, _vlm_inflight_state["count"] - 1)
 
 # Precomputed G.711 u-law -> int16 PCM lookup table (zero-dependency 0.1ms decode for 3x smaller voice!)
 def _build_ulaw_table() -> np.ndarray:
@@ -829,63 +876,64 @@ async def _plan_skydive_windows_batch(
     last_emitted_text = ""
     headers = build_auth_headers()
     try:
-        for _attempt in range(3):
-            payload = build_chat_payload(
-                chosen_url,
-                SYSTEM2_MODEL,
-                messages,
-                temperature=0.1,
-                max_tokens=req_max_tokens,
-                stream=True,
-                schema_name="qwendive_step",
-                schema=QWENDIVE_STEP_SCHEMA,
-                reasoning_effort=step_effort,
-            )
-            stream_kw: dict[str, Any] = {"json": payload}
-            if headers:
-                stream_kw["headers"] = headers
-            buf = ""
-            async with _http.stream("POST", f"{chosen_url}/chat/completions", **stream_kw) as resp:
-                if resp.status_code == 400:
-                    err_body = (await resp.aread()).decode("utf-8", errors="ignore")
-                    if downgrade_on_bad_request(chosen_url, payload, err_body):
-                        print(f"[BACKEND-FALLBACK] {chosen_url} downgraded after 400: {err_body[:160]}", flush=True)
-                        continue
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data: "):
-                        continue
-                    ds = line[6:].strip()
-                    if ds == "[DONE]":
-                        break
-                    try:
-                        ch = json.loads(ds)
-                        delta = ch["choices"][0]["delta"].get("content") or ""
-                    except Exception:
-                        continue
-                    if delta:
-                        now_t = time.perf_counter()
-                        if ttft_ms is None:
-                            ttft_ms = (now_t - t0) * 1000.0
-                        buf += delta
-                        if on_stream_text is not None and (now_t - last_emit_t) >= 0.08:
-                            stream_txt = (
-                                extract_partial_json_string(buf, "explanation")
-                                or extract_partial_json_string(buf, "text")
-                                or extract_partial_json_string(buf, "speak")
-                            ).strip()
-                            if len(stream_txt) >= 6 and len(stream_txt) >= len(last_emitted_text) + 6:
-                                last_emit_t = now_t
-                                last_emitted_text = stream_txt
-                                try:
-                                    await on_stream_text(stream_txt, ttft_ms)
-                                except Exception:
-                                    pass
-                        parsed = _extract_json_object(buf)
-                        if parsed is not None:
-                            parsed["actions"] = _normalize_actions(parsed.get("actions"))
-                            return parsed, (time.perf_counter() - t0) * 1000.0, track
-            break
+        async with _vlm_slot():
+            for _attempt in range(3):
+                payload = build_chat_payload(
+                    chosen_url,
+                    SYSTEM2_MODEL,
+                    messages,
+                    temperature=0.1,
+                    max_tokens=req_max_tokens,
+                    stream=True,
+                    schema_name="qwendive_step",
+                    schema=QWENDIVE_STEP_SCHEMA,
+                    reasoning_effort=step_effort,
+                )
+                stream_kw: dict[str, Any] = {"json": payload}
+                if headers:
+                    stream_kw["headers"] = headers
+                buf = ""
+                async with _http.stream("POST", f"{chosen_url}/chat/completions", **stream_kw) as resp:
+                    if resp.status_code == 400:
+                        err_body = (await resp.aread()).decode("utf-8", errors="ignore")
+                        if downgrade_on_bad_request(chosen_url, payload, err_body):
+                            print(f"[BACKEND-FALLBACK] {chosen_url} downgraded after 400: {err_body[:160]}", flush=True)
+                            continue
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        ds = line[6:].strip()
+                        if ds == "[DONE]":
+                            break
+                        try:
+                            ch = json.loads(ds)
+                            delta = ch["choices"][0]["delta"].get("content") or ""
+                        except Exception:
+                            continue
+                        if delta:
+                            now_t = time.perf_counter()
+                            if ttft_ms is None:
+                                ttft_ms = (now_t - t0) * 1000.0
+                            buf += delta
+                            if on_stream_text is not None and (now_t - last_emit_t) >= 0.08:
+                                stream_txt = (
+                                    extract_partial_json_string(buf, "explanation")
+                                    or extract_partial_json_string(buf, "text")
+                                    or extract_partial_json_string(buf, "speak")
+                                ).strip()
+                                if len(stream_txt) >= 6 and len(stream_txt) >= len(last_emitted_text) + 6:
+                                    last_emit_t = now_t
+                                    last_emitted_text = stream_txt
+                                    try:
+                                        await on_stream_text(stream_txt, ttft_ms)
+                                    except Exception:
+                                        pass
+                            parsed = _extract_json_object(buf)
+                            if parsed is not None:
+                                parsed["actions"] = _normalize_actions(parsed.get("actions"))
+                                return parsed, (time.perf_counter() - t0) * 1000.0, track
+                break
     finally:
         if owns_lease:
             _vllm_pool.release(chosen_url)
@@ -917,13 +965,18 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.3.0",
+            "version": "5.4.0",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
             "reasoning_effort": REASONING_EFFORT,
             "complex_reasoning_effort": COMPLEX_REASONING_EFFORT,
             "reasoning_requested": REASONING_EFFORT != "none",
+            "active_sessions": len(_native_sessions),
+            "max_sessions": _access.max_concurrent_sessions,
+            "vlm_inflight": _vlm_inflight_state["count"],
+            "max_inflight_vlm": MAX_INFLIGHT_VLM,
+            "multi_user_enabled": _access.multi_user_enabled,
             "gateway_gpu_usage": "0 MiB (CPU Gateway — Edge SenseVoice + CAM++ on Laptop)" if CPU_GATEWAY_ONLY else "server_voice_enabled",
             "asr_mode": "edge_sensevoice_int8 + cam++_voiceprint" if CPU_GATEWAY_ONLY else (_asr.backend_name if _asr else "initializing"),
             "vlm_url": SYSTEM2_VLLM_URLS[0],
@@ -934,6 +987,123 @@ async def api_health():
             "nat_port_required": "8151/TCP (HTTPS + WSS)",
         }
     )
+
+
+@app.post("/api/beta/verify")
+async def api_beta_verify(request: Request):
+    """Verify a tester invite code (or master token) before connecting from the beta client."""
+    body_token = ""
+    try:
+        raw = await request.json()
+        if isinstance(raw, dict):
+            body_token = str(raw.get("token") or raw.get("code") or "")
+    except Exception:
+        pass
+    token = _extract_bearer(request, body_token)
+    auth = _authenticate_token(token)
+    if not auth.ok or auth.principal is None:
+        return JSONResponse(
+            {
+                "ok": False,
+                "reason_code": auth.reason_code,
+                "message": auth.message,
+                "server_active_sessions": len(_native_sessions),
+                "server_max_sessions": _access.max_concurrent_sessions,
+            },
+            status_code=401 if auth.ws_close_code == 4401 else 403,
+        )
+    qi = _access.quota_info(auth.principal)
+    return JSONResponse(
+        {
+            "ok": True,
+            "reason_code": "ok",
+            "message": f"验证通过，欢迎体验「{auth.principal.label}」！",
+            "user_id": auth.principal.user_id,
+            "user_label": auth.principal.label,
+            "role": auth.principal.role,
+            "quota": qi,
+            "vlm_model": SYSTEM2_MODEL,
+            "server_active_sessions": len(_native_sessions),
+            "server_max_sessions": _access.max_concurrent_sessions,
+        }
+    )
+
+
+def _require_admin(request: Request) -> JSONResponse | None:
+    _access.master_token = LAPTOP_AGENT_TOKEN
+    _access.admin_token = ADMIN_TOKEN or LAPTOP_AGENT_TOKEN
+    token = _extract_bearer(request)
+    if not _access.verify_admin(token):
+        return JSONResponse({"ok": False, "error": "需要管理员密钥（Authorization: Bearer <QWENDIVE_TOKEN>）。"}, status_code=403)
+    return None
+
+
+@app.get("/api/admin/status")
+async def api_admin_status(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    snap = _access.status_snapshot()
+    snap.update(
+        {
+            "vlm_inflight": _vlm_inflight_state["count"],
+            "max_inflight_vlm": MAX_INFLIGHT_VLM,
+            "vlm_model": SYSTEM2_MODEL,
+            "active_ws_sessions": len(_native_sessions),
+        }
+    )
+    return JSONResponse({"ok": True, **snap})
+
+
+@app.get("/api/admin/invites")
+async def api_admin_list_invites(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    mask = request.query_params.get("mask", "0") == "1"
+    return JSONResponse({"ok": True, "invites": _access.list_invites(mask_codes=mask)})
+
+
+@app.post("/api/admin/invites")
+async def api_admin_create_invite(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "JSON body required"}, status_code=400)
+        rec = _access.create_invite(
+            label=str(body.get("label") or body.get("user") or "tester"),
+            user_id=str(body.get("user_id") or ""),
+            days=float(body.get("days", 7.0)),
+            max_sessions=int(body.get("max_sessions", 2)),
+            max_lanes=int(body["max_lanes"]) if body.get("max_lanes") is not None else None,
+            rpm_limit=int(body.get("rpm_limit", 30)),
+            daily_quota=int(body.get("daily_quota", 300)),
+            note=str(body.get("note") or ""),
+            code=str(body.get("code") or ""),
+            prefix=str(body.get("prefix") or "qd-beta"),
+        )
+        return JSONResponse({"ok": True, "invite": rec})
+    except (ValueError, RuntimeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@app.post("/api/admin/invites/revoke")
+async def api_admin_revoke_invite(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+        target = str((body or {}).get("target") or (body or {}).get("code") or (body or {}).get("user_id") or "").strip()
+    except Exception:
+        target = ""
+    if not target:
+        return JSONResponse({"ok": False, "error": "缺少 target/code/user_id"}, status_code=400)
+    revoked = _access.revoke_invite(target)
+    return JSONResponse({"ok": True, "revoked": revoked})
 
 
 class NativeSkydiveSession:
@@ -991,6 +1161,10 @@ class NativeSkydiveSession:
         self.closed = False
         self.early_preempt_fired = False
         self._ptt_chunks: list[np.ndarray] = []
+        self.principal: AuthPrincipal | None = None
+        self.owner_token_hash: str = ""
+        self.session_id: str = ""
+        self.last_activity_ts: float = time.perf_counter()
 
     async def send_json(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -1306,6 +1480,12 @@ class NativeSkydiveSession:
             if direct and actx["force_addressed"]:
                 plan, plan_ms, track = direct, 0.0, "local"
             else:
+                if self.principal is not None:
+                    ok_q, q_msg = _access.check_and_consume_vlm_quota(self.principal)
+                    if not ok_q:
+                        await self.send_json({"type": "quota_exceeded", "message": q_msg})
+                        await self.speak(turn_id, q_msg)
+                        return
                 for _ in range(2):
                     plan, plan_ms, track = await self.plan_batch(
                         frame_b64=frame_b64, user_text=user_text, history=self.history, win_ctx=ctx,
@@ -1850,6 +2030,12 @@ class NativeSkydiveSession:
         ):
             plan, plan_ms, track = cached.plan, cached.plan_ms, f"{cached.track}+spec"
         else:
+            if self.principal is not None:
+                ok_q, q_msg = _access.check_and_consume_vlm_quota(self.principal)
+                if not ok_q:
+                    await self.send_json({"type": "quota_exceeded", "message": q_msg})
+                    await self.send_json({"type": "state", "state": "listening", "caption": q_msg})
+                    return
             backend = _vllm_pool.acquire()
             self.lanes.update_status(lane.lane_id, "thinking", backend_url=backend)
 
@@ -2183,9 +2369,11 @@ async def ws_skydive_video(ws: WebSocket):
     """
     token = ws.query_params.get("token", "")
     sid = ws.query_params.get("session", "")
-    if LAPTOP_AGENT_TOKEN and token != LAPTOP_AGENT_TOKEN:
-        await ws.close(code=4401)
+    auth = _authenticate_token(token)
+    if not auth.ok or auth.principal is None:
+        await ws.close(code=auth.ws_close_code, reason=auth.message[:100])
         return
+    principal = auth.principal
     await ws.accept()
     try:
         while True:
@@ -2193,7 +2381,8 @@ async def ws_skydive_video(ws: WebSocket):
             if msg.get("type") == "websocket.disconnect":
                 break
             sess = _native_sessions.get(sid)
-            if sess is None:
+            # Strict multi-user session ownership check: never allow cross-user video/context injection!
+            if sess is None or (sess.owner_token_hash and sess.owner_token_hash != principal.token_hash):
                 continue
             if msg.get("bytes") is not None:
                 raw_b = msg["bytes"]
@@ -2221,20 +2410,46 @@ async def ws_skydive_video(ws: WebSocket):
 
 @app.websocket("/ws/skydive-native")
 async def ws_skydive_native(ws: WebSocket):
-    """Unified Control & Voice Channel for the native Windows PyQt5 Skydive Floating App."""
+    """Unified Control & Voice Channel for the native desktop Skydive Floating App (multi-user safe)."""
     token = ws.query_params.get("token", "")
-    sid = ws.query_params.get("session", "") or uuid.uuid4().hex[:12]
-    if LAPTOP_AGENT_TOKEN and token != LAPTOP_AGENT_TOKEN:
-        await ws.close(code=4401)
+    req_sid = (ws.query_params.get("session", "") or "").strip()
+    auth = _authenticate_token(token)
+    if not auth.ok or auth.principal is None:
+        await ws.close(code=auth.ws_close_code, reason=auth.message[:100])
         return
+    principal = auth.principal
+
+    # Prevent cross-user session ID collision or hijacking
+    sid = req_sid or uuid.uuid4().hex[:12]
+    existing = _native_sessions.get(sid)
+    if existing is not None and existing.owner_token_hash != principal.token_hash:
+        sid = f"{principal.token_hash[:6]}-{uuid.uuid4().hex[:8]}"
+
+    ok_admit, admit_msg = _access.try_open_session(principal, sid)
+    if not ok_admit:
+        await ws.close(code=4429, reason=admit_msg[:100])
+        return
+
     await ws.accept()
     asr, tts = await asyncio.to_thread(_ensure_voice_models)
     sess = getattr(app.state, "session_factory", NativeSkydiveSession)(ws, asr, tts)
+    sess.principal = principal
+    sess.owner_token_hash = principal.token_hash
+    sess.session_id = sid
+    sess.lanes.set_max_lanes(min(sess.lanes.max_lanes, principal.max_lanes))
     _native_sessions[sid] = sess
+    print(
+        f"[SESSION-OPEN] user={principal.label}({principal.role}) sid={sid} active={len(_native_sessions)}/{_access.max_concurrent_sessions}",
+        flush=True,
+    )
     await sess.send_json(
         {
             "type": "ready",
             "session": sid,
+            "user_id": principal.user_id,
+            "user_label": principal.label,
+            "role": principal.role,
+            "quota": _access.quota_info(principal),
             "asr_model": "Edge SenseVoice-Small int8 + CAM++ Voiceprint" if CPU_GATEWAY_ONLY else (asr.backend_name if asr else "edge"),
             "local_tts": bool(tts and tts.local_available),
             "safety_mode": sess.safety_mode,
@@ -2249,9 +2464,18 @@ async def ws_skydive_native(ws: WebSocket):
 
     try:
         while True:
-            msg = await ws.receive()
+            if SESSION_IDLE_TIMEOUT_S > 0:
+                try:
+                    msg = await asyncio.wait_for(ws.receive(), timeout=float(SESSION_IDLE_TIMEOUT_S))
+                except asyncio.TimeoutError:
+                    await sess.send_json({"type": "state", "state": "idle", "caption": "长时间无操作已自动断开以释放体验席位"})
+                    await ws.close(code=4408, reason="idle_timeout")
+                    break
+            else:
+                msg = await ws.receive()
             if msg.get("type") == "websocket.disconnect":
                 break
+            sess.last_activity_ts = time.perf_counter()
 
             if msg.get("bytes") is not None:
                 raw_b = msg["bytes"]
@@ -2428,15 +2652,22 @@ async def ws_skydive_native(ws: WebSocket):
                 if "voice_key" in data:
                     sess.voice_key = str(data["voice_key"])
                 if "max_lanes" in data:
-                    sess.lanes.set_max_lanes(data["max_lanes"])
+                    cap = principal.max_lanes if principal is not None else DEFAULT_MAX_LANES
+                    req_lanes = clamp_max_lanes(data["max_lanes"], cap)
+                    sess.lanes.set_max_lanes(min(req_lanes, cap))
                     sess._drain_pending()
                     await sess.lanes.notify()
     except WebSocketDisconnect:
         pass
     finally:
         sess.closed = True
+        _access.close_session(sid)
         if _native_sessions.get(sid) is sess:
             _native_sessions.pop(sid, None)
+        print(
+            f"[SESSION-CLOSE] user={principal.label} sid={sid} active={len(_native_sessions)}/{_access.max_concurrent_sessions}",
+            flush=True,
+        )
         sess.lanes.cancel_all()
         if sess.active_task and not sess.active_task.done():
             sess.active_task.cancel()
@@ -2448,7 +2679,9 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.3.0",
+            "version": "5.4.0",
+            "active_sessions": len(_native_sessions),
+            "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,
             "vllm_backends": len(_vllm_pool.urls),
             "health": "/api/health",

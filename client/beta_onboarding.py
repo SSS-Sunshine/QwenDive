@@ -1,0 +1,300 @@
+"""First-run Beta Invite Code Onboarding Dialog for distributable QwenDive packages.
+
+Shown automatically when a shared beta client package points to a hosted QwenDive
+server (`wss://...`) but has not yet been activated with a tester's personal invite code.
+"""
+from __future__ import annotations
+
+import ctypes
+import datetime
+import sys
+from pathlib import Path
+from typing import Any
+
+from PyQt5 import QtCore, QtWidgets
+
+if __package__:
+    from .env_config import (
+        DEFAULT_ENV_PATH,
+        load_effective_settings,
+        probe_gateway,
+        sanitize_env_value,
+        save_env_file,
+        verify_invite_code,
+    )
+    from .settings_ui import SettingsDialog
+else:
+    from env_config import (
+        DEFAULT_ENV_PATH,
+        load_effective_settings,
+        probe_gateway,
+        sanitize_env_value,
+        save_env_file,
+        verify_invite_code,
+    )
+    from settings_ui import SettingsDialog
+
+_FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else ("PingFang SC" if sys.platform == "darwin" else "Noto Sans CJK SC")
+
+_ONBOARD_QSS = f"""
+QDialog, QWidget {{
+    font-family: "{_FONT_FAMILY}";
+    font-size: 13px;
+}}
+QDialog {{
+    background: #0B0F19;
+    color: #E2E8F0;
+}}
+QLabel#HeroTitle {{
+    font-size: 18px;
+    font-weight: 700;
+    color: #38BDF8;
+}}
+QLabel#SubText {{
+    font-size: 12px;
+    color: #94A3B8;
+}}
+QLineEdit {{
+    background: #0F172A;
+    color: #F8FAFC;
+    border: 1.5px solid #334155;
+    border-radius: 9px;
+    padding: 9px 12px;
+    font-size: 13.5px;
+}}
+QLineEdit:focus {{
+    border-color: #38BDF8;
+}}
+QPushButton {{
+    background: #1E293B;
+    color: #F8FAFC;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-weight: 600;
+}}
+QPushButton:hover {{
+    background: #334155;
+}}
+QPushButton#StartBtn {{
+    background: #0284C7;
+    border: none;
+    color: #FFFFFF;
+    padding: 9px 20px;
+    font-size: 13.5px;
+}}
+QPushButton#StartBtn:hover {{
+    background: #0369A1;
+}}
+QPushButton#StartBtn:disabled {{
+    background: #1E3A5F;
+    color: #94A3B8;
+}}
+QFrame#Card {{
+    background: #111827;
+    border: 1px solid #1E293B;
+    border-radius: 10px;
+}}
+"""
+
+
+class _HealthCheckThread(QtCore.QThread):
+    done = QtCore.pyqtSignal(object)
+
+    def __init__(self, server_url: str, parent=None):
+        super().__init__(parent)
+        self._url = server_url
+
+    def run(self) -> None:
+        self.done.emit(probe_gateway(self._url, timeout_s=3.5))
+
+
+class _VerifyThread(QtCore.QThread):
+    done = QtCore.pyqtSignal(dict)
+
+    def __init__(self, server_url: str, code: str, parent=None):
+        super().__init__(parent)
+        self._url = server_url
+        self._code = code
+
+    def run(self) -> None:
+        self.done.emit(verify_invite_code(self._url, self._code, timeout_s=5.0))
+
+
+class BetaInviteDialog(QtWidgets.QDialog):
+    """One-step activation window: paste invite code -> live verify -> save `.env` -> start."""
+
+    def __init__(
+        self,
+        server_url: str,
+        *,
+        env_path: Path | None = None,
+        parent: QtWidgets.QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.env_path = Path(env_path) if env_path is not None else DEFAULT_ENV_PATH
+        self.server_url = sanitize_env_value(server_url)
+        self.activated_token: str = ""
+        self.activated_server: str = self.server_url
+        self.verify_payload: dict[str, Any] = {}
+        self._health_thread: _HealthCheckThread | None = None
+        self._verify_thread: _VerifyThread | None = None
+
+        self.setWindowTitle("QwenDive (千跃) · 尝鲜体验激活")
+        self.resize(540, 360)
+        self.setMinimumWidth(500)
+        self.setStyleSheet(_ONBOARD_QSS)
+        self._build_ui()
+        self._check_server_health()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(self.winId())), 0x11)
+            except Exception:
+                pass
+
+    def closeEvent(self, event) -> None:
+        for th in (self._health_thread, self._verify_thread):
+            if th is not None and th.isRunning():
+                th.wait(600)
+        super().closeEvent(event)
+
+    def _build_ui(self) -> None:
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        title = QtWidgets.QLabel("✨ 欢迎体验 QwenDive (千跃) 内测版")
+        title.setObjectName("HeroTitle")
+        sub = QtWidgets.QLabel("粘贴管理员发给你的专属体验码即可直接开始语音与屏幕协作，无需配置环境。")
+        sub.setObjectName("SubText")
+        sub.setWordWrap(True)
+        root.addWidget(title)
+        root.addWidget(sub)
+
+        card = QtWidgets.QFrame()
+        card.setObjectName("Card")
+        c_lay = QtWidgets.QVBoxLayout(card)
+        c_lay.setContentsMargins(14, 14, 14, 14)
+        c_lay.setSpacing(10)
+
+        self.srv_badge = QtWidgets.QLabel("正在检测体验服务器连通状态…")
+        self.srv_badge.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        self.srv_badge.setWordWrap(True)
+        c_lay.addWidget(self.srv_badge)
+
+        lbl = QtWidgets.QLabel("专属体验码（Invite Code）：")
+        lbl.setStyleSheet("font-weight: 700; color: #E2E8F0;")
+        c_lay.addWidget(lbl)
+
+        self.ed_code = QtWidgets.QLineEdit()
+        self.ed_code.setPlaceholderText("例如：qd-beta-xxxxxxxxxxxx")
+        self.ed_code.returnPressed.connect(self._on_activate)
+        c_lay.addWidget(self.ed_code)
+
+        tips = QtWidgets.QLabel("• 默认托盘待机（不录音不录屏），点右下角云朵图标唤醒；默认静音回复，涉及敏感操作会先弹窗确认。")
+        tips.setObjectName("SubText")
+        tips.setWordWrap(True)
+        c_lay.addWidget(tips)
+        root.addWidget(card)
+
+        self.status_lbl = QtWidgets.QLabel("")
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; padding: 2px 4px;")
+        root.addWidget(self.status_lbl)
+
+        root.addStretch(1)
+
+        footer = QtWidgets.QHBoxLayout()
+        footer.setSpacing(8)
+        self.btn_adv = QtWidgets.QPushButton("⚙️ 高级配置")
+        self.btn_adv.setToolTip("自行配置阿里百炼 API Key 或更换服务器地址")
+        self.btn_adv.clicked.connect(self._open_advanced)
+        self.btn_cancel = QtWidgets.QPushButton("稍后再说")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_start = QtWidgets.QPushButton("🚀 验证并开始体验")
+        self.btn_start.setObjectName("StartBtn")
+        self.btn_start.clicked.connect(self._on_activate)
+
+        footer.addWidget(self.btn_adv)
+        footer.addStretch(1)
+        footer.addWidget(self.btn_cancel)
+        footer.addWidget(self.btn_start)
+        root.addLayout(footer)
+
+    def _check_server_health(self) -> None:
+        self._health_thread = _HealthCheckThread(self.server_url, self)
+        self._health_thread.done.connect(self._on_health_done)
+        self._health_thread.start()
+
+    def _on_health_done(self, status: Any) -> None:
+        if getattr(status, "ok", False):
+            self.srv_badge.setText(f"🟢 {status.title} · {status.detail}")
+            self.srv_badge.setStyleSheet("font-size: 12px; color: #34D399; font-weight: 600;")
+        else:
+            self.srv_badge.setText(f"🟡 {getattr(status, 'title', '服务器检测中')} · {getattr(status, 'detail', '')}")
+            self.srv_badge.setStyleSheet("font-size: 12px; color: #FBBF24;")
+
+    def _open_advanced(self) -> None:
+        dlg = SettingsDialog(env_path=self.env_path, parent=self)
+        dlg.exec_()
+        if dlg.saved_values:
+            self.activated_server = dlg.saved_values.get("QWENDIVE_SERVER", self.server_url)
+            self.activated_token = dlg.saved_values.get("QWENDIVE_TOKEN", "")
+            dlg.deleteLater()
+            if self.activated_token:
+                self.accept()
+                return
+        dlg.deleteLater()
+
+    def _on_activate(self) -> None:
+        code = sanitize_env_value(self.ed_code.text())
+        if not code:
+            self.status_lbl.setStyleSheet("font-size: 12.5px; color: #FCA5A5; font-weight: 600;")
+            self.status_lbl.setText("❌ 请先粘贴管理员发给你的体验码。")
+            return
+        if self._verify_thread is not None and self._verify_thread.isRunning():
+            return
+        self.btn_start.setEnabled(False)
+        self.status_lbl.setStyleSheet("font-size: 12.5px; color: #38BDF8;")
+        self.status_lbl.setText("⏳ 正在核验体验码，请稍候…")
+        self._verify_thread = _VerifyThread(self.server_url, code, self)
+        self._verify_thread.done.connect(lambda res, c=code: self._on_verify_done(c, res))
+        self._verify_thread.start()
+
+    def _on_verify_done(self, code: str, res: dict[str, Any]) -> None:
+        self.btn_start.setEnabled(True)
+        if not res.get("ok"):
+            self.status_lbl.setStyleSheet("font-size: 12.5px; color: #FCA5A5; font-weight: 600;")
+            self.status_lbl.setText(f"❌ {res.get('message') or '体验码验证失败，请核对后重试。'}")
+            return
+
+        vals = load_effective_settings(self.env_path)
+        vals["QWENDIVE_SERVER"] = self.server_url
+        vals["QWENDIVE_TOKEN"] = code
+        quota = res.get("quota") or {}
+        if isinstance(quota, dict) and quota.get("max_lanes"):
+            vals["QWENDIVE_MAX_LANES"] = str(max(1, min(8, int(quota["max_lanes"]))))
+        try:
+            save_env_file(vals, env_path=self.env_path)
+        except OSError as exc:
+            self.status_lbl.setStyleSheet("font-size: 12.5px; color: #FCA5A5; font-weight: 600;")
+            self.status_lbl.setText(f"❌ 验证通过但写入 .env 失败：{exc}")
+            return
+
+        self.activated_token = code
+        self.activated_server = self.server_url
+        self.verify_payload = res
+
+        extra = ""
+        exp = float(quota.get("expires_at") or 0) if isinstance(quota, dict) else 0.0
+        if exp > 0:
+            extra += f" · 有效期至 {datetime.datetime.fromtimestamp(exp).strftime('%m-%d %H:%M')}"
+        rem = quota.get("daily_remaining") if isinstance(quota, dict) else None
+        if isinstance(rem, int) and rem >= 0:
+            extra += f" · 今日剩余 {rem} 次"
+        self.status_lbl.setStyleSheet("font-size: 12.5px; color: #6EE7B7; font-weight: 700;")
+        self.status_lbl.setText(f"✅ {res.get('message', '激活成功！')}{extra}")
+        QtCore.QTimer.singleShot(450, self.accept)

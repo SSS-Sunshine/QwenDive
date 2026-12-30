@@ -88,7 +88,8 @@ from vad_backends import create_vad_backend
 from local_shortcuts import launch_known_app, launch_local_app, prewarm_app_catalog, try_execute_local_shortcut, parse_open_request
 from feedback import FeedbackStore, feedback_signal, command_after_feedback
 from feedback_ui import FeedbackDialog
-from env_config import GATEWAY_ONLY_KEYS
+from env_config import GATEWAY_ONLY_KEYS, needs_invite_onboarding
+from beta_onboarding import BetaInviteDialog
 from settings_ui import SettingsDialog
 from stop_intent import is_stop_intent
 from memory_store import LocalMemoryStore
@@ -1797,6 +1798,16 @@ class MinimalStopButton(QtWidgets.QPushButton):
 
 
 def _find_ffmpeg() -> str | None:
+    # Prefer portable bundled ffmpeg inside distributable beta packages first
+    repo_root = Path(__file__).resolve().parent.parent
+    exe_dir = Path(sys.executable).resolve().parent
+    for bundled in (
+        repo_root / "bin" / "ffmpeg.exe",
+        repo_root / "runtime" / "ffmpeg.exe",
+        exe_dir / "ffmpeg.exe",
+    ):
+        if bundled.is_file():
+            return str(bundled)
     p = shutil.which("ffmpeg")
     if p:
         return p
@@ -2589,6 +2600,8 @@ class QwenDiveWorker(QtCore.QObject):
                             mtype = msg.get("type", "")
                             if mtype == "ready":
                                 self._gateway_launch = bool(msg.get("local_app_routing"))
+                                if msg.get("session"):
+                                    self.session_id = str(msg["session"])
                                 if "max_lanes" in msg:
                                     self.max_lanes = int(msg["max_lanes"])
                                     self.sig_lanes.emit(0, self.max_lanes, [])
@@ -2603,9 +2616,21 @@ class QwenDiveWorker(QtCore.QObject):
                                 )
                                 self.sig_state.emit("listening", "聆听中")
                                 n_back = msg.get("vllm_backends", 1)
+                                ulbl = str(msg.get("user_label") or "").strip()
+                                quota = msg.get("quota") or {}
+                                q_note = ""
+                                if isinstance(quota, dict):
+                                    rem = quota.get("daily_remaining")
+                                    if isinstance(rem, int) and rem >= 0:
+                                        q_note = f" · 今日剩余额度 {rem} 次"
+                                user_prefix = f"欢迎「{ulbl}」 · " if ulbl and ulbl != "管理员" else ""
                                 self.sig_log.emit(
-                                    f"已连接 QwenDive 服务 ({self.max_lanes}路并发 · {n_back}个vLLM后端)"
+                                    f"已连接 QwenDive 服务：{user_prefix}{self.max_lanes}路并发 · {n_back}个vLLM后端{q_note}"
                                 )
+                            elif mtype == "quota_exceeded":
+                                qmsg = str(msg.get("message") or "当前体验额度或频率已达上限，请稍后再试。")
+                                self.sig_state.emit("listening", qmsg[:24])
+                                self.sig_log.emit(f"⚠️ [体验额度提示] {qmsg}")
                             elif mtype == "lane_status":
                                 act_n = int(msg.get("active_count", 0))
                                 max_n = int(msg.get("max_lanes", self.max_lanes))
@@ -2801,12 +2826,32 @@ class QwenDiveWorker(QtCore.QObject):
                         self.active_lanes_count = 0
                         stask.cancel()
                         self._main_ws = None
-            except Exception:
-                import traceback; traceback.print_exc()
+            except Exception as exc:
+                close_code = getattr(exc, "code", None) or getattr(getattr(exc, "rcvd", None), "code", None)
+                close_reason = getattr(exc, "reason", "") or getattr(getattr(exc, "rcvd", None), "reason", "")
                 self._main_ws = None
-                if self.session_active.is_set():
-                    self.sig_state.emit("idle", "重连中...")
-                    await asyncio.sleep(1.5)
+                if close_code in (4401, 4403):
+                    msg = close_reason or ("体验码或密钥无效，请右键托盘打开「⚙️ 可视化配置中心」更换。" if close_code == 4401 else "体验码已过期或停用，请联系管理员续期。")
+                    self.sig_state.emit("idle", "体验码未通过校验")
+                    self.sig_log.emit(f"🔒 [鉴权拒绝 {close_code}] {msg}")
+                    if self.session_active.is_set():
+                        await asyncio.sleep(15.0)
+                elif close_code == 4429:
+                    msg = close_reason or "当前体验服席位已满，正在等待空位…"
+                    self.sig_state.emit("idle", "体验席位已满，排队中…")
+                    self.sig_log.emit(f"⏳ [席位已满 4429] {msg}")
+                    if self.session_active.is_set():
+                        await asyncio.sleep(8.0)
+                elif close_code == 4408:
+                    self.sig_state.emit("idle", "长时间无操作已休眠")
+                    self.sig_log.emit("💤 长时间无操作，服务端已自动释放席位；再次说话或重新唤醒即可恢复。")
+                    if self.session_active.is_set():
+                        await asyncio.sleep(3.0)
+                else:
+                    import traceback; traceback.print_exc()
+                    if self.session_active.is_set():
+                        self.sig_state.emit("idle", "重连中...")
+                        await asyncio.sleep(1.5)
 
 
 # ---- Custom 7-Lobe QwenDive Tray Icon (Standby Slate vs Active Sky-Blue + Green Dot!) ----
@@ -3568,6 +3613,15 @@ def main() -> None:
     app = QtWidgets.QApplication(sys.argv)
     app.setWindowIcon(make_qwendive_tray_icon(active=False))
     app.setQuitOnLastWindowClosed(False)
+
+    # First-run beta invite onboarding (shared portable ZIP shipped with placeholder token)
+    if needs_invite_onboarding(args.server, args.token):
+        ob = BetaInviteDialog(args.server)
+        if ob.exec_() != QtWidgets.QDialog.Accepted or not ob.activated_token:
+            sys.exit(0)
+        args.server = ob.activated_server or args.server
+        args.token = ob.activated_token
+        ob.deleteLater()
 
     overlay = QwenDiveOverlay()
     worker = QwenDiveWorker(args.server, args.token, overlay)

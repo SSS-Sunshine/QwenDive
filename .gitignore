@@ -15,9 +15,11 @@ venv/
 # Secrets & local environment overrides
 .env
 .env.local
+invites.json
 *.key
 *.crt
 *.pem
+*.zip
 certs/
 
 # Large ONNX edge model weights (download via `python scripts/download_models.py`)

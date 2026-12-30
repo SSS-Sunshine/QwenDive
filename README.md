@@ -21,7 +21,7 @@
 
 **Privacy** The client starts asleep in the tray. When awake, it streams the screen to your gateway. Microphone audio stays on your PC. Model requests include transcripts, window and control details, speaker scores, and a summary of recent activity.
 
-[Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [Multi-lane full-duplex](docs/FULL_DUPLEX.md) · [Timed & relative input](docs/INPUT.md) · [MIT license](LICENSE)
+[Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [Multi-lane full-duplex](docs/FULL_DUPLEX.md) · [Multi-user beta hosting & portable client (Chinese)](docs/MULTI_USER_BETA_zh.md) · [Timed & relative input](docs/INPUT.md) · [MIT license](LICENSE)
 
 ## What's New in [v0.4.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.4.0)
 

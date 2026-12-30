@@ -21,7 +21,7 @@
 
 **数据边界**　默认托盘休眠。唤醒后，麦克风音频留在本机，屏幕画面会传到你的网关。需要模型处理的请求还会发送转写文本、窗口和控件信息、声纹分数及近期操作摘要。
 
-[查看讲解卡片](assets/callout_preview.png) · [架构与实测数据](docs/ARCHITECTURE.md) · [多路并发全双工架构](docs/FULL_DUPLEX.md) · [连续键鼠与拖拽协议](docs/INPUT.md) · [MIT 许可](LICENSE)
+[查看讲解卡片](assets/callout_preview.png) · [架构与实测数据](docs/ARCHITECTURE.md) · [多路并发全双工架构](docs/FULL_DUPLEX.md) · [多人尝鲜托管与免安装包指南](docs/MULTI_USER_BETA_zh.md) · [连续键鼠与拖拽协议](docs/INPUT.md) · [MIT 许可](LICENSE)
 
 ## [v0.4.0](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.4.0) 最新更新
 

@@ -130,6 +130,25 @@ PRESETS: dict[str, dict[str, Any]] = {
 
 _KEY_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 _COMMENTED_KEY_RE = re.compile(r"^\s*#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
+INVITE_PLACEHOLDER_TOKENS: frozenset[str] = frozenset({
+    "",
+    "enter_your_invite_code",
+    "change-me-to-a-strong-token",
+    "your-invite-code",
+    "your_invite_code",
+})
+
+
+def needs_invite_onboarding(server_url: str, token: str) -> bool:
+    """True when a distributed beta package points to a non-loopback server but still needs a tester invite code."""
+    srv = sanitize_env_value(server_url)
+    tok = sanitize_env_value(token).lower()
+    if not srv:
+        return False
+    host = (urlsplit(srv).hostname or "").lower()
+    if not host or "your_server_host" in host or host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return False
+    return tok in INVITE_PLACEHOLDER_TOKENS
 
 
 def generate_random_token() -> str:
@@ -463,10 +482,59 @@ class ProbeStatus:
     latency_ms: float = 0.0
 
 
-def _build_gateway_health_url(ws_url: str) -> str:
+def _build_gateway_api_url(ws_url: str, api_path: str) -> str:
     p = urlsplit(normalize_server_url(ws_url))
     scheme = "https" if p.scheme.lower() == "wss" else "http"
-    return urlunsplit((scheme, p.netloc, "/api/health", "", ""))
+    return urlunsplit((scheme, p.netloc, api_path, "", ""))
+
+
+def _build_gateway_health_url(ws_url: str) -> str:
+    return _build_gateway_api_url(ws_url, "/api/health")
+
+
+def verify_invite_code(ws_url: str, token: str, timeout_s: float = 4.5) -> dict[str, Any]:
+    """Verify a beta invite code (or master token) against `POST /api/beta/verify`."""
+    tok = sanitize_env_value(token)
+    if not tok or tok.lower() in INVITE_PLACEHOLDER_TOKENS:
+        return {"ok": False, "reason_code": "empty", "message": "请先粘贴你的专属体验码。"}
+    url = _build_gateway_api_url(ws_url, "/api/beta/verify")
+    payload = json.dumps({"token": tok}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {tok}",
+            "User-Agent": "QwenDive-BetaClient/0.5",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context_for_url(url, allow_self_signed=True)) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                return data
+            return {"ok": True, "reason_code": "ok", "message": "验证通过"}
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read().decode("utf-8", errors="ignore")
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("message"):
+                return data
+        except Exception:
+            pass
+        if exc.code == 404:
+            return {"ok": True, "reason_code": "legacy_gateway", "message": "服务端为旧版网关，将在连接时核验密钥。"}
+        if exc.code in (401, 403):
+            return {"ok": False, "reason_code": "invalid", "message": f"体验码无效、已过期或已停用（HTTP {exc.code}）。"}
+        return {"ok": False, "reason_code": f"http_{exc.code}", "message": f"服务器返回异常状态 HTTP {exc.code}。"}
+    except Exception as exc:
+        return {
+            "ok": False,
+            "reason_code": "network",
+            "message": f"暂时无法连接到体验服务器，请检查网络后重试（{type(exc).__name__}）。",
+        }
 
 
 def _ssl_context_for_url(url: str, *, allow_self_signed: bool = False) -> ssl.SSLContext | None:
@@ -480,11 +548,11 @@ def _ssl_context_for_url(url: str, *, allow_self_signed: bool = False) -> ssl.SS
     return ssl.create_default_context()
 
 
-def probe_gateway(ws_url: str, timeout_s: float = 3.5) -> ProbeStatus:
-    """Probe the QwenDive Gateway `/api/health` endpoint (supports self-signed wss:// certs)."""
+def probe_gateway(ws_url: str, timeout_s: float = 3.5, token: str = "") -> ProbeStatus:
+    """Probe the QwenDive Gateway `/api/health` endpoint (and optionally verify beta invite code)."""
     health_url = _build_gateway_health_url(ws_url)
     t0 = time.perf_counter()
-    req = urllib.request.Request(health_url, headers={"User-Agent": "QwenDive-Settings/0.3"})
+    req = urllib.request.Request(health_url, headers={"User-Agent": "QwenDive-Settings/0.5"})
     try:
         with urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context_for_url(health_url, allow_self_signed=True)) as resp:
             ms = (time.perf_counter() - t0) * 1000.0
@@ -493,9 +561,25 @@ def probe_gateway(ws_url: str, timeout_s: float = 3.5) -> ProbeStatus:
             model = body.get("vlm_model", "?")
             vlm_ok = body.get("vlm_ok", False)
             effort = body.get("reasoning_effort", "none")
+            seats = ""
+            if "active_sessions" in body and "max_sessions" in body:
+                seats = f" · 在线 {body['active_sessions']}/{body['max_sessions']}"
+            tok_clean = sanitize_env_value(token)
+            if tok_clean and body.get("multi_user_enabled"):
+                vres = verify_invite_code(ws_url, tok_clean, timeout_s=min(timeout_s, 3.0))
+                if not vres.get("ok"):
+                    return ProbeStatus(
+                        False,
+                        f"网关在线但体验码未通过 ({ms:.0f} ms)",
+                        str(vres.get("message") or "体验码无效或已过期"),
+                        ms,
+                    )
+                ulbl = vres.get("user_label") or ""
+                if ulbl:
+                    seats += f" · 账号:{ulbl}"
             if vlm_ok:
-                return ProbeStatus(True, f"网关已连通 ({ms:.0f} ms)", f"v{ver} · 模型 {model} 在线 · 推理档位 {effort}", ms)
-            return ProbeStatus(False, f"网关已启动但模型未就绪 ({ms:.0f} ms)", f"v{ver} · 配置模型 {model} 暂不可达，请核对后端 URL / API Key", ms)
+                return ProbeStatus(True, f"网关已连通 ({ms:.0f} ms)", f"v{ver} · 模型 {model} 在线 · 推理档位 {effort}{seats}", ms)
+            return ProbeStatus(False, f"网关已启动但模型未就绪 ({ms:.0f} ms)", f"v{ver} · 配置模型 {model} 暂不可达，请核对后端 URL / API Key{seats}", ms)
     except urllib.error.HTTPError as exc:
         ms = (time.perf_counter() - t0) * 1000.0
         return ProbeStatus(False, f"网关返回 HTTP {exc.code}", f"地址：{health_url}", ms)
@@ -547,7 +631,11 @@ def probe_model_endpoint(vlm_url: str, api_key: str = "", timeout_s: float = 4.5
 
 def probe_connections(values: dict[str, str], timeout_s: float = 4.0) -> tuple[ProbeStatus, ProbeStatus]:
     """Run both gateway health probe and model endpoint probe."""
-    gw = probe_gateway(values.get("QWENDIVE_SERVER", ""), timeout_s=min(timeout_s, 3.5))
+    gw = probe_gateway(
+        values.get("QWENDIVE_SERVER", ""),
+        timeout_s=min(timeout_s, 3.5),
+        token=values.get("QWENDIVE_TOKEN", ""),
+    )
     vlm_url = sanitize_env_value(values.get("QWENDIVE_VLLM_URL", ""))
     srv_host = (urlsplit(values.get("QWENDIVE_SERVER", "")).hostname or "").lower()
     vlm_host = (urlsplit(vlm_url).hostname or "").lower()
