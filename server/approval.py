@@ -87,6 +87,33 @@ def sanitize_close_actions(actions: list[dict], user_text: str) -> tuple[list[di
     return out, " ".join(notes)
 
 
+_CLICK_TEXT_PREFIX_RE = re.compile(r"^(?:点击|点一下|单击|双击|按一下|选择)")
+_CLICK_TEXT_SUFFIX_RE = re.compile(r"(?:按钮|按键|图标|链接|选项卡|菜单项)$")
+
+
+def sanitize_click_text_actions(actions: list[dict]) -> list[dict]:
+    """Normalize malformed VLM `click_text` actions so OCR hits real visible UI labels:
+    1. Convert `click_text` on a single digit (`"1"`..`"9"`) for game skills into `hotkey`.
+    2. Strip redundant action phrasing (`点击开始游戏按钮` -> `开始游戏`).
+    """
+    out: list[dict] = []
+    for raw_a in actions:
+        a = dict(raw_a)
+        if str(a.get("act", "")).strip().lower() == "click_text":
+            txt = str(a.get("text") or "").strip()
+            lbl = str(a.get("label") or "").strip()
+            if len(txt) == 1 and txt.isdigit() and any(k in lbl for k in ("技能", "快捷", "按", "键")):
+                out.append({"act": "hotkey", "keys": [txt], "label": lbl or f"按{txt}键"})
+                continue
+            if len(txt) >= 5:
+                cleaned = _CLICK_TEXT_PREFIX_RE.sub("", txt).strip()
+                cleaned = _CLICK_TEXT_SUFFIX_RE.sub("", cleaned).strip()
+                if len(cleaned) >= 2 and cleaned != txt:
+                    a["text"] = cleaned
+        out.append(a)
+    return out
+
+
 def contains_sensitive_command(actions: list[dict]) -> bool:
     # Check every shell action, plus any UI action attempting OS power/shutdown operations.
     for action in actions:

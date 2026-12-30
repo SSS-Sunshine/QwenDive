@@ -15,7 +15,8 @@ _FILE_DIALOG_RE = re.compile(r"另存为|save\s*as|打开文件|选择文件|导
 _TEXT_EDITOR_RE = re.compile(r"\b(?:notepad|wordpad|notepad\+\+|sublime_text)\.exe\b|记事本", re.I)
 _EXPLORER_RE = re.compile(r"\bexplorer\.exe\b|文件资源管理器|此电脑|desktop", re.I)
 _IDE_RE = re.compile(r"\b(?:code|cursor|antigravity|pycharm|idea64|devenv|windowsterminal|powershell|cmd)\.exe\b|visual studio|vscode", re.I)
-_OFFICE_RE = re.compile(r"\b(?:winword|excel|powerpnt|wps|et|wpp|onenote|notion|obsidian)\.exe\b", re.I)
+_CHAT_IM_RE = re.compile(r"\b(?:qq|weixin|wechat|wechataappex|feishu|lark|dingtalk|telegram|discord)\.exe\b", re.I)
+_OFFICE_RE = re.compile(r"\b(?:winword|excel|powerpnt|wps|et|wpp|onenote|notion|obsidian|visio)\.exe\b", re.I)
 _SAVE_INTENT_RE = re.compile(r"保存|另存为|存到|存为|导出|save\s+as|save\s+to", re.I)
 _SETTINGS_INTENT_RE = re.compile(
     r"设置|蓝牙|wi-?fi|无线网|网络|代理|音量|声音|亮度|显示|分辨率|存储|电源|壁纸|默认应用|开机启动|更新|剪贴板|复制|粘贴",
@@ -55,6 +56,8 @@ def classify_windows_domain(ctx: dict[str, Any] | None, user_text: str = "") -> 
         domains.append("explorer")
     elif _IDE_RE.search(fg):
         domains.append("ide_terminal")
+    elif _CHAT_IM_RE.search(fg):
+        domains.append("chat_im")
     elif _OFFICE_RE.search(fg):
         domains.append("office_doc")
     elif not uia and (fg or ocr):
@@ -98,15 +101,22 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
         "[WIN_SKILL:IDE] 编辑器/终端内优先用快捷键与语义原语：`Ctrl+P` 快速打开文件、`Ctrl+Shift+P` 命令面板、"
         "`Ctrl+F` 搜索、`Ctrl+S` 保存；长文本输入优先 `system_op(clipboard_paste, value=...)`。"
     ),
+    "chat_im": (
+        "[WIN_SKILL:CHAT_IM] 当前为桌面即时通讯软件："
+        "1) **聊天文字输入区位于工具栏小图标（表情/截图/发文件）的下方空白区域**（通常在聊天窗口底部 12%~18% 处）！"
+        "点击输入框时 y 坐标务必落到下方打字空白区，**切勿点偏到上方工具栏图标**（容易误弹出文件选择对话框）；"
+        "2) 发送消息优先用 `type(..., press_enter:true)` 回车发送，少用易漏检的 `click_text(\"发送\")`；"
+        "3) 搜索联系人时严格逐字核对同音字，只点击已有会话/联系人，除非明确要求否则绝不点击「加好友/群」。"
+    ),
     "office_doc": (
         "[WIN_SKILL:OFFICE] 文档/表格编辑优先使用 `Ctrl+S` 保存、`Ctrl+F` 查找、`Ctrl+Z` 撤销；"
         "大段文字粘贴优先 `system_op(clipboard_paste, value=...)` 避免逐字输入漏字。"
     ),
     "visual_only": (
         "[WIN_SKILL:VISUAL_UI] 当前窗口无 UIA 控件树（如游戏/卡牌/Canvas/Qt/Electron）："
-        "1) 可见文字按钮优先用 `{\"act\":\"click_text\",\"text\":\"按钮文字\"}` 走端侧 OCR 精准点击；"
-        "2) 若涉及**拖动出牌、滑动条、拖拽物品、翻页滑动**或单击无效，务必使用 `{\"act\":\"drag\",\"x\":起点x,\"y\":起点y,\"x2\":终点x,\"y2\":终点y,\"duration_ms\":380}`（0..1000 归一化坐标），绝不要死板重复单击；"
-        "3) 动态/游戏场景下可将 2~4 个连贯动作（如连续出牌或选卡+拖到目标+点结束回合）合并在同一个批次中顺滑执行，减少走一步停一步的卡顿！"
+        "1) **严格服从用户指定的操控方式**：若用户明确说「鼠标左键点击走/点地面」就用 `click`/`mouse_hold`，不要顽固连按 WASD；放数字技能直接用 `hotkey:[\"1\"]` 等按键，不要用 `click_text` 去找数字；"
+        "2) 可见文字按钮用 `{\"act\":\"click_text\",\"text\":\"屏幕原字\"}` 时，text 只能填屏幕真实短字（如「开始游戏」），严禁填动作描述（如「点击开始游戏按钮」）；"
+        "3) 若涉及**拖动出牌、滑动条、拖拽物品、翻页滑动**或单击无效，务必使用 `{\"act\":\"drag\",\"x\":起点x,\"y\":起点y,\"x2\":终点x,\"y2\":终点y,\"duration_ms\":380}`，动态场景可合并 2~4 个连贯动作！"
     ),
     "system_settings": (
         "[WIN_SKILL:SYSTEM] 调系统设置/蓝牙/Wi-Fi/显示/声音/存储/剪贴板/音量，优先直接用 `system_op` "

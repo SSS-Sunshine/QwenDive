@@ -586,6 +586,11 @@ def execute_system_op(
 
     if op_k == "explorer_path":
         raw_path = (value or "").strip() or os.path.expanduser("~")
+        if raw_path.lower() == "shell:appsfolder":
+            if sys.platform == "win32":
+                subprocess.Popen(["explorer.exe", "shell:AppsFolder"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True, "system:explorer(shell:AppsFolder)", ""
+            return False, "当前平台不支持 shell:AppsFolder", ""
         if raw_path.lower().startswith("shell:::"):
             return False, "不支持用 explorer_path 操作虚拟 Shell CLSID，关闭或切换应用请改用 window_op/open_app", ""
         expanded = resolve_artifact_path(raw_path)

@@ -336,7 +336,7 @@ def launch_known_app(spec: str) -> bool:
 
 
 def launch_local_app(name: str) -> LaunchResult:
-    """Launch mapped local apps, installed Start Menu apps, or well-known site aliases."""
+    """Launch mapped OS built-in apps, installed Start Menu / Taskbar / Desktop apps, or well-known site aliases."""
     name = name.strip()
     if not is_app_name(name):
         return LaunchResult("blocked", "")

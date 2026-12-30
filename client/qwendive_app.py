@@ -86,7 +86,7 @@ if sys.stdout is None or sys.stderr is None:
 from gestures import GESTURES, MAX_BATCH_MS, MAX_COORD, Gestures, duration_ms
 from edge_audio import EdgeTranscript, LocalSenseVoiceEngine, LocalSileroVAD
 from vad_backends import create_vad_backend
-from local_shortcuts import launch_known_app, launch_local_app, prewarm_app_catalog, try_execute_local_shortcut, parse_open_request
+from local_shortcuts import installed_apps, launch_known_app, launch_local_app, prewarm_app_catalog, try_execute_local_shortcut, parse_open_request
 from feedback import FeedbackStore, feedback_signal, command_after_feedback
 from feedback_ui import FeedbackDialog
 from env_config import GATEWAY_ONLY_KEYS, needs_invite_onboarding, save_env_file
@@ -778,7 +778,13 @@ def _execute(
                     if not focused:
                         result = launch_local_app(app_spec)
                         if result.status != "launched":
-                            return {"ok": False, "error": result.message, "launch_status": result.status}
+                            return {
+                                "ok": False,
+                                "error": result.message,
+                                "launch_status": result.status,
+                                "candidates": list(result.candidates),
+                                "installed_hints": installed_apps.catalog_hints(app_spec, limit=20),
+                            }
                         details.append(f"launch:{result.name}")
                     else:
                         details.append(f"focus:{desc}")

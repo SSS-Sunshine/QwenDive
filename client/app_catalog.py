@@ -46,6 +46,7 @@ class LaunchResult:
 class AppEntry:
     name: str
     target: str
+    source: str = "start_menu"  # "start_menu" | "taskbar" | "desktop"
 
 
 _PACKAGE_ID = re.compile(r"[a-zA-Z0-9._-]+![a-zA-Z0-9._-]+")
@@ -81,6 +82,58 @@ def _read_mac_apps() -> tuple[AppEntry, ...]:
                  if is_app_name(name) and not _EXCLUDED_EXE.search(name))
 
 
+def _read_shortcut_dirs(shell: Any) -> list[AppEntry]:
+    """Safely index argument-free local `.exe` shortcuts pinned on Taskbar or Desktop.
+
+    Passes every resolved shortcut target through `_registered_app()` so `.url`, scripts,
+    installers, shells, and shortcuts with custom arguments are strictly rejected.
+    """
+    dirs: list[tuple[str, str]] = []
+    appdata = os.environ.get("APPDATA", "")
+    if appdata:
+        dirs.append((os.path.join(appdata, r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"), "taskbar"))
+    home = os.path.expanduser("~")
+    if home:
+        dirs.append((os.path.join(home, "Desktop"), "desktop"))
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 0x0010, None, 0, buf) == 0 and buf.value:
+                if os.path.normcase(buf.value) != os.path.normcase(os.path.join(home, "Desktop")):
+                    dirs.append((buf.value, "desktop"))
+        except Exception:
+            pass
+    pub = os.environ.get("PUBLIC", "")
+    if pub:
+        dirs.append((os.path.join(pub, "Desktop"), "desktop"))
+
+    out: list[AppEntry] = []
+    for d, src_kind in dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            folder = shell.NameSpace(d)
+            if folder is None:
+                continue
+            for item in folder.Items():
+                try:
+                    if not str(item.Path or "").lower().endswith(".lnk"):
+                        continue
+                    link = item.GetLink
+                    target = str(getattr(link, "Path", "") or "")
+                    args = str(getattr(link, "Arguments", "") or "").strip()
+                    name = re.sub(r"\.lnk$", "", str(item.Name or ""), flags=re.I).strip()
+                    entry = _registered_app(name, "", "", target, args)
+                    if entry:
+                        out.append(AppEntry(entry.name, entry.target, source=src_kind))
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return out
+
+
 def _read_apps() -> tuple[AppEntry, ...]:
     if sys.platform == "darwin":
         return _read_mac_apps()
@@ -90,7 +143,14 @@ def _read_apps() -> tuple[AppEntry, ...]:
     try:
         shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
         folder = shell.NameSpace("shell:AppsFolder")
-        apps = []
+        apps: list[AppEntry] = []
+        seen: set[tuple[str, str]] = set()
+        # Index Taskbar pinned & Desktop `.lnk` launchers FIRST so user's pinned apps rank highest in hints!
+        for entry in _read_shortcut_dirs(shell):
+            sig = (_key(entry.name), entry.target.casefold())
+            if sig not in seen:
+                seen.add(sig)
+                apps.append(entry)
         for item in folder.Items():
             try:
                 entry = _registered_app(
@@ -100,7 +160,10 @@ def _read_apps() -> tuple[AppEntry, ...]:
                     item.ExtendedProperty("System.Link.Arguments") or "",
                 )
                 if entry:
-                    apps.append(entry)
+                    sig = (_key(entry.name), entry.target.casefold())
+                    if sig not in seen:
+                        seen.add(sig)
+                        apps.append(entry)
             except (OSError, AttributeError, TypeError, comtypes.COMError):
                 continue  # A broken shortcut must not hide the other applications.
         return tuple(apps)
@@ -112,15 +175,43 @@ def _key(name: str) -> str:
     return re.sub(r"[\s._·-]+", "", unicodedata.normalize("NFKC", name).casefold())
 
 
-def _suggest(query: str, apps: tuple[AppEntry, ...]) -> tuple[str, ...]:
-    scores = {}
+def _phonetic_en(s: str) -> str:
+    """General English phonetic normalizer for ASR consonant confusions (v/w, ph/f, c/k/q, z/s, double letters)."""
+    ascii_only = re.sub(r"[^a-z0-9]", "", s.lower())
+    if not ascii_only:
+        return ""
+    p = ascii_only.replace("ph", "f").replace("ck", "k").replace("w", "v").replace("q", "k").replace("c", "k").replace("z", "s")
+    return re.sub(r"(.)\1+", r"\1", p)
+
+
+def _is_ordered_subseq(short: str, long: str) -> bool:
+    if len(short) < 3 or len(short) > len(long):
+        return False
+    it = iter(long)
+    return all(ch in it for ch in short)
+
+
+def _suggest(query: str, apps: tuple[AppEntry, ...], *, limit: int = 3) -> tuple[str, ...]:
+    scores: dict[str, float] = {}
+    q_ph = _phonetic_en(query)
     for app in apps:
         label = _key(app.name)
-        matcher = SequenceMatcher(None, query, label, autojunk=False)
-        score = matcher.ratio()
-        if score >= .6 or (len(query) >= 2 and query in label):
-            scores[app.name] = score
-    return tuple(sorted(scores, key=scores.get, reverse=True)[:3])
+        score = SequenceMatcher(None, query, label, autojunk=False).ratio()
+        if len(query) >= 2 and (query in label or label in query):
+            score = max(score, 0.72)
+        if q_ph and len(q_ph) >= 3:
+            l_ph = _phonetic_en(label)
+            if l_ph:
+                ph_ratio = SequenceMatcher(None, q_ph, l_ph, autojunk=False).ratio()
+                if ph_ratio >= 0.65:
+                    score = max(score, ph_ratio)
+                elif _is_ordered_subseq(q_ph, l_ph) and len(q_ph) / max(1, len(l_ph)) >= 0.45:
+                    score = max(score, 0.64)
+        if score >= 0.6:
+            prev = scores.get(app.name, 0.0)
+            if score > prev:
+                scores[app.name] = score
+    return tuple(sorted(scores, key=scores.get, reverse=True)[:limit])
 
 
 class AppCatalog:
@@ -149,6 +240,32 @@ class AppCatalog:
             self._apps = apps
             self._refresh_at = time.monotonic() + (300 if apps is not None else 10)
             self._loading = False
+
+    def catalog_hints(self, query: str = "", *, limit: int = 20) -> list[str]:
+        """Return grounded installed-app names on this PC (fuzzy/phonetic hits + Taskbar/Desktop shortcuts) for VLM reasoning."""
+        apps = self._apps
+        if not apps:
+            return []
+        seen: set[str] = set()
+        out: list[str] = []
+
+        def _add(n: str) -> None:
+            k = _key(n)
+            if n and k not in seen and len(out) < limit:
+                seen.add(k)
+                out.append(n)
+
+        q_key = _key(query)
+        if q_key:
+            for cand in _suggest(q_key, apps, limit=min(8, limit)):
+                _add(cand)
+        for src_prio in ("taskbar", "desktop", "start_menu"):
+            for app in apps:
+                if app.source == src_prio:
+                    _add(app.name)
+                if len(out) >= limit:
+                    return out
+        return out
 
     def launch(self, name: str) -> LaunchResult:
         if not is_app_name(name):
