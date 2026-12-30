@@ -240,6 +240,201 @@ internal static class Launcher {
         shutil.rmtree(tmp_cs_dir, ignore_errors=True)
 
 
+def _compile_parallel_unpacker(out_exe: Path) -> bool:
+    """Compile a native 64-bit 8-thread parallel ZIP extractor (`QwenDiveUnpack.exe`) using built-in csc.exe."""
+    csc = _find_csc()
+    if csc is None:
+        return False
+
+    cs_code = r"""
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Threading;
+using System.Threading.Tasks;
+
+internal static class ParallelUnpacker {
+    private sealed class Job {
+        public int Index;
+        public string DestPath;
+        public long Length;
+        public bool ImmutableAsset;
+    }
+
+    private static bool IsImmutableLargeAsset(string relLower, long length) {
+        if (length < 1048576) return false;
+        return relLower.EndsWith(".onnx") || relLower.EndsWith("/ffmpeg.exe") || relLower == "ffmpeg.exe";
+    }
+
+    private static int Main(string[] args) {
+        if (args.Length < 2) {
+            Console.Error.WriteLine("Usage: QwenDiveUnpack.exe <payload.zip> <dest_dir> [threads]");
+            return 2;
+        }
+        string zipPath = Path.GetFullPath(args[0]);
+        string destRoot = Path.GetFullPath(args[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        int threads = 8;
+        int parsed;
+        if (args.Length >= 3 && int.TryParse(args[2], out parsed) && parsed >= 1 && parsed <= 32) {
+            threads = parsed;
+        }
+        if (!File.Exists(zipPath)) {
+            Console.Error.WriteLine("Missing payload archive: " + zipPath);
+            return 3;
+        }
+
+        try {
+            Directory.CreateDirectory(destRoot);
+            var jobs = new List<Job>(4096);
+            var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            using (var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 131072))
+            using (var za = new ZipArchive(fs, ZipArchiveMode.Read, false)) {
+                for (int i = 0; i < za.Entries.Count; i++) {
+                    var e = za.Entries[i];
+                    string rel = e.FullName.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+                    if (string.IsNullOrEmpty(rel)) continue;
+                    string full = Path.GetFullPath(Path.Combine(destRoot, rel));
+                    if (!full.StartsWith(destRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (e.FullName.EndsWith("/") || string.IsNullOrEmpty(e.Name)) {
+                        dirs.Add(full);
+                        continue;
+                    }
+                    string parent = Path.GetDirectoryName(full);
+                    if (!string.IsNullOrEmpty(parent)) dirs.Add(parent);
+                    jobs.Add(new Job {
+                        Index = i,
+                        DestPath = full,
+                        Length = e.Length,
+                        ImmutableAsset = IsImmutableLargeAsset(e.FullName.ToLowerInvariant(), e.Length),
+                    });
+                }
+            }
+
+            foreach (var d in dirs) {
+                Directory.CreateDirectory(d);
+            }
+
+            // Longest-Processing-Time-First scheduling: start largest files (ONNX/FFmpeg) immediately on dedicated cores!
+            jobs.Sort((a, b) => b.Length.CompareTo(a.Length));
+
+            var errors = new ConcurrentBag<string>();
+            var pool = new ThreadLocal<Tuple<FileStream, ZipArchive, byte[]>>(
+                () => {
+                    var s = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 131072);
+                    var a = new ZipArchive(s, ZipArchiveMode.Read, false);
+                    return Tuple.Create(s, a, new byte[131072]);
+                },
+                trackAllValues: true
+            );
+
+            try {
+                // Dynamic work-stealing queue so fast threads never stall behind the 228 MB ONNX thread!
+                var queue = new ConcurrentQueue<Job>(jobs);
+                int workerCount = Math.Min(threads, Math.Max(1, jobs.Count));
+                var tasks = new Task[workerCount];
+                for (int w = 0; w < workerCount; w++) {
+                    tasks[w] = Task.Run(() => {
+                        var res = pool.Value;
+                        var archive = res.Item2;
+                        var buf = res.Item3;
+                        Job job;
+                        while (queue.TryDequeue(out job)) {
+                            try {
+                                if (job.ImmutableAsset && File.Exists(job.DestPath)) {
+                                    var fi = new FileInfo(job.DestPath);
+                                    if (fi.Length == job.Length) continue;
+                                }
+                                var entry = archive.Entries[job.Index];
+                                for (int attempt = 0; attempt < 3; attempt++) {
+                                    try {
+                                        using (var src = entry.Open())
+                                        using (var dst = new FileStream(job.DestPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072)) {
+                                            int read;
+                                            while ((read = src.Read(buf, 0, buf.Length)) > 0) {
+                                                dst.Write(buf, 0, read);
+                                            }
+                                        }
+                                        break;
+                                    } catch (IOException) {
+                                        if (attempt >= 2) throw;
+                                        Thread.Sleep(80);
+                                    }
+                                }
+                            } catch (Exception ex) {
+                                errors.Add(job.DestPath + ": " + ex.Message);
+                            }
+                        }
+                    });
+                }
+                Task.WaitAll(tasks);
+            } finally {
+                foreach (var item in pool.Values) {
+                    try { item.Item2.Dispose(); } catch { }
+                    try { item.Item1.Dispose(); } catch { }
+                }
+                pool.Dispose();
+            }
+
+            if (!errors.IsEmpty) {
+                int shown = 0;
+                foreach (var err in errors) {
+                    Console.Error.WriteLine(err);
+                    if (++shown >= 8) break;
+                }
+                return 4;
+            }
+            try { File.Delete(zipPath); } catch { }
+            return 0;
+        } catch (Exception ex) {
+            Console.Error.WriteLine("Fatal unpack error: " + ex);
+            return 1;
+        }
+    }
+}
+"""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="qd-unpack-csc-"))
+    try:
+        src_file = tmp_dir / "ParallelUnpacker.cs"
+        src_file.write_text(cs_code, encoding="utf-8")
+        out_exe.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            str(csc),
+            "/nologo",
+            "/target:exe",
+            "/platform:x64",
+            "/optimize+",
+            "/r:System.IO.Compression.dll",
+            "/r:System.IO.Compression.FileSystem.dll",
+            f"/out:{out_exe}",
+            str(src_file),
+        ]
+        subprocess.run(cmd, check=True)
+        print(f"[Unpacker] Compiled 8-thread native Win64 extractor: {out_exe.name}", flush=True)
+        return out_exe.is_file()
+    except Exception as exc:
+        print(f"[Warn] Parallel unpacker compilation failed ({exc}); falling back to Inno Setup extractor.", flush=True)
+        return False
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _zip_payload_for_parallel_install(stage_dir: Path, payload_zip: Path, exclude_top: set[str]) -> None:
+    """Create a Deflate ZIP payload optimized for 8-thread concurrent decompression."""
+    payload_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(payload_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as zf:
+        for file_path in sorted(stage_dir.rglob("*")):
+            if not file_path.is_file():
+                continue
+            rel = file_path.relative_to(stage_dir)
+            if len(rel.parts) == 1 and rel.name in exclude_top:
+                continue
+            zf.write(file_path, rel.as_posix())
+
+
 def _build_inno_setup_exe(
     stage_dir: Path,
     out_exe: Path,
@@ -249,8 +444,9 @@ def _build_inno_setup_exe(
     icon_path: Path | None,
     has_native_exe: bool,
     bake_invite_code: bool,
+    install_threads: int = 8,
 ) -> Path:
-    """Package stage_dir into a single-file Windows Setup Wizard `.exe` using Inno Setup."""
+    """Package stage_dir into a single-file Windows Setup Wizard `.exe` with 8-thread parallel installation."""
     out_exe.parent.mkdir(parents=True, exist_ok=True)
     main_entry = "QwenDive.exe" if has_native_exe else "启动QwenDive体验版.bat"
     cfg_entry = "QwenDive配置中心.exe" if has_native_exe else "修改配置或更换体验码.bat"
@@ -259,48 +455,101 @@ def _build_inno_setup_exe(
     icon_line = f'SetupIconFile={icon_path}\n' if (icon_path is not None and icon_path.is_file()) else ""
     uninst_icon = f'UninstallDisplayIcon={{app}}\\{main_entry}\n' if has_native_exe else ""
 
-    iss_text = (
-        "; Auto-generated by scripts/build_beta_client.py\n"
-        "[Setup]\n"
-        "AppId={{B48C591A-6E12-4F4A-9B0C-71D8E8C75A20}}\n"
-        "AppName=QwenDive 体验版\n"
-        f"AppVersion={app_version}\n"
-        "AppPublisher=QwenDive\n"
-        "AppPublisherURL=https://github.com/SSS-Sunshine/QwenDive\n"
-        "DefaultDirName={localappdata}\\Programs\\QwenDive\n"
-        "DefaultGroupName=QwenDive 体验版\n"
-        "DisableProgramGroupPage=yes\n"
-        "PrivilegesRequired=lowest\n"
-        "ArchitecturesAllowed=x64compatible\n"
-        "ArchitecturesInstallIn64BitMode=x64compatible\n"
-        "Compression=lzma2/fast\n"
-        "SolidCompression=yes\n"
-        "WizardStyle=modern\n"
-        "CloseApplications=force\n"
-        f"OutputDir={out_exe.parent}\n"
-        f"OutputBaseFilename={out_exe.stem}\n"
-        f"{icon_line}"
-        f"{uninst_icon}\n"
-        "[Languages]\n"
-        'Name: "english"; MessagesFile: "compiler:Default.isl"\n\n'
-        "[Tasks]\n"
-        'Name: "desktopicon"; Description: "创建桌面快捷方式 (Create Desktop Shortcut)"; GroupDescription: "快捷方式:"\n\n'
-        "[Files]\n"
-        f'Source: "{stage_dir}\\.env"; DestDir: "{{app}}"; Flags: {env_flags}\n'
-        f'Source: "{stage_dir}\\*"; DestDir: "{{app}}"; Excludes: "\\.env"; Flags: ignoreversion recursesubdirs createallsubdirs\n\n'
-        "[Icons]\n"
-        f'Name: "{{autodesktop}}\\QwenDive 体验版"; Filename: "{{app}}\\{main_entry}"; WorkingDir: "{{app}}"; Tasks: desktopicon\n'
-        f'Name: "{{group}}\\QwenDive 体验版"; Filename: "{{app}}\\{main_entry}"; WorkingDir: "{{app}}"\n'
-        f'Name: "{{group}}\\修改配置或更换体验码"; Filename: "{{app}}\\{cfg_entry}"; WorkingDir: "{{app}}"\n'
-        'Name: "{group}\\卸载 QwenDive 体验版"; Filename: "{uninstallexe}"\n\n'
-        "[Run]\n"
-        f'Filename: "{{app}}\\{main_entry}"; Description: "立即启动 QwenDive 体验版 (Launch QwenDive now)"; WorkingDir: "{{app}}"; Flags: nowait postinstall\n'
-    )
     tmp_iss_dir = Path(tempfile.mkdtemp(prefix="qd-inno-"))
     try:
+        unpacker_exe = tmp_iss_dir / "QwenDiveUnpack.exe"
+        use_parallel = install_threads >= 2 and _compile_parallel_unpacker(unpacker_exe)
+
+        if use_parallel:
+            # Keep tiny launchers + .env directly in [Files] so shortcuts resolve icons immediately,
+            # and stream payload.zip uncompressed into {tmp} then extract all 4,500+ files across 8 threads!
+            direct_top = {".env", main_entry, cfg_entry}
+            payload_zip = tmp_iss_dir / "payload.zip"
+            print(f"[Payload] Building parallel-extractable Deflate archive ({install_threads} threads)...", flush=True)
+            _zip_payload_for_parallel_install(stage_dir, payload_zip, exclude_top=direct_top)
+
+            files_section = (
+                f'Source: "{stage_dir}\\.env"; DestDir: "{{app}}"; Flags: {env_flags}\n'
+                f'Source: "{stage_dir}\\{main_entry}"; DestDir: "{{app}}"; Flags: ignoreversion\n'
+                f'Source: "{stage_dir}\\{cfg_entry}"; DestDir: "{{app}}"; Flags: ignoreversion\n'
+                f'Source: "{unpacker_exe}"; DestDir: "{{tmp}}"; Flags: ignoreversion deleteafterinstall\n'
+                f'Source: "{payload_zip}"; DestDir: "{{tmp}}"; Flags: ignoreversion deleteafterinstall nocompression; AfterInstall: RunParallelUnpack\n'
+            )
+            compression_lines = "Compression=none\nSolidCompression=no\n"
+            uninstall_section = (
+                "[UninstallDelete]\n"
+                'Type: filesandordirs; Name: "{app}\\runtime"\n'
+                'Type: filesandordirs; Name: "{app}\\client"\n'
+                'Type: filesandordirs; Name: "{app}\\bin"\n'
+                'Type: files; Name: "{app}\\使用说明.txt"\n'
+                'Type: files; Name: "{app}\\LICENSE"\n'
+                'Type: files; Name: "{app}\\.env.example"\n\n'
+            )
+            code_section = (
+                "[Code]\n"
+                "procedure RunParallelUnpack;\n"
+                "var\n"
+                "  ResultCode: Integer;\n"
+                "  Params: String;\n"
+                "begin\n"
+                f"  WizardForm.StatusLabel.Caption := '正在 {install_threads} 线程高速并行安装 QwenDive...';\n"
+                f"  WizardForm.FilenameLabel.Caption := '并行解压语音模型与运行环境（{install_threads} 线程加速中，升级自动跳过未变更大模型）';\n"
+                f"  Params := '\"' + ExpandConstant('{{tmp}}\\payload.zip') + '\" \"' + ExpandConstant('{{app}}') + '\" {install_threads}';\n"
+                "  if (not Exec(ExpandConstant('{tmp}\\QwenDiveUnpack.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then\n"
+                "  begin\n"
+                "    RaiseException('并行解压安装失败（错误码 ' + IntToStr(ResultCode) + '），请关闭占用程序后重试。');\n"
+                "  end;\n"
+                "end;\n"
+            )
+        else:
+            files_section = (
+                f'Source: "{stage_dir}\\.env"; DestDir: "{{app}}"; Flags: {env_flags}\n'
+                f'Source: "{stage_dir}\\*"; DestDir: "{{app}}"; Excludes: "\\.env"; Flags: ignoreversion recursesubdirs createallsubdirs\n'
+            )
+            compression_lines = "Compression=zip/5\nSolidCompression=no\n"
+            uninstall_section = ""
+            code_section = ""
+
+        iss_text = (
+            "; Auto-generated by scripts/build_beta_client.py\n"
+            "[Setup]\n"
+            "AppId={{B48C591A-6E12-4F4A-9B0C-71D8E8C75A20}}\n"
+            "AppName=QwenDive 体验版\n"
+            f"AppVersion={app_version}\n"
+            "AppPublisher=QwenDive\n"
+            "AppPublisherURL=https://github.com/SSS-Sunshine/QwenDive\n"
+            "DefaultDirName={localappdata}\\Programs\\QwenDive\n"
+            "DefaultGroupName=QwenDive 体验版\n"
+            "DisableProgramGroupPage=yes\n"
+            "PrivilegesRequired=lowest\n"
+            "ArchitecturesAllowed=x64compatible\n"
+            "ArchitecturesInstallIn64BitMode=x64compatible\n"
+            f"{compression_lines}"
+            "WizardStyle=modern\n"
+            "CloseApplications=force\n"
+            f"OutputDir={out_exe.parent}\n"
+            f"OutputBaseFilename={out_exe.stem}\n"
+            f"{icon_line}"
+            f"{uninst_icon}\n"
+            "[Languages]\n"
+            'Name: "english"; MessagesFile: "compiler:Default.isl"\n\n'
+            "[Tasks]\n"
+            'Name: "desktopicon"; Description: "创建桌面快捷方式 (Create Desktop Shortcut)"; GroupDescription: "快捷方式:"\n\n'
+            "[Files]\n"
+            f"{files_section}\n"
+            "[Icons]\n"
+            f'Name: "{{autodesktop}}\\QwenDive 体验版"; Filename: "{{app}}\\{main_entry}"; WorkingDir: "{{app}}"; Tasks: desktopicon\n'
+            f'Name: "{{group}}\\QwenDive 体验版"; Filename: "{{app}}\\{main_entry}"; WorkingDir: "{{app}}"\n'
+            f'Name: "{{group}}\\修改配置或更换体验码"; Filename: "{{app}}\\{cfg_entry}"; WorkingDir: "{{app}}"\n'
+            'Name: "{group}\\卸载 QwenDive 体验版"; Filename: "{uninstallexe}"\n\n'
+            f"{uninstall_section}"
+            "[Run]\n"
+            f'Filename: "{{app}}\\{main_entry}"; Description: "立即启动 QwenDive 体验版 (Launch QwenDive now)"; WorkingDir: "{{app}}"; Flags: nowait postinstall\n\n'
+            f"{code_section}"
+        )
         iss_file = tmp_iss_dir / "qwendive_beta.iss"
         iss_file.write_text(iss_text, encoding="utf-8-sig", newline="\r\n")
-        print(f"[InnoSetup] Compiling single-file Windows installer -> {out_exe} ...", flush=True)
+        print(f"[InnoSetup] Compiling 8-thread turbo Windows installer -> {out_exe} ...", flush=True)
         subprocess.run([str(iscc_path), "/Q", str(iss_file)], check=True)
         if not out_exe.is_file():
             raise RuntimeError(f"Inno Setup finished but did not create {out_exe}")
@@ -597,7 +846,8 @@ def build_beta_package(
     py_ver: str = DEFAULT_PY_VER,
     pip_index_url: str = "",
     fmt: str = "exe",
-    app_version: str = "0.6.1",
+    app_version: str = "0.6.2",
+    install_threads: int = 8,
     iscc_path: str = "",
     output_zip: Path | None = None,
     output_exe: Path | None = None,
@@ -669,6 +919,7 @@ def build_beta_package(
                 icon_path=icon_path,
                 has_native_exe=has_native_exe,
                 bake_invite_code=bool((invite_code or "").strip()),
+                install_threads=install_threads,
             )
             outputs.append(out_exe)
             print(f"[DONE] Windows Setup EXE ready: {out_exe} ({out_exe.stat().st_size / (1024 * 1024):.1f} MB)", flush=True)
@@ -685,7 +936,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--invite-code", default="", help="Optional per-tester invite code to pre-bake into .env")
     ap.add_argument("--label", default="", help="Optional suffix label for personalized package (e.g. alice)")
     ap.add_argument("--format", choices=("zip", "exe", "both"), default="exe", help="Output format: exe / zip / both (default exe)")
-    ap.add_argument("--version", default="0.6.1", help="Installer display version (default 0.6.1)")
+    ap.add_argument("--version", default="0.6.2", help="Installer display version (default 0.6.2)")
+    ap.add_argument("--install-threads", type=int, default=8, help="Parallel decompression threads in Windows Setup EXE (default 8)")
     ap.add_argument("--iscc-path", default="", help="Explicit path to Inno Setup ISCC.exe")
     ap.add_argument("--models-dir", default="", help="Directory containing pre-downloaded ONNX edge models")
     ap.add_argument("--ffmpeg-path", default="", help="Explicit path to ffmpeg.exe to bundle")
@@ -712,6 +964,7 @@ def main(argv: list[str] | None = None) -> int:
         pip_index_url=args.pip_index_url,
         fmt=args.format,
         app_version=args.version,
+        install_threads=args.install_threads,
         iscc_path=args.iscc_path,
         output_zip=Path(args.output) if args.output else None,
         output_exe=Path(args.output_exe) if args.output_exe else None,
