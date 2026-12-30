@@ -148,6 +148,11 @@ STRINGS: dict[str, tuple[str, str]] = {
     "tray.draw": ("✏️ 屏幕画笔圈选 ({hk})", "✏️ Screen Draw Mode ({hk})"),
     "tray.recenter": ("🎯 悬浮球回顶部居中", "🎯 Recenter Floating Orb"),
     "tray.console": ("📊 打开后台控制台", "📊 Open Control Console"),
+    "tray.capture_ui": ("截图和录屏时显示千跃", "Show QwenDive in screenshots and recordings"),
+    "tray.capture_warning": (
+        "悬浮球、画笔标注、控制台和更新提示可能出现在截图和录屏中，视觉模型也可能看到这些内容。要开启吗？",
+        "The orb, annotations, console and update banner may appear in captures and be visible to the vision model. Enable this?",
+    ),
     "tray.settings": ("⚙️ 可视化配置中心 (.env)…", "⚙️ Visual Settings Center (.env)…"),
     "tray.feedback": ("本机反馈记录…", "Local Feedback Log…"),
     "tray.tts_off": ("🔇 语音播报：已关闭(默认不说话 · 点此开启)", "🔇 Voice Reply: Off (Click to Enable)"),
