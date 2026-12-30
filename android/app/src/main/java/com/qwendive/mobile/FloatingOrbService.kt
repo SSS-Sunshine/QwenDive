@@ -369,8 +369,21 @@ class FloatingOrbService : Service(), GatewayEventSink {
         mainHandler.post { takeoverRow.visibility = View.GONE }
     }
 
-    override fun onAnnotate(x1: Float, y1: Float, x2: Float, y2: Float, label: String, kind: String, durationMs: Long) {
-        canvasView.showAnnotate(x1, y1, x2, y2, label, kind, durationMs)
+    override fun onAnnotate(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        label: String,
+        kind: String,
+        durationMs: Long,
+        colorHex: String,
+        fill: Boolean,
+        closed: Boolean,
+        strokeWidth: Float,
+        points: List<Pair<Float, Float>>,
+    ) {
+        canvasView.showAnnotate(x1, y1, x2, y2, label, kind, durationMs, colorHex, fill, closed, strokeWidth, points)
     }
 
     override fun onCallout(x1: Float, y1: Float, x2: Float, y2: Float, title: String, text: String, circle: Boolean, durationMs: Long) {

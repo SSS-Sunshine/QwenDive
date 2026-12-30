@@ -186,7 +186,7 @@ THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.6.5")
+app = FastAPI(title="QwenDive-Gateway", version="5.6.6")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -361,7 +361,7 @@ ACTION_TYPES = [
     "mouse_move_relative", "drag", "swipe", "long_press", "release_all",
     "focus_window", "open_app", "click", "click_text", "double_click", "right_click", "type",
     "hotkey", "scroll", "window_op", "browser_op", "system_op", "phone_op", "take_over",
-    "wait", "annotate", "callout", "bg_subtask", "recall_memory",
+    "wait", "annotate", "draw", "callout", "bg_subtask", "recall_memory",
 ]
 
 # Constrain the planner response to the desktop action schema.
@@ -415,6 +415,22 @@ QWENDIVE_STEP_SCHEMA: dict[str, Any] = {
                     "ms": {"type": "integer"},
                     "circle": {"type": "boolean"},
                     "duration_ms": {"type": "integer"},
+                    "shape": {
+                        "type": "string",
+                        "enum": [
+                            "circle", "ellipse", "rect", "arrow", "line",
+                            "star", "heart", "check", "cross", "text",
+                            "polyline", "polygon", "clear",
+                        ],
+                    },
+                    "color": {"type": "string"},
+                    "fill": {"type": "boolean"},
+                    "stroke_width": {"type": "integer"},
+                    "closed": {"type": "boolean"},
+                    "points": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "number"}},
+                    },
                     "cmd": {"type": "string"},
                     "query": {"type": "string"},
                     "minutes": {"type": "number"},
@@ -454,7 +470,7 @@ _SKYDIVE_SYSTEM_BASE = (
     '  {"act":"drag","x":200,"y":300,"x2":600,"y2":300,"duration_ms":380} left drag (cards/sliders/swipes/canvas), normalized 0..1000 endpoints.\n'
     '  For simultaneous actions use key_down/key_up (key) or mouse_down/mouse_up (button) around moves or waits in ONE batch. Pair all downs. release_all ends holds. Gesture duration_ms 1..5000, total continuous hold <6s. Keep each batch below 16s including waits.\n'
     '  {"act":"wait","ms":500,"label":"等待加载"}\n'
-    '  {"act":"annotate","x1":220,"y1":160,"x2":540,"y2":480,"label":"短标记"} (ALWAYS give tight bounding box x1,y1,x2,y2 in 0..1000 matching the ACTUAL object size — small box for a button, large box for a face/chart/panel!)\n'
+    '  {"act":"annotate","shape":"circle|rect|arrow|line|star|heart|check|cross|text|polyline|polygon|clear","x1":220,"y1":160,"x2":540,"y2":480,"points":[[300,300],[360,260],[420,300]],"color":"#38BDF8|#FACC15|#FF3B30|#4ADE80|#F472B6","fill":false,"stroke_width":4,"label":"可选短标签","duration_ms":10000} (General Skydive-style on-screen vector pen! `act:"draw"` is an alias. For `arrow`/`line`, `(x1,y1)` is the START/tail and `(x2,y2)` is the END/tip pointing to the target; for `star`/`heart`/`rect`/`circle`/`check`/`cross`, give tight `x1,y1,x2,y2` matching actual size; for ANY custom doodle/diagram/crown/glasses/bracket, emit `shape:"polyline"` or `"polygon"` with normalized `points`! You may emit multiple `draw`/`annotate` actions in ONE batch to compose rich visuals, and `shape:"clear"` erases drawings.)\n'
     '  {"act":"callout","x1":300,"y1":200,"x2":600,"y2":420,"title":"卡片标题","text":"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！","circle":true,"duration_ms":14000} (set circle=false when explaining the whole screen without one specific region)\n'
     '  {"act":"bg_subtask","title":"任务简名","cmd":"PowerShell只读/诊断命令","label":"后台执行"}\n'
     '  {"act":"recall_memory","query":"关键词","minutes":60,"label":"回溯记忆"}\n'
@@ -652,7 +668,137 @@ def _is_explain_request(text: str) -> bool:
 
 def _is_annotate_request(text: str) -> bool:
     low = (text or "").lower()
-    return any(k in low for k in ("圈", "标出", "标记", "标注", "指出来", "在哪", "哪里", "高光", "框出", "circle", "highlight", "point"))
+    return any(
+        k in low
+        for k in (
+            "圈", "标出", "标记", "标注", "指出来", "在哪", "哪里", "高光", "框出",
+            "画", "涂鸦", "箭头", "划线", "下划线", "擦掉", "清除标注",
+            "circle", "highlight", "point", "draw", "sketch", "arrow", "annotate", "mark", "doodle",
+        )
+    )
+
+
+_DRAW_ACTS = frozenset({"annotate", "draw"})
+
+
+def _clamp_coord(v: Any) -> int | None:
+    try:
+        return max(0, min(1000, int(round(float(v)))))
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_annotate_message(a: dict[str, Any], *, default_duration_ms: int = 10000) -> dict[str, Any] | None:
+    """Convert a VLM `annotate` / `draw` action into a rich client vector-overlay message."""
+    shape = str(a.get("shape") or a.get("kind") or "circle").strip().lower()
+    if shape == "box":
+        shape = "rect"
+    if shape == "clear":
+        return {"type": "annotate", "kind": "clear", "shape": "clear", "x": 500, "y": 500, "label": "", "duration_ms": 500}
+
+    color = str(a.get("color") or "").strip()[:24]
+    fill = bool(a.get("fill", False))
+    closed = bool(a.get("closed", shape == "polygon"))
+    try:
+        stroke_w = max(2, min(12, int(a.get("stroke_width") or 4)))
+    except (TypeError, ValueError):
+        stroke_w = 4
+    try:
+        dur = max(2000, min(30000, int(a.get("duration_ms") or default_duration_ms)))
+    except (TypeError, ValueError):
+        dur = default_duration_ms
+    label = str(a.get("label") or a.get("text") or "")[:44]
+
+    # 1. Freeform vector path (`polyline` / `polygon`) via normalized `points`
+    raw_pts = a.get("points")
+    clean_pts: list[list[int]] = []
+    if isinstance(raw_pts, list):
+        for pt in raw_pts[:64]:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                px, py = _clamp_coord(pt[0]), _clamp_coord(pt[1])
+                if px is not None and py is not None:
+                    clean_pts.append([px, py])
+    if shape in ("polyline", "polygon") and len(clean_pts) >= 2:
+        xs = [p[0] for p in clean_pts]
+        ys = [p[1] for p in clean_pts]
+        bbox = [min(xs), min(ys), max(xs), max(ys)]
+        cx, cy = (bbox[0] + bbox[2]) // 2, (bbox[1] + bbox[3]) // 2
+        return {
+            "type": "annotate",
+            "x": cx,
+            "y": cy,
+            "x1": clean_pts[0][0],
+            "y1": clean_pts[0][1],
+            "x2": clean_pts[-1][0],
+            "y2": clean_pts[-1][1],
+            "bbox": bbox,
+            "points": clean_pts,
+            "shape": shape,
+            "kind": shape,
+            "color": color,
+            "fill": fill,
+            "closed": closed,
+            "stroke_width": stroke_w,
+            "label": label,
+            "duration_ms": dur,
+        }
+
+    # 2. Directed shapes (`arrow` / `line`) MUST preserve exact start (x1,y1) -> end (x2,y2) direction!
+    if shape in ("arrow", "line"):
+        sx = _clamp_coord(a.get("x1") if a.get("x1") is not None else a.get("x"))
+        sy = _clamp_coord(a.get("y1") if a.get("y1") is not None else a.get("y"))
+        ex = _clamp_coord(a.get("x2"))
+        ey = _clamp_coord(a.get("y2"))
+        if sx is None or sy is None or ex is None or ey is None:
+            return None
+        return {
+            "type": "annotate",
+            "x": (sx + ex) // 2,
+            "y": (sy + ey) // 2,
+            "x1": sx,
+            "y1": sy,
+            "x2": ex,
+            "y2": ey,
+            "bbox": [min(sx, ex), min(sy, ey), max(sx, ex), max(sy, ey)],
+            "shape": shape,
+            "kind": shape,
+            "color": color,
+            "fill": fill,
+            "stroke_width": stroke_w,
+            "label": label,
+            "duration_ms": dur,
+        }
+
+    # 3. Bounded or centered shapes (`circle`, `ellipse`, `rect`, `star`, `heart`, `check`, `cross`, `text`)
+    bbox = _extract_bbox(a)
+    if bbox is None and all(a.get(k) is not None for k in ("x1", "y1", "x2", "y2")):
+        c1, c2 = _clamp_coord(a.get("x1")), _clamp_coord(a.get("x2"))
+        r1, r2 = _clamp_coord(a.get("y1")), _clamp_coord(a.get("y2"))
+        if None not in (c1, c2, r1, r2) and c1 != c2 and r1 != r2:
+            bbox = [min(c1, c2), min(r1, r2), max(c1, c2), max(r1, r2)]
+    cx = _clamp_coord(a.get("x"))
+    cy = _clamp_coord(a.get("y"))
+    if bbox is not None:
+        cx = (bbox[0] + bbox[2]) // 2
+        cy = (bbox[1] + bbox[3]) // 2
+    elif cx is None or cy is None:
+        return None
+    msg: dict[str, Any] = {
+        "type": "annotate",
+        "x": cx,
+        "y": cy,
+        "shape": shape,
+        "kind": shape,
+        "color": color,
+        "fill": fill,
+        "stroke_width": stroke_w,
+        "label": label,
+        "duration_ms": dur,
+    }
+    if bbox is not None:
+        msg["bbox"] = bbox
+        msg["x1"], msg["y1"], msg["x2"], msg["y2"] = bbox
+    return msg
 
 
 def _extract_bbox(a: dict[str, Any]) -> list[int] | None:
@@ -1062,7 +1208,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.5",
+            "version": "5.6.6",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -2073,7 +2219,7 @@ class NativeSkydiveSession:
 
             # ANTI-FAKE-EXPLAIN GUARD: If user asked to explain/summarize and we are finishing (or have no real text),
             # GUARANTEE a real 80-180 char screen-grounded callout card instead of lazy "已为你讲解"!
-            exec_preview = [a for a in actions if str(a.get("act", "")).lower() not in ("annotate", "callout")]
+            exec_preview = [a for a in actions if str(a.get("act", "")).lower() not in ("annotate", "draw", "callout")]
             has_callout = any(str(a.get("act", "")).lower() == "callout" for a in actions)
             if _is_explain_request(user_text) and (done or not exec_preview or (has_callout)):
                 best_co = next((a for a in actions if str(a.get("act", "")).lower() == "callout"), None)
@@ -2131,22 +2277,12 @@ class NativeSkydiveSession:
                     if bbox:
                         msg_co["bbox"] = bbox
                     await self.send_json(msg_co)
-                elif act_k == "annotate":
+                elif act_k in _DRAW_ACTS:
                     if not allow_circle_annotations:
-                        continue  # Avoid weird stray circles right before typing/clicking!
-                    if not (bbox or has_xy):
-                        continue
-                    msg_ann: dict[str, Any] = {
-                        "type": "annotate",
-                        "x": cx,
-                        "y": cy,
-                        "label": str(a.get("label") or "")[:44],
-                        "kind": "circle",
-                        "duration_ms": 3800,
-                    }
-                    if bbox:
-                        msg_ann["bbox"] = bbox
-                    await self.send_json(msg_ann)
+                        continue  # Avoid weird stray marks right before typing/clicking!
+                    msg_ann = _build_annotate_message(a, default_duration_ms=10000 if act_k == "draw" or a.get("shape") else 3800)
+                    if msg_ann is not None:
+                        await self.send_json(msg_ann)
                 elif act_k in ("click", "double_click", "right_click"):
                     if has_xy:
                         await self.send_json(
@@ -2172,7 +2308,7 @@ class NativeSkydiveSession:
                         }
                     )
 
-            exec_actions = [a for a in actions if str(a.get("act", "")).lower() not in ("annotate", "callout")]
+            exec_actions = [a for a in actions if str(a.get("act", "")).lower() not in ("annotate", "draw", "callout")]
             exec_actions = sanitize_click_text_actions(exec_actions)
             exec_actions, close_guard_note = sanitize_close_actions(exec_actions, user_text)
             if close_guard_note:
@@ -2350,7 +2486,7 @@ class NativeSkydiveSession:
                         continue
                     await self.speak(turn_id, str(res.get("error") or "操作已暂停。"))
                     return
-                if act_types - {"wait", "callout", "annotate", "recall_memory", "bg_subtask"}:
+                if act_types - {"wait", "callout", "annotate", "draw", "recall_memory", "bg_subtask"}:
                     self.desktop.remember(user_text, self.win_ctx)
                 if "open_app" in act_types and app:
                     launched = True
@@ -2752,19 +2888,14 @@ class NativeSkydiveSession:
         body_txt = explain_txt if len(explain_txt) >= len(co_raw) else co_raw
         if not body_txt:
             body_txt = speak_txt
-        marks = [a for a in actions if a.get("act") == "annotate" and (_extract_bbox(a) is not None or {"x", "y"} <= a.keys())]
+        marks = [a for a in actions if str(a.get("act", "")).lower() in _DRAW_ACTS]
+        emitted_marks = 0
         for a in marks:
-            mb = _extract_bbox(a)
-            mx = int(round((mb[0] + mb[2]) / 2)) if mb else int(a["x"])
-            my = int(round((mb[1] + mb[3]) / 2)) if mb else int(a["y"])
-            m_ann: dict[str, Any] = {
-                "type": "annotate", "x": mx, "y": my, "kind": "circle",
-                "label": str(a.get("label", ""))[:44], "duration_ms": 3800,
-            }
-            if mb:
-                m_ann["bbox"] = mb
-            await self.send_json(m_ann)
-        if not marks and _is_explain_request(user_text) and _is_lazy_meta_text(body_txt):
+            m_ann = _build_annotate_message(a, default_duration_ms=10000 if a.get("act") == "draw" or a.get("shape") else 3800)
+            if m_ann is not None:
+                await self.send_json(m_ann)
+                emitted_marks += 1
+        if not emitted_marks and _is_explain_request(user_text) and _is_lazy_meta_text(body_txt):
             real_exp = await _generate_real_screen_explanation(frame_b64, user_text, str(ctx.get("foreground_title", "")))
             if real_exp:
                 body_txt = real_exp
@@ -3349,7 +3480,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.5",
+            "version": "5.6.6",
             "active_sessions": len(_native_sessions),
             "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,

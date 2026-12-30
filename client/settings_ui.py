@@ -16,11 +16,13 @@ from PyQt5 import QtCore, QtWidgets
 if __package__:
     from .env_config import (
         DEFAULT_ENV_PATH,
+        DEFAULT_VALUES,
         GATEWAY_ONLY_KEYS,
         PRESETS,
         ProbeStatus,
         detect_preset,
         generate_random_token,
+        is_local_host,
         load_effective_settings,
         normalize_server_url,
         probe_connections,
@@ -31,11 +33,13 @@ if __package__:
 else:
     from env_config import (
         DEFAULT_ENV_PATH,
+        DEFAULT_VALUES,
         GATEWAY_ONLY_KEYS,
         PRESETS,
         ProbeStatus,
         detect_preset,
         generate_random_token,
+        is_local_host,
         load_effective_settings,
         normalize_server_url,
         probe_connections,
@@ -334,6 +338,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.tabs.setTabText(1, tr("set.tab_adv"))
         self.btn_probe.setText(tr("set.btn_probe"))
         self.btn_reload.setText(tr("set.btn_reload"))
+        self.btn_reset.setText(tr("set.btn_reset"))
         self.btn_cancel.setText(tr("set.btn_cancel"))
         self.btn_save.setText(tr("set.btn_save"))
         self._preset_box.setTitle(tr("set.grp_preset"))
@@ -429,6 +434,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.btn_probe.clicked.connect(self._run_probe)
         self.btn_reload = QtWidgets.QPushButton("↺ 重新读取 .env")
         self.btn_reload.clicked.connect(self.load_from_disk)
+        self.btn_reset = QtWidgets.QPushButton(tr("set.btn_reset"))
+        self.btn_reset.clicked.connect(self.restore_defaults)
         self.btn_cancel = QtWidgets.QPushButton("关闭")
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_save = QtWidgets.QPushButton("💾 校验并保存")
@@ -437,6 +444,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         footer.addWidget(self.btn_probe)
         footer.addWidget(self.btn_reload)
+        footer.addWidget(self.btn_reset)
         footer.addStretch(1)
         footer.addWidget(self.btn_cancel)
         footer.addWidget(self.btn_save)
@@ -791,8 +799,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.banner_title.setText(title)
         self.banner_detail.setText(detail)
 
-    def load_from_disk(self) -> None:
-        vals = load_effective_settings(self.env_path)
+    def _apply_values_to_widgets(self, vals: dict[str, str]) -> str:
         preset = detect_preset(vals)
         if preset in self._preset_buttons:
             self._preset_buttons[preset].setChecked(True)
@@ -838,11 +845,36 @@ class SettingsDialog(QtWidgets.QDialog):
         self.chk_show_intro.setChecked(vals.get("QWENDIVE_SHOW_SCREEN_INTRO", "0") == "1")
         self.chk_auto_update.setChecked(vals.get("QWENDIVE_AUTO_UPDATE", "1") != "0")
         self._sync_thinking_controls()
+        return preset
 
+    def load_from_disk(self) -> None:
+        vals = load_effective_settings(self.env_path)
+        preset = self._apply_values_to_widgets(vals)
         if self.env_path.is_file():
             self._set_banner("info", "已读取当前 .env 配置", f"当前模式：{PRESETS[preset]['title']}。修改后点击「校验并保存」即可生效。")
         else:
             self._set_banner("warn", "尚未创建 .env 文件", "选择一个上方模式并填入参数后点击「校验并保存」，程序会自动为你生成标准 .env。")
+
+    def restore_defaults(self, *, keep_remote_beta: bool = True) -> None:
+        """Reset all editable form controls back to factory DEFAULT_VALUES (not saved until user clicks Save)."""
+        from urllib.parse import urlsplit
+
+        defaults = dict(DEFAULT_VALUES)
+        cur_srv = self.ed_server.text().strip()
+        cur_tok = self.ed_token.text().strip()
+        srv_host = (urlsplit(cur_srv).hostname or "").lower()
+        preserved_remote = False
+        if keep_remote_beta and cur_srv and srv_host and srv_host not in ("localhost", "127.0.0.1", "::1", "0.0.0.0") and "your_server_host" not in srv_host:
+            defaults["QWENDIVE_SERVER"] = cur_srv
+            if cur_tok:
+                defaults["QWENDIVE_TOKEN"] = cur_tok
+            preserved_remote = True
+        self._apply_values_to_widgets(defaults)
+        self._set_banner(
+            "warn",
+            tr("set.reset_banner_t"),
+            tr("set.reset_banner_d" if preserved_remote else "set.reset_banner_d_all"),
+        )
 
     def apply_preset(self, preset_key: str) -> None:
         preset = PRESETS.get(preset_key)

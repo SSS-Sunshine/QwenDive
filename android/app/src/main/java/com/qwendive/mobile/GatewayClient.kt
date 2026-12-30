@@ -67,7 +67,20 @@ interface GatewayEventSink {
     fun onApprovalClosed()
     fun onTakeOverRequest(reason: String)
     fun onTakeOverClosed()
-    fun onAnnotate(x1: Float, y1: Float, x2: Float, y2: Float, label: String, kind: String, durationMs: Long)
+    fun onAnnotate(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        label: String,
+        kind: String,
+        durationMs: Long,
+        colorHex: String = "",
+        fill: Boolean = false,
+        closed: Boolean = false,
+        strokeWidth: Float = 6f,
+        points: List<Pair<Float, Float>> = emptyList(),
+    )
     fun onCallout(x1: Float, y1: Float, x2: Float, y2: Float, title: String, text: String, circle: Boolean, durationMs: Long)
     fun onSpeakText(text: String)
 }
@@ -350,8 +363,26 @@ class GatewayClient(
                 val y1 = data.optDouble("y1", data.optDouble("y", 500.0) - 35.0).toFloat()
                 val x2 = data.optDouble("x2", data.optDouble("x", 500.0) + 35.0).toFloat()
                 val y2 = data.optDouble("y2", data.optDouble("y", 500.0) + 35.0).toFloat()
-                val kind = data.optString("kind", "circle")
-                sink.onAnnotate(x1, y1, x2, y2, data.optString("label", ""), kind, data.optLong("duration_ms", 2000L))
+                val kind = data.optString("shape", "").ifEmpty { data.optString("kind", "circle") }
+                val pts = ArrayList<Pair<Float, Float>>()
+                val rawPts = data.optJSONArray("points")
+                if (rawPts != null) {
+                    for (i in 0 until rawPts.length().coerceAtMost(64)) {
+                        val p = rawPts.optJSONArray(i) ?: continue
+                        if (p.length() >= 2) pts.add(Pair(p.optDouble(0).toFloat(), p.optDouble(1).toFloat()))
+                    }
+                }
+                sink.onAnnotate(
+                    x1, y1, x2, y2,
+                    data.optString("label", ""),
+                    kind,
+                    data.optLong("duration_ms", 10_000L),
+                    data.optString("color", ""),
+                    data.optBoolean("fill", false),
+                    data.optBoolean("closed", false),
+                    data.optDouble("stroke_width", 6.0).toFloat(),
+                    pts,
+                )
             }
 
             "callout" -> {

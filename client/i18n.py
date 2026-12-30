@@ -204,8 +204,18 @@ STRINGS: dict[str, tuple[str, str]] = {
     "set.banner_ready_d": ("提示：修改网关/模型配置保存后，若本机网关正在运行请重启网关使其加载新参数。", "Tip: restart the local gateway after changing server/model keys."),
     "set.btn_probe": ("🔍 测试连接", "🔍 Test Connection"),
     "set.btn_reload": ("↺ 重新读取 .env", "↺ Reload .env"),
+    "set.btn_reset": ("🧹 恢复默认设置", "🧹 Restore Defaults"),
     "set.btn_cancel": ("关闭", "Close"),
     "set.btn_save": ("💾 校验并保存", "💾 Validate && Save"),
+    "set.reset_banner_t": ("已恢复默认参数（尚未写入 .env）", "Defaults restored in form (not saved yet)"),
+    "set.reset_banner_d": (
+        "已保留当前托管网关地址与体验码（防止误清断连），其余模型/思考/ASR/防断句/并发与诊断项均已恢复推荐默认值；点击「校验并保存」即可生效。",
+        "Kept your active remote gateway URL & invite code so you stay connected; all other model, reasoning, ASR, coalescing, lane & diagnostic options are reset. Click 'Validate & Save' to apply.",
+    ),
+    "set.reset_banner_d_all": (
+        "全部配置项已恢复出厂默认值；点击「校验并保存」即可写入 .env。",
+        "All fields have been restored to factory defaults; click 'Validate & Save' to write .env.",
+    ),
     "set.grp_preset": ("1. 一键选择使用模式（自动填充推荐模板）", "1. Quick Mode Preset"),
     "set.preset_dash": ("☁️ 阿里百炼（零显卡）\nqwen3.8-flash / vl-plus", "☁️ DashScope Cloud (0 GPU)\nqwen3.8-flash / vl-plus"),
     "set.preset_openai": ("🌐 OpenAI 兼容 API\n自定义云端视觉接口", "🌐 OpenAI-Compatible API\nCustom Vision Endpoint"),

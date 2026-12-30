@@ -316,7 +316,12 @@ class MainActivity : AppCompatActivity() {
             override fun onApprovalClosed() = Unit
             override fun onTakeOverRequest(reason: String) = Unit
             override fun onTakeOverClosed() = Unit
-            override fun onAnnotate(x1: Float, y1: Float, x2: Float, y2: Float, label: String, kind: String, durationMs: Long) = Unit
+            override fun onAnnotate(
+                x1: Float, y1: Float, x2: Float, y2: Float,
+                label: String, kind: String, durationMs: Long,
+                colorHex: String, fill: Boolean, closed: Boolean,
+                strokeWidth: Float, points: List<Pair<Float, Float>>,
+            ) = Unit
             override fun onCallout(x1: Float, y1: Float, x2: Float, y2: Float, title: String, text: String, circle: Boolean, durationMs: Long) = Unit
             override fun onSpeakText(text: String) = Unit
         })

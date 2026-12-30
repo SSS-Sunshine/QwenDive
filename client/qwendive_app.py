@@ -1565,6 +1565,108 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         )
         p.drawPath(path)
 
+    _NAMED_COLORS: dict[str, tuple[int, int, int]] = {
+        "cyan": (56, 189, 248),
+        "sky": (56, 189, 248),
+        "blue": (59, 130, 246),
+        "yellow": (250, 204, 21),
+        "gold": (250, 204, 21),
+        "amber": (245, 158, 11),
+        "red": (239, 68, 68),
+        "coral": (239, 68, 68),
+        "green": (74, 222, 128),
+        "emerald": (52, 211, 153),
+        "pink": (244, 114, 182),
+        "purple": (168, 85, 247),
+        "violet": (167, 139, 250),
+        "white": (248, 250, 252),
+        "orange": (251, 146, 60),
+    }
+
+    _SHAPE_DEFAULT_RGB: dict[str, tuple[int, int, int]] = {
+        "arrow": (56, 189, 248),
+        "line": (56, 189, 248),
+        "polyline": (56, 189, 248),
+        "polygon": (56, 189, 248),
+        "star": (250, 204, 21),
+        "heart": (244, 114, 182),
+        "check": (74, 222, 128),
+        "text": (248, 250, 252),
+        "rect": (56, 189, 248),
+        "circle": (239, 68, 68),
+        "ellipse": (239, 68, 68),
+        "cross": (239, 68, 68),
+        "click": (56, 189, 248),
+    }
+
+    @classmethod
+    def _resolve_color(cls, raw_color: str, shape: str, alpha: int = 240) -> QtGui.QColor:
+        c = (raw_color or "").strip().lower()
+        if c.startswith("#") and len(c) in (4, 7):
+            q = QtGui.QColor(c)
+            if q.isValid():
+                q.setAlpha(max(0, min(255, alpha)))
+                return q
+        rgb = cls._NAMED_COLORS.get(c) or cls._SHAPE_DEFAULT_RGB.get(shape, (56, 189, 248))
+        return QtGui.QColor(rgb[0], rgb[1], rgb[2], max(0, min(255, alpha)))
+
+    @staticmethod
+    def _draw_glow_path(
+        p: QtGui.QPainter,
+        path: QtGui.QPainterPath,
+        col: QtGui.QColor,
+        stroke_w: float,
+        *,
+        fill: bool = False,
+        alpha_f: float = 1.0,
+    ) -> None:
+        if fill:
+            fcol = QtGui.QColor(col.red(), col.green(), col.blue(), int(78 * alpha_f))
+            p.setBrush(fcol)
+            p.setPen(QtCore.Qt.NoPen)
+            p.drawPath(path)
+        p.setBrush(QtCore.Qt.NoBrush)
+        # Soft outer glow halo so annotations pop vividly on both dark and white screens (Skydive style)
+        gcol = QtGui.QColor(col.red(), col.green(), col.blue(), int(82 * alpha_f))
+        p.setPen(QtGui.QPen(gcol, stroke_w * 2.35, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+        p.drawPath(path)
+        ccol = QtGui.QColor(col.red(), col.green(), col.blue(), int(244 * alpha_f))
+        p.setPen(QtGui.QPen(ccol, stroke_w, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+        p.drawPath(path)
+
+    @staticmethod
+    def _build_star_path(cx: float, cy: float, rx: float, ry: float, points_n: int = 5) -> QtGui.QPainterPath:
+        path = QtGui.QPainterPath()
+        inner_scale = 0.42
+        for i in range(points_n * 2):
+            ang = -math.pi / 2.0 + i * math.pi / points_n
+            scale = 1.0 if (i % 2 == 0) else inner_scale
+            px = cx + math.cos(ang) * rx * scale
+            py = cy + math.sin(ang) * ry * scale
+            if i == 0:
+                path.moveTo(px, py)
+            else:
+                path.lineTo(px, py)
+        path.closeSubpath()
+        return path
+
+    @staticmethod
+    def _build_heart_path(cx: float, cy: float, rx: float, ry: float) -> QtGui.QPainterPath:
+        path = QtGui.QPainterPath()
+        steps = 48
+        for i in range(steps + 1):
+            t = (i / steps) * 2.0 * math.pi
+            hx = 16.0 * (math.sin(t) ** 3) / 16.0
+            hy = -(13.0 * math.cos(t) - 5.0 * math.cos(2 * t) - 2.0 * math.cos(3 * t) - math.cos(4 * t)) / 16.0
+            px = cx + hx * rx
+            py = cy + hy * ry
+            if i == 0:
+                path.moveTo(px, py)
+            else:
+                path.lineTo(px, py)
+        path.closeSubpath()
+        return path
+
     def add_annotation(
         self,
         x_norm: int,
@@ -1573,23 +1675,51 @@ class QwenDiveOverlay(QtWidgets.QWidget):
         kind: str = "circle",
         duration_ms: int = 2800,
         bbox: Any = None,
+        extra: Any = None,
     ):
+        shape = str((extra or {}).get("shape") if isinstance(extra, dict) else "" or kind or "circle").strip().lower()
+        if shape == "clear":
+            self._items.clear()
+            self.update()
+            return
         now = time.perf_counter()
         nb = self._normalize_bbox(bbox)
         cx_f = (nb[0] + nb[2]) / 2.0 if nb else (max(0, min(1000, x_norm)) / 1000.0)
         cy_f = (nb[1] + nb[3]) / 2.0 if nb else (max(0, min(1000, y_norm)) / 1000.0)
+        meta = extra if isinstance(extra, dict) else {}
+        norm_pts: list[tuple[float, float]] = []
+        if isinstance(meta.get("points"), list):
+            for pt in meta["points"][:64]:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    try:
+                        norm_pts.append((max(0.0, min(1.0, float(pt[0]) / 1000.0)), max(0.0, min(1.0, float(pt[1]) / 1000.0))))
+                    except (TypeError, ValueError):
+                        pass
+        x1_f = max(0.0, min(1.0, float(meta["x1"]) / 1000.0)) if meta.get("x1") is not None else (nb[0] if nb else cx_f)
+        y1_f = max(0.0, min(1.0, float(meta["y1"]) / 1000.0)) if meta.get("y1") is not None else (nb[1] if nb else cy_f)
+        x2_f = max(0.0, min(1.0, float(meta["x2"]) / 1000.0)) if meta.get("x2") is not None else (nb[2] if nb else cx_f)
+        y2_f = max(0.0, min(1.0, float(meta["y2"]) / 1000.0)) if meta.get("y2") is not None else (nb[3] if nb else cy_f)
         self._items.append(
             {
                 "x": cx_f,
                 "y": cy_f,
+                "x1": x1_f,
+                "y1": y1_f,
+                "x2": x2_f,
+                "y2": y2_f,
                 "bbox": nb,
+                "points": norm_pts,
                 "label": label,
-                "kind": kind,
+                "kind": shape,
+                "color": str(meta.get("color") or ""),
+                "fill": bool(meta.get("fill", False)),
+                "closed": bool(meta.get("closed", shape == "polygon")),
+                "stroke_width": max(2.0, min(12.0, float(meta.get("stroke_width") or 3.8))),
                 "born": now,
-                "until": now + duration_ms / 1000.0,
+                "until": now + max(500, duration_ms) / 1000.0,
             }
         )
-        self._items = self._items[-5:]
+        self._items = self._items[-24:]
         self.update()
 
     def add_callout(
@@ -1700,54 +1830,157 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                         path.lineTo(px * w, py * h)
                     p.drawPath(path)
 
-        # 3. AI On-Screen Adaptive Coral Loop (fitted to bbox!) + Curved Blue Arrow + Subtle Click Ripples
+        # 3. Skydive-Grade General Vector Screen Annotations (circle, arrow, star, heart, rect, check, cross, text, polyline/polygon)
         now = time.perf_counter()
         for it in self._items:
             cx, cy = int(it["x"] * w), int(it["y"] * h)
             age = max(0.0, now - it["born"])
+            rem = max(0.0, it["until"] - now)
+            alpha_f = min(1.0, age / 0.14) * (min(1.0, rem / 0.55) if rem < 0.55 else 1.0)
+            reveal = min(1.0, age / 0.26)
             nb = it.get("bbox")
             if nb:
-                rx = max(24.0, min(w * 0.46, (nb[2] - nb[0]) * w * 0.56))
-                ry = max(16.0, min(h * 0.46, (nb[3] - nb[1]) * h * 0.58))
+                rx = max(18.0, min(w * 0.46, (nb[2] - nb[0]) * w * 0.54))
+                ry = max(14.0, min(h * 0.46, (nb[3] - nb[1]) * h * 0.56))
             else:
-                rx, ry = 46.0, 26.0
-            if it["kind"] == "circle":
-                self._draw_hand_circle(p, cx, cy, rx, ry, alpha_f=1.0, seed=0.7)
-                # Place curved blue arrow on whichever side has more room so it never clips off-screen
-                right_side = (cx + rx + 64) <= w - 12
-                sign = 1.0 if right_side else -1.0
-                ax0 = cx + sign * (rx + 54.0)
-                ay0 = max(40.0, cy - max(32.0, min(64.0, ry * 0.6)))
-                ax1 = cx + sign * (rx + 6.0)
-                ay1 = cy - 6.0
-                ap = QtGui.QPainterPath(QtCore.QPointF(ax0, ay0))
-                ap.quadTo(QtCore.QPointF(cx + sign * (rx + 36.0), ay0 + 4.0), QtCore.QPointF(ax1, ay1))
-                p.setPen(QtGui.QPen(QtGui.QColor(59, 130, 246, 235), 2.5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
-                p.drawPath(ap)
-                p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 10.0, ay1 - 7.0))
-                p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 11.0, ay1 + 4.0))
-            else:
+                rx, ry = 42.0, 28.0
+            kind = str(it.get("kind", "circle")).lower()
+            sw_px = float(it.get("stroke_width", 3.8))
+            col = self._resolve_color(str(it.get("color", "")), kind)
+            want_fill = bool(it.get("fill", False))
+            lbl = str(it.get("label") or "").strip()
+            label_handled = False
+
+            if kind == "click":
                 prog = min(1.0, age / 0.55)
                 rad = int(12 + 26 * prog)
                 a_fade = int(220 * (1.0 - prog * 0.7))
                 p.setBrush(QtCore.Qt.NoBrush)
                 p.setPen(QtGui.QPen(QtGui.QColor(56, 189, 248, a_fade), 2.6))
                 p.drawEllipse(QtCore.QPoint(cx, cy), rad, rad)
+            elif kind in ("circle", "ellipse"):
+                if not it.get("color") and kind == "circle":
+                    self._draw_hand_circle(p, cx, cy, rx, ry, alpha_f=alpha_f, seed=0.7)
+                    right_side = (cx + rx + 64) <= w - 12
+                    sign = 1.0 if right_side else -1.0
+                    ax0 = cx + sign * (rx + 54.0)
+                    ay0 = max(40.0, cy - max(32.0, min(64.0, ry * 0.6)))
+                    ax1 = cx + sign * (rx + 6.0)
+                    ay1 = cy - 6.0
+                    ap = QtGui.QPainterPath(QtCore.QPointF(ax0, ay0))
+                    ap.quadTo(QtCore.QPointF(cx + sign * (rx + 36.0), ay0 + 4.0), QtCore.QPointF(ax1, ay1))
+                    p.setPen(QtGui.QPen(QtGui.QColor(59, 130, 246, int(235 * alpha_f)), 2.5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
+                    p.drawPath(ap)
+                    p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 10.0, ay1 - 7.0))
+                    p.drawLine(QtCore.QPointF(ax1, ay1), QtCore.QPointF(ax1 + sign * 11.0, ay1 + 4.0))
+                else:
+                    ep = QtGui.QPainterPath()
+                    ep.addEllipse(QtCore.QRectF(cx - rx, cy - ry, rx * 2.0, ry * 2.0))
+                    self._draw_glow_path(p, ep, col, sw_px, fill=want_fill, alpha_f=alpha_f)
+            elif kind == "rect":
+                rp = QtGui.QPainterPath()
+                if nb:
+                    rp.addRoundedRect(QtCore.QRectF(nb[0] * w, nb[1] * h, (nb[2] - nb[0]) * w, (nb[3] - nb[1]) * h), 10.0, 10.0)
+                else:
+                    rp.addRoundedRect(QtCore.QRectF(cx - rx, cy - ry, rx * 2.0, ry * 2.0), 10.0, 10.0)
+                self._draw_glow_path(p, rp, col, sw_px, fill=want_fill, alpha_f=alpha_f)
+            elif kind in ("arrow", "line"):
+                sx, sy = float(it.get("x1", it["x"])) * w, float(it.get("y1", it["y"])) * h
+                ex, ey = float(it.get("x2", it["x"])) * w, float(it.get("y2", it["y"])) * h
+                cur_ex = sx + (ex - sx) * reveal
+                cur_ey = sy + (ey - sy) * reveal
+                lp = QtGui.QPainterPath(QtCore.QPointF(sx, sy))
+                lp.lineTo(QtCore.QPointF(cur_ex, cur_ey))
+                if kind == "arrow" and reveal >= 0.45:
+                    ang = math.atan2(ey - sy, ex - sx)
+                    head_len = max(16.0, min(32.0, math.hypot(ex - sx, ey - sy) * 0.16))
+                    wing = math.radians(28.0)
+                    lp.moveTo(QtCore.QPointF(cur_ex, cur_ey))
+                    lp.lineTo(QtCore.QPointF(cur_ex - head_len * math.cos(ang - wing), cur_ey - head_len * math.sin(ang - wing)))
+                    lp.moveTo(QtCore.QPointF(cur_ex, cur_ey))
+                    lp.lineTo(QtCore.QPointF(cur_ex - head_len * math.cos(ang + wing), cur_ey - head_len * math.sin(ang + wing)))
+                self._draw_glow_path(p, lp, col, sw_px, fill=False, alpha_f=alpha_f)
+                # Place floating label cleanly beside arrow tail (Skydive "你 ──→" style!)
+                if lbl:
+                    font = QtGui.QFont("Microsoft YaHei UI", 14, QtGui.QFont.Bold)
+                    p.setFont(font)
+                    fm = QtGui.QFontMetrics(font)
+                    tw = fm.horizontalAdvance(lbl)
+                    th = fm.height()
+                    dx_dir = ex - sx
+                    dy_dir = ey - sy
+                    dist = max(1.0, math.hypot(dx_dir, dy_dir))
+                    ox = sx - (dx_dir / dist) * (tw * 0.55 + 14.0)
+                    oy = sy - (dy_dir / dist) * (th * 0.45 + 10.0)
+                    tx_l = max(16, min(w - tw - 16, int(ox - tw / 2.0)))
+                    ty_l = max(16, min(h - th - 16, int(oy - th / 2.0)))
+                    # Subtle dark outline + vivid color text
+                    p.setPen(QtGui.QColor(8, 12, 22, int(210 * alpha_f)))
+                    for dxx, dyy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        p.drawText(tx_l + dxx, ty_l + fm.ascent() + dyy, lbl)
+                    p.setPen(QtGui.QColor(col.red(), col.green(), col.blue(), int(250 * alpha_f)))
+                    p.drawText(tx_l, ty_l + fm.ascent(), lbl)
+                    label_handled = True
+            elif kind == "star":
+                sr = max(16.0, min(rx, ry)) if nb else 28.0
+                sp = self._build_star_path(cx, cy, sr, sr)
+                self._draw_glow_path(p, sp, col, max(2.6, sw_px * 0.9), fill=True if it.get("fill") else True, alpha_f=alpha_f)
+            elif kind == "heart":
+                hr = max(16.0, min(rx, ry)) if nb else 28.0
+                hp = self._build_heart_path(cx, cy, hr, hr)
+                self._draw_glow_path(p, hp, col, max(2.6, sw_px * 0.9), fill=want_fill, alpha_f=alpha_f)
+            elif kind == "check":
+                r_c = max(16.0, min(rx, ry)) if nb else 26.0
+                cp = QtGui.QPainterPath(QtCore.QPointF(cx - r_c * 0.75, cy + r_c * 0.05))
+                cp.lineTo(QtCore.QPointF(cx - r_c * 0.15, cy + r_c * 0.65))
+                cp.lineTo(QtCore.QPointF(cx + r_c * 0.85, cy - r_c * 0.60))
+                self._draw_glow_path(p, cp, col, max(3.5, sw_px), fill=False, alpha_f=alpha_f)
+            elif kind == "cross":
+                r_x = max(14.0, min(rx, ry)) if nb else 24.0
+                xp = QtGui.QPainterPath(QtCore.QPointF(cx - r_x, cy - r_x))
+                xp.lineTo(QtCore.QPointF(cx + r_x, cy + r_x))
+                xp.moveTo(QtCore.QPointF(cx + r_x, cy - r_x))
+                xp.lineTo(QtCore.QPointF(cx - r_x, cy + r_x))
+                self._draw_glow_path(p, xp, col, max(3.5, sw_px), fill=False, alpha_f=alpha_f)
+            elif kind == "text":
+                txt_disp = lbl or "✦"
+                font = QtGui.QFont("Microsoft YaHei UI", 14, QtGui.QFont.Bold)
+                p.setFont(font)
+                fm = QtGui.QFontMetrics(font)
+                tw = fm.horizontalAdvance(txt_disp) + 22
+                th = fm.height() + 12
+                lx = max(16, min(w - tw - 16, cx - tw // 2))
+                ly = max(16, min(h - th - 16, cy - th // 2))
+                p.setBrush(QtGui.QColor(11, 15, 25, int(218 * alpha_f)))
+                p.setPen(QtGui.QPen(QtGui.QColor(col.red(), col.green(), col.blue(), int(185 * alpha_f)), 1.6))
+                p.drawRoundedRect(lx, ly, tw, th, 10, 10)
+                p.setPen(QtGui.QColor(col.red(), col.green(), col.blue(), int(250 * alpha_f)))
+                p.drawText(QtCore.QRect(lx, ly, tw, th), QtCore.Qt.AlignCenter, txt_disp)
+                label_handled = True
+            elif kind in ("polyline", "polygon"):
+                pts = it.get("points") or []
+                if len(pts) >= 2:
+                    n_show = max(2, int(round(len(pts) * reveal)))
+                    pp = QtGui.QPainterPath(QtCore.QPointF(pts[0][0] * w, pts[0][1] * h))
+                    for k_idx in range(1, n_show):
+                        pp.lineTo(QtCore.QPointF(pts[k_idx][0] * w, pts[k_idx][1] * h))
+                    if it.get("closed") and n_show == len(pts):
+                        pp.closeSubpath()
+                    self._draw_glow_path(p, pp, col, sw_px, fill=want_fill and bool(it.get("closed")), alpha_f=alpha_f)
 
-            lbl = it["label"]
-            if lbl:
+            if lbl and not label_handled:
                 font = QtGui.QFont("Microsoft YaHei UI", 9, QtGui.QFont.DemiBold)
                 p.setFont(font)
                 fm = QtGui.QFontMetrics(font)
                 tw = fm.horizontalAdvance(lbl) + 18
                 th = 24
                 lx = min(w - tw - 18, max(18, int(cx - tw // 2)))
-                ly_below = int(cy + (ry + 12 if it["kind"] == "circle" else 30))
+                ly_below = int(cy + (ry + 12 if kind != "click" else 30))
                 ly = ly_below if (ly_below + th <= h - 18) else max(18, int(cy - ry - th - 12))
-                p.setBrush(QtGui.QColor(12, 12, 16, 224))
-                p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 42), 1.0))
+                p.setBrush(QtGui.QColor(12, 12, 16, int(224 * alpha_f)))
+                p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, int(42 * alpha_f)), 1.0))
                 p.drawRoundedRect(lx, ly, tw, th, 8, 8)
-                p.setPen(QtGui.QColor(248, 250, 252))
+                p.setPen(QtGui.QColor(248, 250, 252, int(255 * alpha_f)))
                 p.drawText(QtCore.QRect(lx, ly, tw, th), QtCore.Qt.AlignCenter, lbl)
 
         # 4. Anywhere-on-Screen Contextual Floating Callout Cards (beside dynamic bbox, auto-avoiding edges!)
@@ -2007,7 +2240,7 @@ class QwenDiveWorker(QtCore.QObject):
     sig_caption = QtCore.pyqtSignal(str)
     sig_partial = QtCore.pyqtSignal(str)
     sig_log = QtCore.pyqtSignal(str)
-    sig_annotate = QtCore.pyqtSignal(int, int, str, str, int, object)
+    sig_annotate = QtCore.pyqtSignal(int, int, str, str, int, object, object)
     sig_callout = QtCore.pyqtSignal(int, int, str, str, bool, int, str, bool, object)
     sig_lanes = QtCore.pyqtSignal(int, int, object)
     sig_approval = QtCore.pyqtSignal(str)
@@ -3026,9 +3259,14 @@ class QwenDiveWorker(QtCore.QObject):
                                     int(msg.get("x", 500)),
                                     int(msg.get("y", 500)),
                                     str(msg.get("label", "")),
-                                    str(msg.get("kind", "circle")),
+                                    str(msg.get("shape") or msg.get("kind") or "circle"),
                                     int(msg.get("duration_ms", 2800)),
                                     msg.get("bbox"),
+                                    {
+                                        k: msg.get(k)
+                                        for k in ("shape", "color", "fill", "closed", "stroke_width", "points", "x1", "y1", "x2", "y2")
+                                        if msg.get(k) is not None
+                                    },
                                 )
                             elif mtype in ("callout", "callout_stream"):
                                 is_stream = (mtype == "callout_stream") or bool(msg.get("streaming", False))
