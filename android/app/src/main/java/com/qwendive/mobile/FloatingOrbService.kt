@@ -27,8 +27,7 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 
 /**
- * Foreground overlay service providing QwenDive's signature floating orb, compact dark status pill,
- * red-circle/callout overlay canvas, Approval bar, and GLM-Phone Manual Takeover Resume bar.
+ * Foreground overlay service providing QwenDive's compact dark floating status pill and overlay canvas.
  */
 class FloatingOrbService : Service(), GatewayEventSink {
 
@@ -38,10 +37,6 @@ class FloatingOrbService : Service(), GatewayEventSink {
     private lateinit var lblStatus: TextView
     private lateinit var btnMic: Button
     private lateinit var btnStop: Button
-    private lateinit var approvalRow: LinearLayout
-    private lateinit var lblApproval: TextView
-    private lateinit var takeoverRow: LinearLayout
-    private lateinit var lblTakeover: TextView
     private lateinit var quickInputRow: LinearLayout
     private lateinit var edQuickCmd: EditText
 
@@ -264,85 +259,6 @@ class FloatingOrbService : Service(), GatewayEventSink {
         quickInputRow.addView(btnSend, LinearLayout.LayoutParams(96, 88))
         pillRoot.addView(quickInputRow)
 
-        // Sensitive action Approval row
-        approvalRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            setPadding(0, 12, 0, 0)
-        }
-        lblApproval = TextView(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            setTextColor(Color.parseColor("#E59838"))
-            textSize = UiTokens.SIZE_UI
-        }
-        val btnAppOk = Button(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            textSize = UiTokens.SIZE_UI
-            text = I18n.tr(this@FloatingOrbService, "pill.approve")
-            setBackgroundResource(R.drawable.bg_btn_primary_rect)
-            setTextColor(Color.WHITE)
-            setOnClickListener {
-                approvalRow.visibility = View.GONE
-                gateway.sendApprovalDecision(true)
-            }
-        }
-        val btnAppNo = Button(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            textSize = UiTokens.SIZE_UI
-            text = I18n.tr(this@FloatingOrbService, "pill.reject")
-            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
-            setTextColor(Color.parseColor("#ECECEC"))
-            setOnClickListener {
-                approvalRow.visibility = View.GONE
-                gateway.sendApprovalDecision(false)
-            }
-        }
-        approvalRow.addView(lblApproval, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        approvalRow.addView(btnAppOk)
-        approvalRow.addView(btnAppNo)
-        pillRoot.addView(approvalRow)
-
-        // GLM-Phone Manual Takeover Checkpoint row (Login / Payment / OTP / CAPTCHA)
-        takeoverRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(0, 12, 0, 0)
-        }
-        lblTakeover = TextView(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            setTextColor(Color.parseColor("#ECECEC"))
-            textSize = UiTokens.SIZE_UI
-        }
-        val toBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnResume = Button(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            textSize = UiTokens.SIZE_UI
-            text = I18n.tr(this@FloatingOrbService, "pill.resume")
-            setBackgroundResource(R.drawable.bg_btn_primary_white)
-            setTextColor(Color.WHITE)
-            setOnClickListener {
-                takeoverRow.visibility = View.GONE
-                gateway.sendTakeOverDone(true)
-            }
-        }
-        val btnCancelTo = Button(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            textSize = UiTokens.SIZE_UI
-            text = I18n.tr(this@FloatingOrbService, "pill.cancel")
-            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
-            setTextColor(Color.parseColor("#ECECEC"))
-            setOnClickListener {
-                takeoverRow.visibility = View.GONE
-                gateway.sendTakeOverDone(false)
-            }
-        }
-        toBtns.addView(btnResume, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        toBtns.addView(btnCancelTo)
-        takeoverRow.addView(lblTakeover)
-        takeoverRow.addView(toBtns)
-        pillRoot.addView(takeoverRow)
-
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -421,28 +337,6 @@ class FloatingOrbService : Service(), GatewayEventSink {
 
     override fun onStatusCaption(state: String, caption: String) {
         updateCaption(caption.ifEmpty { state })
-    }
-
-    override fun onApprovalRequest(summary: String, sensitive: Boolean) {
-        mainHandler.post {
-            lblApproval.text = "⚠️ $summary"
-            approvalRow.visibility = View.VISIBLE
-        }
-    }
-
-    override fun onApprovalClosed() {
-        mainHandler.post { approvalRow.visibility = View.GONE }
-    }
-
-    override fun onTakeOverRequest(reason: String) {
-        mainHandler.post {
-            lblTakeover.text = "✋ ${I18n.tr(this, "pill.takeover")}: $reason"
-            takeoverRow.visibility = View.VISIBLE
-        }
-    }
-
-    override fun onTakeOverClosed() {
-        mainHandler.post { takeoverRow.visibility = View.GONE }
     }
 
     override fun onAnnotate(

@@ -30,7 +30,7 @@ class UIPIInputTests(unittest.TestCase):
             )
         self.assertFalse(res["ok"])
         self.assertTrue(res.get("uipi_blocked"))
-        self.assertIn("管理员权限", res.get("error", ""))
+        self.assertIn("高完整性级别", res.get("error", ""))
         move.assert_not_called()
         send_mouse.assert_not_called()
 

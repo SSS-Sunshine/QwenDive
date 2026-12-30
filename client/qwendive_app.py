@@ -463,7 +463,7 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
             if _activate_hwnd(hwnd):
                 return True, desc
         if is_uipi_blocked(last_hwnd):
-            return False, "目标窗口以管理员权限运行，请点托盘「以管理员身份重启」后再切换"
+            return False, "当前前台窗口受系统保护，无法直接切换"
         return False, "窗口未切换到前台"
     except Exception as e:
         return False, f"切换窗口失败:{e}"
@@ -892,7 +892,7 @@ def _execute(
                     return {
                         "ok": False,
                         "uipi_blocked": True,
-                        "error": "当前目标窗口以管理员权限运行，普通权限客户端的点击和按键会被 Windows 系统隔离拦截。请在右下角托盘菜单点「以管理员身份重启」后重试。",
+                        "error": "当前目标窗口受系统保护（高完整性级别），Windows 会拦截普通进程的输入注入。",
                     }
                 # Hard OS Safety Guard: NEVER click/confirm inside Windows "Shut Down Windows / 关闭 Windows" dialog!
                 if IS_WIN and is_shutdown_dialog_hwnd(tgt_hwnd, user32):
@@ -1049,7 +1049,7 @@ def _execute(
                     return {
                         "ok": False,
                         "uipi_blocked": True,
-                        "error": "当前目标窗口以管理员权限运行，普通权限客户端的点击和按键会被 Windows 系统隔离拦截。请在右下角托盘菜单点「以管理员身份重启」后重试。",
+                        "error": "当前目标窗口受系统保护（高完整性级别），Windows 会拦截普通进程的输入注入。",
                     }
                 move_cursor_smooth(tx, ty)
                 btn_kind = "right" if a.get("right") else "left"
@@ -3799,20 +3799,6 @@ class _CodexTopStatusBar(QtWidgets.QFrame):
         lay.addWidget(self.pill_lanes)
 
         self.btn_admin_pill: QtWidgets.QPushButton | None = None
-        if IS_WIN:
-            if is_client_admin():
-                self.btn_admin_pill = QtWidgets.QPushButton(f"🛡️ {tr('console.bar_admin')}")
-                self.btn_admin_pill.setObjectName("TopAdminOkChip")
-                self.btn_admin_pill.setEnabled(False)
-            else:
-                self.btn_admin_pill = QtWidgets.QPushButton(f"🛡️ {tr('console.bar_elevate')}")
-                self.btn_admin_pill.setObjectName("TopAdminWarnChip")
-                self.btn_admin_pill.setCursor(QtCore.Qt.PointingHandCursor)
-                if on_relaunch_admin is not None:
-                    self.btn_admin_pill.clicked.connect(on_relaunch_admin)
-            # Keep top bar minimalist: admin relaunch lives in tray menu (hidden on home bar by default)
-            self.btn_admin_pill.hide()
-            lay.addWidget(self.btn_admin_pill)
 
         lay.addStretch(1)
 
@@ -4325,14 +4311,6 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.btn_draw.clicked.connect(on_toggle_draw)
         side_lay.addWidget(self.btn_draw)
 
-        self.btn_annotate = QtWidgets.QPushButton(tr("console.btn_annotate_off"))
-        self.btn_annotate.setObjectName("SideNavBtn")
-        self.btn_annotate.setCursor(QtCore.Qt.PointingHandCursor)
-        if on_toggle_annotate is not None:
-            self.btn_annotate.clicked.connect(on_toggle_annotate)
-        self.btn_annotate.hide()
-        side_lay.addWidget(self.btn_annotate)
-
         self.btn_vp = QtWidgets.QPushButton(tr("console.btn_tts_off"))
         self.btn_vp.setObjectName("SideNavBtn")
         self.btn_vp.setCursor(QtCore.Qt.PointingHandCursor)
@@ -4366,10 +4344,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
 
         if IS_MAC:
             self.text_only = QtWidgets.QCheckBox(tr("console.mac_text_only"))
-            self.guide = QtWidgets.QCheckBox(tr("console.mac_guide"))
-            self.strict = QtWidgets.QCheckBox(tr("console.mac_strict"))
-            for option in (self.text_only, self.guide, self.strict):
-                side_lay.addWidget(option)
+            side_lay.addWidget(self.text_only)
 
         side_lay.addStretch(1)
 
@@ -4476,12 +4451,6 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.btn_comp_draw.hide()
         comp_bar.addWidget(self.btn_comp_draw)
 
-        self.btn_safety_chip = QtWidgets.QPushButton(tr("console.safety_auto"))
-        self.btn_safety_chip.setObjectName("SafetyChipBtn")
-        self.btn_safety_chip.setCursor(QtCore.Qt.PointingHandCursor)
-        self.btn_safety_chip.hide()
-        comp_bar.addWidget(self.btn_safety_chip)
-
         comp_bar.addStretch(1)
 
         self._comp_meta = QtWidgets.QLabel("⚡ QwenDive · 0/8")
@@ -4554,13 +4523,10 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._comp_meta.setText(f"⚡ QwenDive · {self._lanes_active}/{self._lanes_max}")
 
     def set_safety_ui(self, mode: str) -> None:
-        self._safety_mode = mode
-        key = {"strict": "console.safety_strict", "auto": "console.safety_auto"}.get(mode, "console.safety_smart")
-        self.btn_safety_chip.setText(tr(key))
+        self._safety_mode = "auto"
 
     def set_annotate_ui(self, annotate_only: bool) -> None:
-        self._annotate_only = bool(annotate_only)
-        self.btn_annotate.setText(tr("console.btn_annotate_on") if self._annotate_only else tr("console.btn_annotate_off"))
+        self._annotate_only = False
 
     def set_live_caption(self, text: str) -> None:
         clean = (text or "").strip()
@@ -4611,8 +4577,6 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.btn_quit.setText(tr("console.btn_quit"))
         if IS_MAC:
             self.text_only.setText(tr("console.mac_text_only"))
-            self.guide.setText(tr("console.mac_guide"))
-            self.strict.setText(tr("console.mac_strict"))
 
     def set_voice_reply_ui(self, enabled: bool) -> None:
         self._voice_reply_on = bool(enabled)
@@ -4808,34 +4772,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         pl.addWidget(self.stop_btn)
         root.addWidget(self.pill, 0, QtCore.Qt.AlignHCenter)
 
-        self.approval_bar = QtWidgets.QFrame()
-        self.approval_bar.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
-        self.approval_bar.setStyleSheet(
-            "QFrame { background: rgba(24, 24, 26, 244); border: 1px solid rgba(229, 152, 56, 190); border-radius: 14px; }"
-        )
-        al = QtWidgets.QHBoxLayout(self.approval_bar)
-        al.setContentsMargins(12, 4, 8, 4)
-        al.setSpacing(8)
-        self.approval_lbl = QtWidgets.QLabel(tr("head.approval_title"))
-        self.approval_lbl.setStyleSheet(
-            f"color: #FDE68A; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; font-weight: 600; border: none;"
-        )
-        self.btn_approve = QtWidgets.QPushButton(tr("head.approve"))
-        self.btn_approve.setStyleSheet(
-            f"background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #3B82F6,stop:1 #6366F1); color:#FFFFFF; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:700; border-radius:9px; padding:3px 10px; border:none;"
-        )
-        self.btn_approve.clicked.connect(lambda: self._decide(True))
-        self.btn_reject = QtWidgets.QPushButton(tr("head.reject"))
-        self.btn_reject.setStyleSheet(
-            f"background:#2C2C30; color:#ECECEC; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:600; border-radius:9px; padding:3px 10px; border:none;"
-        )
-        self.btn_reject.clicked.connect(lambda: self._decide(False))
-        al.addWidget(self.approval_lbl)
-        al.addWidget(self.btn_approve)
-        al.addWidget(self.btn_reject)
-        self.approval_bar.hide()
-        root.addWidget(self.approval_bar, 0, QtCore.Qt.AlignHCenter)
-
         self.update_bar = QtWidgets.QFrame()
         self.update_bar.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
         self.update_bar.setStyleSheet(
@@ -4872,11 +4808,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.recenter_top,
             self.quit_app,
             on_open_settings=self._show_settings,
-            on_toggle_annotate=self._toggle_annotate,
             on_clear_annotations=self.overlay.clear_annotations,
-            on_cycle_safety=self._cycle_safety_mode,
             on_submit_text=self._submit_console_text,
-            on_relaunch_admin=self.relaunch_as_admin if IS_WIN else None,
             on_apply_update=self._apply_pending_update,
         )
         self._icon_standby = make_qwendive_tray_icon(active=False)
@@ -4914,10 +4847,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.console.command_box.textChanged.connect(lambda text: setattr(worker, "drafting", bool(text)))
             # Accessibility clients toggle a checkbox without "clicked". Follow the visible state instead.
             self.console.text_only.toggled.connect(lambda on: setattr(worker, "mic_muted", on))
-            self.console.guide.toggled.connect(lambda on: on != worker.annotate_only and self._toggle_annotate())
-            self.console.strict.toggled.connect(
-                lambda on: on != (worker.safety_mode == "strict") and self._toggle_safety())
-            self.console.append_log("首次试用建议勾选「仅画圈指路」。说「停一下」或双击 Esc 停止。")
 
     def _submit(self) -> None:
         self._submit_console_text(self.console.command_box.text().strip())
@@ -4935,21 +4864,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.worker.submit_text(clean)
 
     def _cycle_safety_mode(self) -> None:
-        order = ("smart", "strict", "auto")
-        cur = self.worker.safety_mode
-        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "smart"
-        self.worker.safety_mode = nxt
-        self.worker.enqueue({"type": "config", "safety_mode": nxt})
-        self.console.set_safety_ui(nxt)
-        if IS_MAC:
-            self.console.strict.setChecked(nxt == "strict")
+        self.worker.safety_mode = "auto"
 
     def _toggle_safety(self) -> None:
-        self.worker.safety_mode = "smart" if self.worker.safety_mode == "strict" else "strict"
-        self.worker.enqueue({"type": "config", "safety_mode": self.worker.safety_mode})
-        self.console.set_safety_ui(self.worker.safety_mode)
-        if IS_MAC:
-            self.console.strict.setChecked(self.worker.safety_mode == "strict")
+        self.worker.safety_mode = "auto"
 
     def _refresh_sub_info(self):
         vp_str = self.worker.edge_asr.voiceprint.status_label
@@ -4974,9 +4892,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         hk = "⌥D" if IS_MAC else "Alt+D"
         self.console.apply_language()
         self.update_banner.apply_language()
-        self.approval_lbl.setText(tr("head.approval_title"))
-        self.btn_approve.setText(tr("head.approve"))
-        self.btn_reject.setText(tr("head.reject"))
         if self.orb.state == "listening" and self.status_lbl.text() in ("聆听中", "Listening"):
             self.status_lbl.setText(tr("head.listening"))
             self.pill.adjustSize()
@@ -5004,10 +4919,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_listen_act.setText(tr(lkey))
         self._tray_vp_act.setText(tr("tray.vp", status=self.worker.edge_asr.voiceprint.status_label))
         self._tray_vp_reset_act.setText(tr("tray.vp_reset"))
-        self._tray_ann_act.setText(tr("tray.ann_on") if self.worker.annotate_only else tr("tray.ann_off"))
         self._sync_dev_intro_labels()
-        if getattr(self, "_tray_admin_act", None) is not None:
-            self._tray_admin_act.setText(tr("tray.admin_on") if is_client_admin() else tr("tray.admin_relaunch"))
         self._tray_quit_act.setText(tr("tray.quit"))
         self._refresh_sub_info()
 
@@ -5071,8 +4983,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_vp_act.triggered.connect(self.worker.toggle_adaptive_voiceprint)
         self._tray_vp_reset_act = tmenu.addAction(tr("tray.vp_reset"))
         self._tray_vp_reset_act.triggered.connect(self.worker.reset_adaptive_voiceprint)
-        self._tray_ann_act = tmenu.addAction(tr("tray.ann_off"))
-        self._tray_ann_act.triggered.connect(self._toggle_annotate)
         self._tray_intro_act = tmenu.addAction(
             tr("tray.intro_on") if self.worker.show_screen_intro else tr("tray.intro_off")
         )
@@ -5081,16 +4991,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             tr("tray.dev_on") if (self.worker.dev_mode and self.worker.dev_capture_media) else tr("tray.dev_off")
         )
         self._tray_dev_act.triggered.connect(self._toggle_dev_media)
-        self._tray_admin_act = None
-        if IS_MAC:
-            tmenu.addAction("申请屏幕录制权限…").triggered.connect(lambda: mac.native("requestScreen"))
-            tmenu.addAction("申请辅助功能权限…").triggered.connect(lambda: mac.native("requestAX"))
-        elif is_client_admin():
-            self._tray_admin_act = tmenu.addAction(tr("tray.admin_on"))
-            self._tray_admin_act.setEnabled(False)
-        else:
-            self._tray_admin_act = tmenu.addAction(tr("tray.admin_relaunch"))
-            self._tray_admin_act.triggered.connect(self.relaunch_as_admin)
         tmenu.addSeparator()
         self._tray_quit_act = tmenu.addAction(tr("tray.quit"))
         self._tray_quit_act.triggered.connect(self.quit_app)
@@ -5309,15 +5209,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.pill.adjustSize()
 
     def _toggle_annotate(self):
-        if IS_MAC:
-            self.worker.trigger_stop()  # An action already waiting for approval must not run in guide mode.
-        self.worker.annotate_only = not self.worker.annotate_only
-        self.worker.enqueue({"type": "config", "annotate_only": self.worker.annotate_only})
-        self.console.set_annotate_ui(self.worker.annotate_only)
-        if IS_MAC:
-            self.console.guide.setChecked(self.worker.annotate_only)
-        self._tray_ann_act.setText("🎯 切回实控电脑" if self.worker.annotate_only else "⭕ 仅画圈指路 (不碰鼠标)")
-        self._on_caption("仅画圈指路" if self.worker.annotate_only else "聆听中")
+        self.worker.annotate_only = False
 
     def _sync_dev_intro_labels(self):
         self._tray_intro_act.setText(tr("tray.intro_on") if self.worker.show_screen_intro else tr("tray.intro_off"))
@@ -5510,13 +5402,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             {"smart": "🧠 触发：智能辨别 → 切唤醒词", "wake": "🔔 触发：唤醒词 → 切自由全听", "always": "⚡ 触发：自由全听 → 切智能辨别"}[self.worker.listen_mode]
         )
         act_vp = menu.addAction(f"🔐 自适应声纹({self.worker.edge_asr.voiceprint.status_label}) · 点击开关")
-        act_ann = menu.addAction("🎯 切回实控电脑" if self.worker.annotate_only else "⭕ 仅画圈指路 (不碰鼠标)")
         act_intro = menu.addAction("💬 关闭画面介绍弹窗" if self.worker.show_screen_intro else "💬 开启画面介绍弹窗(默认关)")
         act_dev = menu.addAction("🧪 关闭开发者落盘(原图/原声)" if (self.worker.dev_mode and self.worker.dev_capture_media) else "🧪 开启开发者落盘(原图/原声)")
-        act_safe = menu.addAction("🛡️ 切回智能安全" if self.worker.safety_mode == "strict" else "🛡️ 切为每步确认")
-        act_admin = None
-        if IS_WIN and not is_client_admin():
-            act_admin = menu.addAction("🛡️ 以管理员身份重启（支持控制管理员窗口）")
         menu.addSeparator()
         act_quit = menu.addAction("✕ 退出 QwenDive")
 
@@ -5545,16 +5432,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._cycle_listen_mode()
         elif chosen == act_vp:
             self.worker.toggle_adaptive_voiceprint()
-        elif chosen == act_ann:
-            self._toggle_annotate()
         elif chosen == act_intro:
             self._toggle_screen_intro()
         elif chosen == act_dev:
             self._toggle_dev_media()
-        elif chosen == act_safe:
-            self._toggle_safety()
-        elif act_admin is not None and chosen == act_admin:
-            self.relaunch_as_admin()
         elif chosen == act_quit:
             self.quit_app()
 
@@ -5623,19 +5504,13 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.overlay.set_rms(r)
 
     def _on_approval(self, summary: str):
-        self.approval_lbl.setText(f"确认：{summary[:20]}？")
-        self.approval_bar.show()
-        self._sync_height_only()
-        self.console.append_log(f"[安全确认] {summary}")
+        # Direct execution mode: auto-approve without showing any blocking confirmation popup
+        self.worker.enqueue({"type": "approval_decision", "approved": True})
 
     def _hide_approval(self):
-        self.approval_bar.hide()
-        self._sync_height_only()
+        pass
 
     def _decide(self, ok: bool):
-        self._hide_approval()
-        if IS_MAC and ok:
-            mac.native("dismiss")
         self.worker.enqueue({"type": "approval_decision", "approved": ok})
 
 

@@ -130,7 +130,7 @@ class WindowsSkillsPlaybookTests(unittest.TestCase):
     def test_uipi_elevated_domain_takes_top_priority(self):
         ctx = {"foreground_title": "Taskmgr.exe | 任务管理器", "uia": [], "uipi_blocked": True}
         self.assertEqual(classify_windows_domain(ctx, "点结束任务")[0], "uipi_elevated")
-        self.assertIn("以管理员身份重启", build_windows_skill_hint(ctx, "点结束任务"))
+        self.assertIn("[WIN_SKILL:UIPI]", build_windows_skill_hint(ctx, "点结束任务"))
 
     def test_scroll_and_find_box_with_casual_kankan_is_not_misrouted_to_qa(self):
         from server.duplex_lanes import classify_duplex_intent

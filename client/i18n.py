@@ -208,8 +208,8 @@ STRINGS: dict[str, tuple[str, str]] = {
     "onboard.code_lbl": ("专属体验码（Invite Code）：", "Beta Invite Code:"),
     "onboard.code_ph": ("例如：qd-beta-xxxxxxxxxxxx", "e.g. qd-beta-xxxxxxxxxxxx"),
     "onboard.tips": (
-        "• 默认托盘待机（不录音不录屏），点击「唤醒 QwenDive」开始；默认静音回复，敏感操作会先确认。",
-        "• Starts in standby (mic & screen off). Click 'Wake QwenDive' to start; muted replies by default, sensitive actions ask first.",
+        "• 默认托盘待机（不录音不录屏），点击「唤醒 QwenDive」即可直接语音或打字操控电脑；按 Esc 或鼠标甩到左上角随时急停。",
+        "• Starts in standby (mic & screen off). Click 'Wake QwenDive' for direct voice & keyboard control; press Esc anytime to stop.",
     ),
     "onboard.btn_adv": ("⚙️ 高级配置", "⚙️ Advanced Settings"),
     "onboard.btn_adv_tip": ("自行配置阿里百炼 API Key 或更换服务器地址", "Configure DashScope / OpenAI API Key or custom server"),

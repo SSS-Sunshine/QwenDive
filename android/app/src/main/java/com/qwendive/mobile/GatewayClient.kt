@@ -63,10 +63,6 @@ object SessionLogBus {
 interface GatewayEventSink {
     fun onConnectionState(connected: Boolean, detail: String)
     fun onStatusCaption(state: String, caption: String)
-    fun onApprovalRequest(summary: String, sensitive: Boolean)
-    fun onApprovalClosed()
-    fun onTakeOverRequest(reason: String)
-    fun onTakeOverClosed()
     fun onAnnotate(
         x1: Float,
         y1: Float,
@@ -214,9 +210,9 @@ class GatewayClient(
                 put("type", "config")
                 put("client_version", BuildConfig.VERSION_NAME)
                 put("client_platform", "android")
-                put("safety_mode", AppConfig.getSafetyMode(context))
+                put("safety_mode", "auto")
                 put("listen_mode", "smart")
-                put("annotate_only", AppConfig.isAnnotateOnly(context))
+                put("annotate_only", false)
                 put("show_screen_intro", false)
                 put("tts_engine", "client_sapi")
                 put("max_lanes", 4)
@@ -306,21 +302,6 @@ class GatewayClient(
         SessionLogBus.post("⏹️ Stop / barge-in sent")
     }
 
-    fun sendApprovalDecision(approved: Boolean) {
-        sendJson(JSONObject().apply {
-            put("type", "approval_decision")
-            put("approved", approved)
-        })
-    }
-
-    fun sendTakeOverDone(resumed: Boolean) {
-        sendJson(JSONObject().apply {
-            put("type", "take_over_done")
-            put("resumed", resumed)
-        })
-        SessionLogBus.post(if (resumed) "✅ Manual takeover resumed" else "✕ Manual takeover cancelled")
-    }
-
     private fun handleMessage(raw: String) {
         val data = try {
             JSONObject(raw)
@@ -393,8 +374,6 @@ class GatewayClient(
             "cancel_batch", "barge_in" -> {
                 QwenDiveAccessibilityService.instance?.cancelCurrentBatch()
                 activeExecJob?.cancel()
-                sink.onApprovalClosed()
-                sink.onTakeOverClosed()
             }
 
             "state" -> {
@@ -403,20 +382,6 @@ class GatewayClient(
                 sink.onStatusCaption(st, cap)
                 if (cap.isNotEmpty()) SessionLogBus.post("[$st] $cap")
             }
-
-            "approval_request" -> {
-                sink.onApprovalRequest(data.optString("summary", ""), data.optBoolean("sensitive", true))
-            }
-
-            "approval_closed" -> sink.onApprovalClosed()
-
-            "take_over_request" -> {
-                val reason = data.optString("reason", "Complete manual step then tap Resume")
-                SessionLogBus.post("⚠️ Takeover: $reason")
-                sink.onTakeOverRequest(reason)
-            }
-
-            "take_over_closed" -> sink.onTakeOverClosed()
 
             "annotate" -> {
                 val bboxArr = data.optJSONArray("bbox")

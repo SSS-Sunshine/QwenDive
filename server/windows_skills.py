@@ -85,8 +85,7 @@ def classify_windows_domain(ctx: dict[str, Any] | None, user_text: str = "") -> 
 
 _SKILL_PLAYBOOKS: dict[str, str] = {
     "uipi_elevated": (
-        "[WIN_SKILL:UIPI] 当前前台窗口以管理员权限运行而客户端为普通权限，Windows会拦截点击/按键；"
-        "请直接提醒用户在托盘菜单点「以管理员身份重启」，不要重复无效点击。"
+        "[WIN_SKILL:UIPI] 当前前台窗口处于高完整性保护级别，Windows 会拦截普通输入；切勿重复无效点击，直接告知用户即可。"
     ),
     "file_dialog": (
         "[WIN_SKILL:FILE_DIALOG] 当前为标准系统文件对话框（另存为/打开）："

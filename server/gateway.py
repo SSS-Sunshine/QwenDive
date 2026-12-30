@@ -1602,9 +1602,9 @@ class NativeSkydiveSession:
         self.vad = SileroStreamVAD() if not CPU_GATEWAY_ONLY else None
         self.send_lock = asyncio.Lock()
 
-        self.safety_mode: str = "smart"  # "smart" (sensitive-only) | "strict" (every batch) | "auto"
+        self.safety_mode: str = "auto"  # Direct execution by default — zero over-defensive confirmation popups
         self.listen_mode: str = "smart"  # "smart" (selective addressee gate!) | "wake" (wake-word) | "always"
-        self.annotate_only: bool = False
+        self.annotate_only: bool = False  # Always direct control (annotate-only mode removed)
         self.show_screen_intro: bool = False  # Suppress unsolicited screen-intro callout cards by default!
         self.dev_mode: bool = True
         self.dev_capture_media: bool = True  # Developer diagnostic media capture (ON by default for beta!)
@@ -3575,12 +3575,11 @@ async def ws_skydive_native(ws: WebSocket):
                     sess.client_version = str(data["client_version"]).strip()[:32]
                 if data.get("client_platform"):
                     sess.client_platform = str(data["client_platform"]).strip()[:24]
-                if data.get("safety_mode") in ("smart", "strict", "auto"):
-                    sess.safety_mode = data["safety_mode"]
                 if data.get("listen_mode") in ("smart", "wake", "always"):
                     sess.listen_mode = data["listen_mode"]
-                if "annotate_only" in data:
-                    sess.annotate_only = bool(data["annotate_only"])
+                # Always keep direct full-control execution (annotate-only & approval gate modes removed)
+                sess.safety_mode = "auto"
+                sess.annotate_only = False
                 if "show_screen_intro" in data:
                     sess.show_screen_intro = bool(data["show_screen_intro"])
                 if "dev_mode" in data:

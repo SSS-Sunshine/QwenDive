@@ -96,18 +96,7 @@ object AppConfig {
 
     fun getSafetyMode(ctx: Context): String = "auto"
 
-    fun setSafetyMode(ctx: Context, mode: String) {
-        // Full Access is always enabled on Mobile for minimal zero-friction control
-        prefs(ctx).edit().putString(KEY_SAFETY_MODE, "auto").apply()
-    }
-
-    fun cycleSafetyMode(ctx: Context): String = "auto"
-
-    fun isAnnotateOnly(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ANNOTATE_ONLY, false)
-
-    fun setAnnotateOnly(ctx: Context, enabled: Boolean) {
-        prefs(ctx).edit().putBoolean(KEY_ANNOTATE_ONLY, enabled).apply()
-    }
+    fun isAnnotateOnly(ctx: Context): Boolean = false
 
     fun normalizeServerUrl(raw: String): String {
         val s = raw.trim()
@@ -144,11 +133,6 @@ object I18n {
         "bar.setup" to Pair("Setup", "配置"),
         "status.standby" to Pair("∞ Standby · Floating Orb Off", "∞ 休眠待机中 · 悬浮球已关闭"),
         "status.live" to Pair("● Listening · Floating Orb Active", "● 在线运行 · 悬浮球已就绪"),
-        "safety.smart" to Pair("+ Smart Confirm", "+ 智能确认"),
-        "safety.strict" to Pair("+ Confirm Steps", "+ 每步确认"),
-        "safety.auto" to Pair("+ Full Access", "+ 完全访问"),
-        "guide.on" to Pair("⭕ Guide: On", "⭕ 仅标注: 开"),
-        "guide.off" to Pair("⭕ Guide", "⭕ 仅标注"),
         "grp.conn" to Pair("1. Beta Trial & Connection", "1. 体验码与连接状态"),
         "hosted.ready" to Pair("☁ Hosted Beta Gateway · Auto-configured", "☁ 官方托管网关 · 已自动配置（免填地址）"),
         "hosted.custom" to Pair("⚙ Using custom self-hosted gateway", "⚙ 当前使用自定义自建网关"),
@@ -159,8 +143,7 @@ object I18n {
         "lbl.token" to Pair("Invite Code / Access Token", "专属体验码 / 访问密钥"),
         "chk.tls" to Pair("Accept self-signed HTTPS/WSS certificate", "信任自签名 HTTPS/WSS 证书"),
         "chk.tts" to Pair("Voice Reply (Muted by default)", "开启语音播报（默认静音）"),
-        "chk.guide" to Pair("Guide Only (draw hints only, never click)", "仅标注模式（只画圈指路，不替你点击）"),
-        "perm.banner" to Pair("⚙ Tap to grant %d/3 permissions in Settings", "⚙ 还有权限未开启（%d/3），点此去后台配置开启"),
+        "perm.banner" to Pair("⚙ Tap to enable system toggles (%d/3)", "⚙ 点此开启系统开关（%d/3）"),
         "btn.verify" to Pair("🔍 Verify Code", "🔍 验证体验码"),
         "btn.save" to Pair("💾 Save", "💾 保存配置"),
         "msg.saved" to Pair("✅ Saved", "✅ 已保存"),
@@ -182,12 +165,12 @@ object I18n {
             "Please allow 'Install unknown apps' for QwenDive, then return to install.",
             "请开启 QwenDive 的「安装未知应用」权限，返回后将自动继续安装。"
         ),
-        "grp.perms" to Pair("2. No-Root Permissions (3 Steps)", "2. 免 Root 权限准备（3 步）"),
-        "perm.a11y" to Pair("Accessibility Service (Screen & Touch)", "无障碍服务（免 Root 截屏与触控）"),
-        "perm.overlay" to Pair("Display Over Other Apps (Floating Orb)", "悬浮窗权限（悬浮球与红圈标记）"),
-        "perm.mic" to Pair("Microphone Permission (Voice Input)", "麦克风权限（语音指令输入）"),
-        "perm.ok" to Pair("Enabled", "已开启"),
-        "perm.missing" to Pair("Grant", "去开启"),
+        "grp.perms" to Pair("2. System Toggles (Android Required)", "2. 系统开关（安卓必需）"),
+        "perm.a11y" to Pair("Accessibility (Screen & Touch)", "无障碍服务（截屏与触控）"),
+        "perm.overlay" to Pair("Floating Window (Orb)", "悬浮窗（悬浮球显示）"),
+        "perm.mic" to Pair("Microphone (Voice)", "麦克风（语音输入）"),
+        "perm.ok" to Pair("On", "已开启"),
+        "perm.missing" to Pair("Enable", "去开启"),
         "btn.wake" to Pair("🎙️ Wake QwenDive (Show Orb)", "🎙️ 唤醒 QwenDive（显示悬浮球）"),
         "btn.sleep" to Pair("💤 Sleep (Stop Orb & Mic)", "💤 休眠关闭（隐藏悬浮球）"),
         "lbl.quick_cmd" to Pair("Quick Command (Text)", "快捷文字指令"),
@@ -196,11 +179,6 @@ object I18n {
         "pill.listening" to Pair("Listening…", "聆听中…"),
         "pill.standby" to Pair("Ready", "就绪"),
         "pill.stop" to Pair("Stop", "急停"),
-        "pill.approve" to Pair("Approve", "批准"),
-        "pill.reject" to Pair("Reject", "拒绝"),
-        "pill.takeover" to Pair("Manual Takeover", "请手动接管"),
-        "pill.resume" to Pair("✅ Resume", "✅ 完成了，继续"),
-        "pill.cancel" to Pair("Cancel", "取消"),
         "log.title" to Pair("Live Activity Log", "实时运行日志"),
     )
 

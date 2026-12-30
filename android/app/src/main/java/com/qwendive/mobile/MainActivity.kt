@@ -769,7 +769,6 @@ class MainActivity : AppCompatActivity() {
     private fun loadConfig() {
         edToken.setText(AppConfig.getToken(this))
         chkTts.isChecked = AppConfig.isTtsEnabled(this)
-        AppConfig.setAnnotateOnly(this, false)
         refreshHostedBadge()
     }
 
@@ -783,7 +782,6 @@ class MainActivity : AppCompatActivity() {
     private fun saveConfig(silent: Boolean = false) {
         AppConfig.setToken(this, edToken.text.toString())
         AppConfig.setTtsEnabled(this, chkTts.isChecked)
-        AppConfig.setAnnotateOnly(this, false)
         edToken.setText(AppConfig.getToken(this))
         refreshHostedBadge()
         if (!silent) {
@@ -803,10 +801,6 @@ class MainActivity : AppCompatActivity() {
         val client = GatewayClient(this, object : GatewayEventSink {
             override fun onConnectionState(connected: Boolean, detail: String) = Unit
             override fun onStatusCaption(state: String, caption: String) = Unit
-            override fun onApprovalRequest(summary: String, sensitive: Boolean) = Unit
-            override fun onApprovalClosed() = Unit
-            override fun onTakeOverRequest(reason: String) = Unit
-            override fun onTakeOverClosed() = Unit
             override fun onAnnotate(
                 x1: Float, y1: Float, x2: Float, y2: Float,
                 label: String, kind: String, durationMs: Long,

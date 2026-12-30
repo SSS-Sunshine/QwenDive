@@ -149,6 +149,19 @@ class TestV070ClassLevelFixes(unittest.TestCase):
         self.assertIn("findBestAppRootNode", a11y)
         orb = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "qwendive" / "mobile" / "FloatingOrbService.kt").read_text(encoding="utf-8")
         self.assertIn("stopSelf()", orb)
+        self.assertNotIn("approvalRow", orb)
+        self.assertNotIn("takeoverRow", orb)
+
+    # 9. Direct-control simplicity: zero annotate-only / confirmation-gate / admin-relaunch UI bloat
+    def test_no_overdefensive_annotate_only_or_approval_ui(self) -> None:
+        app_src = (ROOT / "client" / "qwendive_app.py").read_text(encoding="utf-8")
+        self.assertNotIn("_tray_ann_act", app_src)
+        self.assertNotIn("_tray_admin_act", app_src)
+        self.assertNotIn("approval_bar", app_src)
+        self.assertNotIn("仅画圈指路", app_src)
+        self.assertNotIn("切为每步确认", app_src)
+        gw_src = (ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
+        self.assertIn('self.safety_mode: str = "auto"', gw_src)
 
 
 if __name__ == "__main__":
