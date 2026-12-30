@@ -121,7 +121,7 @@ MONITOR_HTML = r"""<!doctype html>
       <h3 style="margin-top:16px;"><span>👥 活跃用户概览</span></h3>
       <div class="scroll-box" style="max-height:200px;">
         <table>
-          <thead><tr><th>用户</th><th>对话条数</th><th>执行步数</th><th>痛点</th><th>不满告警</th><th>最近活跃</th></tr></thead>
+          <thead><tr><th>用户</th><th>客户端版本</th><th>对话条数</th><th>执行步数</th><th>痛点</th><th>不满告警</th><th>最近活跃</th></tr></thead>
           <tbody id="userTbl"></tbody>
         </table>
       </div>
@@ -161,7 +161,7 @@ MONITOR_HTML = r"""<!doctype html>
     <div id="tabSessions" class="scroll-box" style="display:none;">
       <table>
         <thead>
-          <tr><th>会话 ID</th><th>用户</th><th>开始时间</th><th>时长</th><th>语音条数</th><th>执行步数</th><th>痛点数</th><th>最高风险</th><th>操作</th></tr>
+          <tr><th>会话 ID</th><th>用户</th><th>版本</th><th>开始时间</th><th>时长</th><th>语音条数</th><th>执行步数</th><th>痛点数</th><th>最高风险</th><th>操作</th></tr>
         </thead>
         <tbody id="sessTbl"></tbody>
       </table>
@@ -194,6 +194,13 @@ let timer = null;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+}
+
+function verBadge(v) {
+  const s = String(v || "").trim();
+  if (!s) return '<span class="badge" title="旧版客户端未上报版本号">legacy</span>';
+  const lbl = s.startsWith("v") ? s : ("v" + s);
+  return `<span class="badge info">${esc(lbl)}</span>`;
 }
 
 async function api(path, opts = {}) {
@@ -264,13 +271,14 @@ async function refreshAll() {
   document.getElementById("userTbl").innerHTML = users.map(u => `
     <tr>
       <td><strong>${esc(u.user)}</strong></td>
+      <td>${verBadge(u.client_version)}</td>
       <td>${u.utterances}</td>
       <td>${u.turn_steps}</td>
       <td style="color:${u.pain_events?'var(--amber)':'var(--muted)'}">${u.pain_events}</td>
       <td style="color:${u.anger_events?'var(--red)':'var(--muted)'}">${u.anger_events}</td>
       <td class="mono">${esc(u.last_seen)}</td>
     </tr>
-  `).join("") || '<tr><td colspan="6" style="color:var(--muted)">暂无数据</td></tr>';
+  `).join("") || '<tr><td colspan="7" style="color:var(--muted)">暂无数据</td></tr>';
 
   document.getElementById("evTbl").innerHTML = (evs.events || []).map(e => {
     const hi = (e.pain_score || 0) >= 80 ? "pain-hi" : "";
@@ -287,7 +295,7 @@ async function refreshAll() {
     return `
       <tr class="${hi}">
         <td class="mono">${esc(e.time_str)}</td>
-        <td><strong>${esc(e.user_label)}</strong><div class="mono" style="color:var(--muted);cursor:pointer;text-decoration:underline;" onclick="openSession('${esc(e.session_id)}')">${esc((e.session_id||"").slice(0,12))}</div></td>
+        <td><strong>${esc(e.user_label)}</strong> <span style="margin-left:2px;">${verBadge(e.client_version)}</span><div class="mono" style="color:var(--muted);cursor:pointer;text-decoration:underline;" onclick="openSession('${esc(e.session_id)}')">${esc((e.session_id||"").slice(0,12))}</div></td>
         <td><span class="badge info">${esc(e.event_type)}</span>${e.track ? `<div class="mono" style="color:var(--amber);margin-top:2px;">${esc(e.track.toUpperCase())}${e.step?` #${e.turn_id}.${e.step}`:''}</div>`:""}</td>
         <td><div style="font-weight:600;">${esc(e.asr_text || "—")}</div>${fg}${acts}${rep}${sv}${mediaBtns}</td>
         <td class="mono">${lat}${uia}</td>
@@ -300,6 +308,7 @@ async function refreshAll() {
     <tr>
       <td class="mono">${esc(s.session_id)}</td>
       <td><strong>${esc(s.user_label)}</strong></td>
+      <td>${verBadge(s.client_version)}</td>
       <td class="mono">${esc(s.start_str)}</td>
       <td class="mono">${s.duration_s}s</td>
       <td>${s.utterances}</td>
@@ -308,7 +317,7 @@ async function refreshAll() {
       <td>${s.max_pain_score >= 80 ? '<span class="badge danger">高危 ' + s.max_pain_score + '</span>' : (s.max_pain_score > 0 ? '<span class="badge warn">' + s.max_pain_score + '</span>' : '<span class="badge ok">正常</span>')}</td>
       <td><button onclick="openSession('${esc(s.session_id)}')">回放</button></td>
     </tr>
-  `).join("") || '<tr><td colspan="9" style="color:var(--muted)">暂无会话</td></tr>';
+  `).join("") || '<tr><td colspan="10" style="color:var(--muted)">暂无会话</td></tr>';
 
   if (reps.reports && reps.reports.length) {
     const r = reps.reports[0];

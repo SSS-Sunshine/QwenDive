@@ -194,6 +194,20 @@ def exclude_hwnd_from_capture(hwnd: int) -> None:
         pass
 
 
+def build_win_gdigrab_args(sw: int, sh: int, *, use_primary_crop: bool = True) -> list[str]:
+    """Build Windows ffmpeg gdigrab args locked to the primary monitor (0,0)-(sw,sh).
+
+    Without explicit `-offset_x 0 -offset_y 0 -video_size {sw}x{sh}`, ffmpeg `gdigrab -i desktop`
+    captures the entire multi-monitor virtual desktop and squashes it into 1920x1080, causing
+    2x horizontal coordinate drift against primary-monitor `GetSystemMetrics` / `click()` / UIA.
+    """
+    args = ["-f", "gdigrab", "-framerate", "2", "-draw_mouse", "1"]
+    if use_primary_crop and int(sw) > 0 and int(sh) > 0:
+        args.extend(["-offset_x", "0", "-offset_y", "0", "-video_size", f"{int(sw)}x{int(sh)}"])
+    args.extend(["-i", "desktop"])
+    return args
+
+
 def get_screen_size() -> tuple[int, int]:
     return int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
 
@@ -2514,10 +2528,11 @@ class QwenDiveWorker(QtCore.QObject):
             ssl_ctx.check_hostname = False
             ssl_ctx.verify_mode = ssl.CERT_NONE
         video_wss = self.server_wss.replace("/ws/skydive-native", "/ws/skydive-video")
-        url = f"{video_wss.rstrip('/')}?session={self.session_id}&token={self.token}"
+        url = f"{video_wss.rstrip('/')}?session={self.session_id}&token={self.token}&client_version={APP_VERSION}&platform={sys.platform}"
         ff_bin = None if IS_MAC else _find_ffmpeg()
         AUD = b"\x00\x00\x00\x01\x09"
         ff_warned = False
+        use_primary_crop = True
 
         while not self._stop_all:
             if not self.session_active.is_set():
@@ -2574,7 +2589,8 @@ class QwenDiveWorker(QtCore.QObject):
                                 ]
                                 v_qual = ["-crf", "22", "-maxrate", "600k", "-bufsize", "600k"]
                             else:
-                                cap_args = ["-f", "gdigrab", "-framerate", "2", "-draw_mouse", "1", "-i", "desktop"]
+                                sw, sh = get_screen_size()
+                                cap_args = build_win_gdigrab_args(sw, sh, use_primary_crop=use_primary_crop)
                                 v_qual = ["-crf", "27", "-maxrate", "130k", "-bufsize", "130k"]
                             cmd = [
                                 ff_bin, "-hide_banner", "-loglevel", "error",
@@ -2593,6 +2609,7 @@ class QwenDiveWorker(QtCore.QObject):
                             assert proc.stdout is not None
                             fd = proc.stdout.fileno()
                             aud_buf = bytearray()
+                            sent_any_au = False
                             while not self._stop_all and self.session_active.is_set() and proc.poll() is None:
                                 chunk = await asyncio.to_thread(os.read, fd, 16384)
                                 if not chunk:
@@ -2611,6 +2628,19 @@ class QwenDiveWorker(QtCore.QObject):
                                     del aud_buf[:nxt]
                                     if len(au) > len(AUD) and self.session_active.is_set():
                                         await vws.send(b"\x05" + au)
+                                        sent_any_au = True
+                            if (
+                                not IS_LINUX
+                                and use_primary_crop
+                                and not sent_any_au
+                                and proc.poll() not in (0, None)
+                                and self.session_active.is_set()
+                            ):
+                                use_primary_crop = False
+                                try:
+                                    self.sig_log.emit("[ffmpeg] 主屏裁剪采集异常，已自动回退为全桌面模式。")
+                                except RuntimeError:
+                                    pass
                     finally:
                         ctask.cancel()
                         self._video_ws = None
@@ -2634,7 +2664,7 @@ class QwenDiveWorker(QtCore.QObject):
             ssl_ctx = ssl.create_default_context()
             ssl_ctx.check_hostname = False
             ssl_ctx.verify_mode = ssl.CERT_NONE
-        url = f"{self.server_wss.rstrip('/')}?session={self.session_id}&token={self.token}"
+        url = f"{self.server_wss.rstrip('/')}?session={self.session_id}&token={self.token}&client_version={APP_VERSION}&platform={sys.platform}"
 
         while not self._stop_all:
             if not self.session_active.is_set():
@@ -2653,6 +2683,8 @@ class QwenDiveWorker(QtCore.QObject):
                     def modes() -> dict[str, Any]:
                         return {
                             "type": "config",
+                            "client_version": APP_VERSION,
+                            "client_platform": sys.platform,
                             "listen_mode": self.listen_mode,
                             "safety_mode": self.safety_mode,
                             "annotate_only": self.annotate_only,
@@ -2695,6 +2727,8 @@ class QwenDiveWorker(QtCore.QObject):
                                 self.enqueue(
                                     {
                                         "type": "config",
+                                        "client_version": APP_VERSION,
+                                        "client_platform": sys.platform,
                                         "listen_mode": self.listen_mode,
                                         "safety_mode": self.safety_mode,
                                         "annotate_only": self.annotate_only,

@@ -38,7 +38,7 @@ PAIN_LABELS: dict[str, tuple[str, int]] = {
 }
 
 _ANGER_RE = re.compile(
-    r"(真拉|太拉|真他妈|他妈的?|妈的|我操|卧槽|操你|傻[逼比缺]|智障|弱智|废物|垃圾|破玩意|什么玩意|"
+    r"(真拉|太拉|真他妈|他妈的?|妈的|我操|卧槽|操你|傻[逼比缺]|你傻啊|傻啊|神经病|智障|弱智|废物|垃圾|破玩意|什么玩意|"
     r"太笨|太傻|很笨|很傻|真蠢|真笨|好蠢|难使|不好使|真难用|太难用|难用死|气死|红温|崩溃|有病吧|干嘛呢|胡乱点|瞎点|乱点|"
     r"没卵用|扯淡|滚蛋|气炸|无语了|服了你)"
 )
@@ -46,7 +46,8 @@ _ANGER_RE = re.compile(
 _CORRECTION_RE = re.compile(
     r"(不是这个|不搜这个|别搜这个|搜错了|点错了|搞错了|弄错了|打错了|没用|没有用|直接点击是没用|"
     r"你打开了吗|打开了吗|怎么没|怎么还没|没反应|没打开|没生效|还是[0-9a-zA-Z\u4e00-\u9fff]{1,8}|"
-    r"重新搜|重新点|重新来|再试一次|别点|不要点|不是让你|我让你|我说的是|拖动.*没用|要拖动)"
+    r"重新搜|重新点|重新来|再试一次|别点|不要点|不是让你|我让你|我说的是|拖动.*没用|要拖动|"
+    r"定位有问题|点击的都不对|点不对|你都没点)"
 )
 
 _LOCAL_MISFIRE_RE = re.compile(
@@ -245,7 +246,8 @@ class TelemetryStore:
                     pain_reason TEXT DEFAULT '',
                     dedup_key TEXT DEFAULT '',
                     screenshot_rel TEXT DEFAULT '',
-                    audio_rel TEXT DEFAULT ''
+                    audio_rel TEXT DEFAULT '',
+                    client_version TEXT DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
                 CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_label, ts DESC);
@@ -272,6 +274,8 @@ class TelemetryStore:
                 conn.execute("ALTER TABLE events ADD COLUMN screenshot_rel TEXT DEFAULT ''")
             if "audio_rel" not in existing_cols:
                 conn.execute("ALTER TABLE events ADD COLUMN audio_rel TEXT DEFAULT ''")
+            if "client_version" not in existing_cols:
+                conn.execute("ALTER TABLE events ADD COLUMN client_version TEXT DEFAULT ''")
             conn.commit()
             if sys.platform != "win32":
                 try:
@@ -325,6 +329,7 @@ class TelemetryStore:
         screenshot_b64: str = "",
         raw_audio_wav_b64: str = "",
         allow_media: bool = True,
+        client_version: str = "",
     ) -> dict[str, Any] | None:
         if not self.enabled:
             return None
@@ -358,6 +363,7 @@ class TelemetryStore:
             "frame_ms": round(float(frame_ms or 0.0), 1),
             "uia_count": None if uia_count is None else int(uia_count),
             "dedup_key": str(dedup_key or "")[:80],
+            "client_version": str(client_version or "").strip()[:32],
         }
         tags, score, reason = detect_pain_points(
             {
@@ -383,7 +389,7 @@ class TelemetryStore:
                         done, exec_ok, exec_error, self_verify_ok, self_verify_msg,
                         llm_ms, exec_ms, frame_ms, uia_count,
                         pain_tags, pain_score, pain_reason, dedup_key,
-                        screenshot_rel, audio_rel
+                        screenshot_rel, audio_rel, client_version
                     ) VALUES (
                         :ts, :user_id, :user_label, :session_id, :turn_id, :step, :event_type, :track,
                         :asr_text, :asr_ms, :vp_zone, :vp_score, :aed_tags, :ink,
@@ -391,7 +397,7 @@ class TelemetryStore:
                         :done, :exec_ok, :exec_error, :self_verify_ok, :self_verify_msg,
                         :llm_ms, :exec_ms, :frame_ms, :uia_count,
                         :pain_tags_s, :pain_score, :pain_reason, :dedup_key,
-                        '', ''
+                        '', '', :client_version
                     )
                     """,
                     {**ev, "pain_tags_s": json.dumps(tags, ensure_ascii=False)},
@@ -576,7 +582,8 @@ class TelemetryStore:
                     SUM(CASE WHEN event_type IN ('asr', 'text_input') THEN 1 ELSE 0 END) AS utterances,
                     SUM(CASE WHEN event_type = 'turn_step' THEN 1 ELSE 0 END) AS turn_steps,
                     SUM(CASE WHEN pain_score > 0 THEN 1 ELSE 0 END) AS pain_events,
-                    MAX(pain_score) AS max_pain_score
+                    MAX(pain_score) AS max_pain_score,
+                    MAX(client_version) AS client_version
                 FROM events
                 WHERE ts >= ? AND session_id != ''
                 GROUP BY session_id
@@ -605,6 +612,7 @@ class TelemetryStore:
         total = len(rows)
         users: dict[str, dict[str, Any]] = {}
         sessions: set[str] = set()
+        session_versions: dict[str, str] = {}
         pain_counts: dict[str, int] = {k: 0 for k in PAIN_LABELS}
         utterances = 0
         turn_steps = 0
@@ -624,10 +632,20 @@ class TelemetryStore:
             if d.get("audio_rel"):
                 media_audios += 1
             ul = d["user_label"] or "unknown"
+            cver = str(d.get("client_version") or "").strip()
             if d["session_id"]:
                 sessions.add(d["session_id"])
-            u = users.setdefault(ul, {"user": ul, "utterances": 0, "turn_steps": 0, "pain_events": 0, "anger_events": 0, "last_ts": 0.0})
+                if cver:
+                    session_versions[d["session_id"]] = cver
+                else:
+                    session_versions.setdefault(d["session_id"], "")
+            u = users.setdefault(
+                ul,
+                {"user": ul, "utterances": 0, "turn_steps": 0, "pain_events": 0, "anger_events": 0, "last_ts": 0.0, "client_version": ""},
+            )
             u["last_ts"] = max(u["last_ts"], float(d["ts"]))
+            if cver:
+                u["client_version"] = cver
             if d["event_type"] in ("asr", "text_input"):
                 utterances += 1
                 u["utterances"] += 1
@@ -677,6 +695,15 @@ class TelemetryStore:
         for u in user_list:
             u["last_seen"] = datetime.datetime.fromtimestamp(u["last_ts"]).strftime("%m-%d %H:%M:%S") if u["last_ts"] else "-"
 
+        ver_counts: dict[str, int] = {}
+        for _sid, _v in session_versions.items():
+            key_v = _v or "legacy"
+            ver_counts[key_v] = ver_counts.get(key_v, 0) + 1
+        version_breakdown = [
+            {"version": k, "sessions": v}
+            for k, v in sorted(ver_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+
         denom = max(1, utterances + turn_steps)
         return {
             "enabled": self.enabled,
@@ -684,6 +711,7 @@ class TelemetryStore:
             "total_events": total,
             "unique_users": len(users),
             "unique_sessions": len(sessions),
+            "version_breakdown": version_breakdown,
             "utterances": utterances,
             "turn_steps": turn_steps,
             "pain_events": pain_events,

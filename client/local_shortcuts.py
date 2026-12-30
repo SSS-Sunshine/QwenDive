@@ -15,11 +15,13 @@ if __package__:
     from .launch_intent import (
         is_app_name, parse_launch_goal, parse_open_request, resolve_web_search, resolve_web_site,
     )
+    from .win_os_interface import set_master_volume_percent
 else:
     from app_catalog import LaunchResult, installed_apps, prewarm_app_catalog
     from launch_intent import (
         is_app_name, parse_launch_goal, parse_open_request, resolve_web_search, resolve_web_site,
     )
+    from win_os_interface import set_master_volume_percent
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
@@ -65,6 +67,8 @@ FAST_APP_MAP: dict[str, list[str] | str] = {
     "edge": "msedge.exe",
     "浏览器": "msedge.exe",
     "chrome": "chrome.exe",
+    "clome": "chrome.exe",
+    "chrome浏览器": "chrome.exe",
     "谷歌浏览器": "chrome.exe",
     "explorer": ["explorer.exe"],
     "文件管理器": ["explorer.exe"],
@@ -80,7 +84,9 @@ FAST_APP_MAP: dict[str, list[str] | str] = {
     "taskmgr": ["taskmgr.exe"],
     "任务管理器": ["taskmgr.exe"],
     "paint": ["mspaint.exe"],
+    "mspaint": ["mspaint.exe"],
     "画图": ["mspaint.exe"],
+    "画图软件": ["mspaint.exe"],
 }
 
 LINUX_APP_CANDIDATES: dict[str, tuple[list[str], ...]] = {
@@ -403,6 +409,22 @@ def try_execute_local_shortcut(text: str, annotate_only: bool = False) -> Shortc
                     )
             except (OSError, ValueError):
                 pass
+
+    # 1.5. Desktop / exact-volume shortcuts MUST precede generic `parse_open_request`
+    # so "打开桌面" switches to Desktop (Win+D) instead of fuzzy-matching "远程桌面连接"!
+    cmd_pre = _normalize_cmd(raw)
+    if cmd_pre in ("打开桌面", "回到桌面", "显示桌面", "返回桌面"):
+        _hotkey(["win", "d"])
+        return ShortcutResult(True, "本地快捷键:显示桌面", "已回到桌面。", (time.perf_counter() - t0) * 1000.0)
+    m_vol = re.fullmatch(
+        r"(?:把)?(?:声音|音量)?(?:开到|调到|设为|设置为|调至|设到)(\d{1,3})(?:%|％|个百分点|百分点|度)?",
+        cmd_pre,
+    )
+    if m_vol:
+        pct = max(0, min(100, int(m_vol.group(1))))
+        ok_v, _desc_v = set_master_volume_percent(pct)
+        if ok_v:
+            return ShortcutResult(True, f"音量->{pct}%", f"已将音量调到{pct}%。", (time.perf_counter() - t0) * 1000.0)
 
     # 2. Local app or well-known website launch ("打开计算器" / "打开B站")
     # If not found locally, return matched=False so the gateway VLM can still handle it!

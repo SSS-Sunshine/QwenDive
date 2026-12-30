@@ -21,6 +21,70 @@ def is_command_destructive(cmd: str) -> bool:
 
 
 _POWER_ACTION_RE = re.compile(r"关机|重启电脑|注销|休眠|睡眠|shut\s*down|power\s*off|reboot", re.I)
+_EXPLICIT_CLOSE_ALL_RE = re.compile(
+    r"(?:关闭|关掉|全关|清空).{0,6}(?:所有|全部|全部的|所有的)(?:窗口|应用|程序|软件|东西)|"
+    r"(?:所有|全部)(?:窗口|应用|程序|软件).{0,4}(?:关闭|关掉|全关)|"
+    r"\bclose\s+all\s+(?:windows?|apps?)\b",
+    re.I,
+)
+_MODAL_CLOSE_RE = re.compile(
+    r"(?:关闭|关掉|点掉|叉掉|关了).{0,10}(?:登录框|登陆框|弹窗|弹框|对话框|广告框|提示框|二维码|扫码框|遮罩|浮窗|框框)|"
+    r"(?:登录框|登陆框|弹窗|弹框|广告框).{0,6}(?:关闭|关掉|点掉|叉掉|关了)|"
+    r"\bclose\s+(?:the\s+)?(?:login|sign[\s-]?in|popup|modal|dialog)\b",
+    re.I,
+)
+_WHOLE_WINDOW_CLOSE_RE = re.compile(r"整个浏览器|关闭浏览器|关掉浏览器|关闭窗口|退出浏览器|close\s+(?:the\s+)?browser", re.I)
+
+
+def sanitize_close_actions(actions: list[dict], user_text: str) -> tuple[list[dict], str]:
+    """Enforce two real-user close safety invariants without breaking valid window actions:
+
+    1. `window_op(op="close_all")` is ONLY allowed when the user explicitly requests closing ALL windows.
+       Otherwise downgrade to single-window `op="close"` so "关闭WPS" never nukes other apps.
+    2. When the user asks to close an in-page modal/login box (`关闭登录框` / `关闭弹窗`) without asking
+       to close the browser itself, block browser-killing actions (`Alt+F4`, `window_op(close)`, or clicking
+       the top-right OS window close `X` at x>=955, y<=38) and return a re-observe correction hint.
+    """
+    txt = (user_text or "").strip()
+    allow_close_all = bool(_EXPLICIT_CLOSE_ALL_RE.search(txt))
+    wants_modal_close = bool(_MODAL_CLOSE_RE.search(txt)) and not bool(_WHOLE_WINDOW_CLOSE_RE.search(txt))
+    out: list[dict] = []
+    notes: list[str] = []
+
+    for raw_a in actions:
+        a = dict(raw_a)
+        act = str(a.get("act", "")).strip().lower()
+        if act == "window_op":
+            op = str(a.get("op", "")).strip().lower()
+            if op == "close_all" and not allow_close_all:
+                a["op"] = "close"
+                if "所有" in str(a.get("label", "")) or "全部" in str(a.get("label", "")):
+                    a["label"] = "关闭当前窗口"
+                op = "close"
+                notes.append("CLOSE_ALL_GUARD: 用户未要求关闭全部窗口，已自动降级为仅关闭当前目标窗口。")
+            if wants_modal_close and op in ("close", "close_all"):
+                notes.append(
+                    "MODAL_CLOSE_GUARD: 用户要关闭的是网页内部登录框/弹窗而非整个浏览器，已拦截窗口级关闭；请点击弹窗自身的内部×按钮或按 Esc！"
+                )
+                continue
+        elif wants_modal_close and act == "hotkey":
+            ks = frozenset(str(k).strip().lower() for k in (a.get("keys") or []) if str(k).strip())
+            if {"alt", "f4"} <= ks or {"ctrl", "w"} <= ks:
+                notes.append(
+                    "MODAL_CLOSE_GUARD: 用户要关闭的是网页内部登录框/弹窗，已拦截 Alt+F4 / Ctrl+W；请点击弹窗自身内部×按钮或按 Esc！"
+                )
+                continue
+        elif wants_modal_close and act in ("click", "double_click"):
+            xv = a.get("x")
+            yv = a.get("y")
+            if isinstance(xv, (int, float)) and isinstance(yv, (int, float)) and xv >= 955 and yv <= 38:
+                notes.append(
+                    f"MODAL_CLOSE_GUARD: 坐标({int(xv)},{int(yv)})位于浏览器顶栏右上角窗口关闭键，已拦截以防误关整个浏览器！请定位网页中间弹窗自身的×按钮或按 Esc！"
+                )
+                continue
+        out.append(a)
+
+    return out, " ".join(notes)
 
 
 def contains_sensitive_command(actions: list[dict]) -> bool:

@@ -122,6 +122,19 @@ def local_step(text: str, ctx: dict, launched: bool, scoped: bool) -> dict | Non
             )
     app, tail = parse_launch_goal(text)
     if app and not launched:
+        if app.strip().lower() in ("桌面", "desktop"):
+            fg_t = str((ctx or {}).get("foreground_title") or "")
+            if "文件资源管理器" in fg_t or "file explorer" in fg_t.lower():
+                return plan_action(
+                    {"act": "system_op", "op": "explorer_path", "value": "desktop", "label": "打开桌面文件夹"},
+                    done=not tail,
+                    speak="已打开桌面文件夹。" if not tail else "",
+                )
+            return plan_action(
+                {"act": "window_op", "op": "show_desktop", "label": "显示桌面"},
+                done=not tail,
+                speak="已切换到桌面。" if not tail else "",
+            )
         if re.search(r"(?:设置|settings)$", app, re.I):
             return plan_action(
                 {"act": "system_op", "op": "settings", "value": app, "label": f"打开{app}"},

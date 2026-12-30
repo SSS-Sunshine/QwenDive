@@ -82,7 +82,7 @@ BROWSER_OPS = {
 }
 SYSTEM_OPS = {
     "settings", "clipboard_copy", "clipboard_paste", "clipboard_set", "clipboard_read",
-    "explorer_path", "check_file", "volume_up", "volume_down", "volume_mute", "media_play_pause",
+    "explorer_path", "check_file", "volume_up", "volume_down", "volume_set", "volume_mute", "media_play_pause",
 }
 
 _FILE_DIALOG_TITLE_RE = re.compile(r"另存为|save\s*as|打开|open|导出|export|浏览|browse|选择文件", re.I)
@@ -109,20 +109,35 @@ def resolve_known_user_dir(kind: str) -> str:
 
 
 def resolve_artifact_path(spec: str) -> str:
-    """Resolve a target artifact path spec like `desktop/foo.txt`, `%USERPROFILE%\\Desktop\\foo.txt`, or absolute path."""
+    """Resolve a target artifact path spec like `desktop/foo.txt`, `shell:Desktop`, `%USERPROFILE%\\Desktop\\foo.txt`, or absolute path."""
     raw = (spec or "").strip().strip('"').strip("'")
     if not raw:
         return ""
     norm_slash = raw.replace("\\", "/")
+    # Handle Windows Explorer virtual shell prefixes like `shell:Desktop`, `shell:Desktop\foo`, `shell:Personal`, `shell:Downloads`
+    m_shell = re.match(r"^shell:(desktop|personal|documents|downloads)(?:/(.*))?$", norm_slash, re.I)
+    if m_shell:
+        kind_raw = m_shell.group(1).lower()
+        rel = (m_shell.group(2) or "").lstrip("/")
+        kind = "documents" if kind_raw == "personal" else kind_raw
+        base_dir = resolve_known_user_dir(kind)
+        return os.path.normpath(os.path.join(base_dir, rel)) if rel else os.path.normpath(base_dir)
+    # Handle bare known folder aliases (`desktop`, `桌面`, `documents`, `文档`, `downloads`, `下载`)
+    m_bare = re.fullmatch(r"(desktop|桌面|documents|文档|downloads|下载)", norm_slash, re.I)
+    if m_bare:
+        kind = {"桌面": "desktop", "文档": "documents", "下载": "downloads"}.get(m_bare.group(1).lower(), m_bare.group(1).lower())
+        return os.path.normpath(resolve_known_user_dir(kind))
     m = re.match(r"^(desktop|桌面|documents|文档|downloads|下载)/(.*)$", norm_slash, re.I)
     if m:
         kind_raw, rel = m.group(1).lower(), m.group(2).lstrip("/")
         kind = {"桌面": "desktop", "文档": "documents", "下载": "downloads"}.get(kind_raw, kind_raw)
         return os.path.normpath(os.path.join(resolve_known_user_dir(kind), rel))
     # Handle %USERPROFILE%\Desktop\..., %DESKTOP%\..., ~/Desktop/... via real OS Desktop dir
-    m_desk = re.match(r"^(?:%userprofile%[\\/]desktop|%desktop%|~[\\/]desktop)[\\/](.+)$", raw, re.I)
+    m_desk = re.match(r"^(?:%userprofile%[\\/]desktop|%desktop%|~[\\/]desktop)(?:[\\/](.*))?$", raw, re.I)
     if m_desk:
-        return os.path.normpath(os.path.join(resolve_known_user_dir("desktop"), m_desk.group(1)))
+        rel = (m_desk.group(1) or "").lstrip("\\/")
+        base_dir = resolve_known_user_dir("desktop")
+        return os.path.normpath(os.path.join(base_dir, rel)) if rel else os.path.normpath(base_dir)
     expanded = os.path.expandvars(os.path.expanduser(raw))
     return os.path.normpath(expanded)
 
@@ -571,6 +586,8 @@ def execute_system_op(
 
     if op_k == "explorer_path":
         raw_path = (value or "").strip() or os.path.expanduser("~")
+        if raw_path.lower().startswith("shell:::"):
+            return False, "不支持用 explorer_path 操作虚拟 Shell CLSID，关闭或切换应用请改用 window_op/open_app", ""
         expanded = resolve_artifact_path(raw_path)
         if not os.path.exists(expanded):
             return False, f"路径不存在: {expanded}", ""
@@ -607,6 +624,13 @@ def execute_system_op(
         txt = _get_clipboard_text(600)
         return True, f"system:clipboard_read({len(txt)} chars)", f"剪贴板内容: {txt or '(空)'}"
 
+    if op_k == "volume_set":
+        pct = parse_volume_percent(value)
+        if pct is None:
+            return False, f"音量数值无效: {value!r}（请提供 0-100 的整数）", ""
+        ok_v, desc_v = set_master_volume_percent(pct)
+        return ok_v, desc_v, ""
+
     vk_map = {
         "volume_up": _VK_VOLUME_UP,
         "volume_down": _VK_VOLUME_DOWN,
@@ -624,3 +648,117 @@ def execute_system_op(
         return True, f"system:{op_k}", ""
 
     return False, f"系统操作未完成: {op_k}", ""
+
+
+def parse_volume_percent(raw: Any) -> int | None:
+    """Parse an exact volume level (0..100) from strings like '55', '55%', '55个百分点', or '0.55'."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)", s)
+    if not m:
+        return None
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return None
+    if 0.0 < val < 1.0 and "%" not in s and "百分" not in s:
+        val *= 100.0
+    return max(0, min(100, int(round(val))))
+
+
+def set_master_volume_percent(pct: int) -> tuple[bool, str]:
+    """Set OS master output volume directly to an exact percentage (0..100) with zero external dependencies."""
+    level = max(0, min(100, int(pct)))
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(["osascript", "-e", f"set volume output volume {level}"], check=True, timeout=3)
+            return True, f"system:volume_set({level}%)"
+        except Exception as exc:
+            return False, f"设置 macOS 音量失败: {exc}"
+    if sys.platform != "win32":
+        import shutil
+
+        wpctl = shutil.which("wpctl")
+        pactl = shutil.which("pactl")
+        cmd = (
+            [wpctl, "set-volume", "@DEFAULT_AUDIO_SINK@", f"{level}%"]
+            if wpctl
+            else ([pactl, "set-sink-volume", "@DEFAULT_SINK@", f"{level}%"] if pactl else None)
+        )
+        if not cmd:
+            return False, "当前 Linux 环境未找到 wpctl / pactl"
+        try:
+            subprocess.run(cmd, check=True, timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, f"system:volume_set({level}%)"
+        except Exception as exc:
+            return False, f"设置 Linux 音量失败: {exc}"
+
+    # Pure-stdlib Win32 Core Audio COM: IMMDeviceEnumerator -> IAudioEndpointVolume::SetMasterVolumeLevelScalar
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+        ole32 = ctypes.windll.ole32
+        ole32.CLSIDFromString.argtypes = [wt.LPCWSTR, ctypes.POINTER(_GUID)]
+        ole32.CLSIDFromString.restype = ctypes.c_long
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wt.DWORD]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoCreateInstance.argtypes = [
+            ctypes.POINTER(_GUID), ctypes.c_void_p, wt.DWORD, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
+        ]
+        ole32.CoCreateInstance.restype = ctypes.c_long
+
+        def _guid(s: str) -> _GUID:
+            g = _GUID()
+            if ole32.CLSIDFromString(s, ctypes.byref(g)) != 0:
+                raise OSError(f"CLSIDFromString failed: {s}")
+            return g
+
+        def _vtbl(obj_ptr: ctypes.c_void_p, idx: int, restype: Any, *argtypes: Any):
+            vtbl = ctypes.cast(obj_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+            return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vtbl[idx])
+
+        clsid_enum = _guid("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
+        iid_enum = _guid("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        iid_vol = _guid("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+
+        hr_init = ole32.CoInitializeEx(None, 0x2)
+        enum_ptr = ctypes.c_void_p()
+        dev_ptr = ctypes.c_void_p()
+        vol_ptr = ctypes.c_void_p()
+        try:
+            hr = ole32.CoCreateInstance(ctypes.byref(clsid_enum), None, 23, ctypes.byref(iid_enum), ctypes.byref(enum_ptr))
+            if hr != 0 or not enum_ptr.value:
+                return False, f"初始化音频设备枚举器失败 (0x{hr & 0xFFFFFFFF:08X})"
+            hr = _vtbl(enum_ptr, 4, ctypes.c_long, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_void_p))(
+                enum_ptr, 0, 1, ctypes.byref(dev_ptr)
+            )
+            if hr != 0 or not dev_ptr.value:
+                return False, f"未找到默认音频输出设备 (0x{hr & 0xFFFFFFFF:08X})"
+            hr = _vtbl(dev_ptr, 3, ctypes.c_long, ctypes.POINTER(_GUID), wt.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+                dev_ptr, ctypes.byref(iid_vol), 23, None, ctypes.byref(vol_ptr)
+            )
+            if hr != 0 or not vol_ptr.value:
+                return False, f"激活音频端点音量控制失败 (0x{hr & 0xFFFFFFFF:08X})"
+            hr = _vtbl(vol_ptr, 7, ctypes.c_long, ctypes.c_float, ctypes.c_void_p)(vol_ptr, float(level) / 100.0, None)
+            if hr != 0:
+                return False, f"设置主音量失败 (0x{hr & 0xFFFFFFFF:08X})"
+            return True, f"system:volume_set({level}%)"
+        finally:
+            for ptr in (vol_ptr, dev_ptr, enum_ptr):
+                if ptr.value:
+                    try:
+                        _vtbl(ptr, 2, wt.ULONG)(ptr)
+                    except Exception:
+                        pass
+            if hr_init in (0, 1):
+                try:
+                    ole32.CoUninitialize()
+                except Exception:
+                    pass
+    except Exception as exc:
+        return False, f"设置 Windows 音量异常: {exc}"

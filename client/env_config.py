@@ -523,7 +523,7 @@ def verify_invite_code(ws_url: str, token: str, timeout_s: float = 4.5) -> dict[
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {tok}",
-            "User-Agent": "QwenDive-BetaClient/0.5",
+            "User-Agent": f"QwenDive-BetaClient/{_client_app_version()}",
         },
         method="POST",
     )
@@ -555,6 +555,17 @@ def verify_invite_code(ws_url: str, token: str, timeout_s: float = 4.5) -> dict[
         }
 
 
+def _client_app_version() -> str:
+    try:
+        if __package__:
+            from .version import APP_VERSION
+        else:
+            from version import APP_VERSION
+        return APP_VERSION
+    except Exception:
+        return "0.6"
+
+
 def _ssl_context_for_url(url: str, *, allow_self_signed: bool = False) -> ssl.SSLContext | None:
     if not url.lower().startswith("https://"):
         return None
@@ -570,7 +581,7 @@ def probe_gateway(ws_url: str, timeout_s: float = 3.5, token: str = "") -> Probe
     """Probe the QwenDive Gateway `/api/health` endpoint (and optionally verify beta invite code)."""
     health_url = _build_gateway_health_url(ws_url)
     t0 = time.perf_counter()
-    req = urllib.request.Request(health_url, headers={"User-Agent": "QwenDive-Settings/0.5"})
+    req = urllib.request.Request(health_url, headers={"User-Agent": f"QwenDive-Settings/{_client_app_version()}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context_for_url(health_url, allow_self_signed=True)) as resp:
             ms = (time.perf_counter() - t0) * 1000.0
@@ -614,7 +625,7 @@ def probe_model_endpoint(vlm_url: str, api_key: str = "", timeout_s: float = 4.5
     if not base:
         return ProbeStatus(False, "未填写模型接口地址", "请先填写 QWENDIVE_VLLM_URL")
     models_url = f"{base}/models"
-    headers = {"User-Agent": "QwenDive-Settings/0.3"}
+    headers = {"User-Agent": f"QwenDive-Settings/{_client_app_version()}"}
     key = sanitize_env_value(api_key)
     if key:
         headers["Authorization"] = f"Bearer {key}"

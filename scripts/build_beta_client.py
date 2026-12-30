@@ -846,7 +846,7 @@ def build_beta_package(
     py_ver: str = DEFAULT_PY_VER,
     pip_index_url: str = "",
     fmt: str = "exe",
-    app_version: str = "0.6.2",
+    app_version: str = "0.6.3",
     install_threads: int = 8,
     iscc_path: str = "",
     output_zip: Path | None = None,
@@ -938,7 +938,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--invite-code", default="", help="Optional per-tester invite code to pre-bake into .env")
     ap.add_argument("--label", default="", help="Optional suffix label for personalized package (e.g. alice)")
     ap.add_argument("--format", choices=("zip", "exe", "both"), default="exe", help="Output format: exe / zip / both (default exe)")
-    ap.add_argument("--version", default="0.6.2", help="Installer display version (default 0.6.2)")
+    ap.add_argument("--version", default="0.6.3", help="Installer display version (default 0.6.3)")
     ap.add_argument("--install-threads", type=int, default=8, help="Parallel decompression threads in Windows Setup EXE (default 8)")
     ap.add_argument("--iscc-path", default="", help="Explicit path to Inno Setup ISCC.exe")
     ap.add_argument("--models-dir", default="", help="Directory containing pre-downloaded ONNX edge models")
