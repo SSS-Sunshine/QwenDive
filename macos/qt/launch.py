@@ -35,10 +35,12 @@ def run(check: bool, model: bool) -> None:
 
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling, True)
     app = QtWidgets.QApplication(sys.argv[:1])
-    app.setApplicationName("QwenDiveQt")
+    app.setApplicationName("QwenDive")
     app.setQuitOnLastWindowClosed(False)
     QtGui.QFont.insertSubstitution("Microsoft YaHei UI", "PingFang SC")
     QtGui.QFont.insertSubstitution("Consolas", "Menlo")
+    from client.ui_theme import apply_app_font
+    apply_app_font(app)
     app.setWindowIcon(qt.make_qwendive_tray_icon())
 
     if external and not check:

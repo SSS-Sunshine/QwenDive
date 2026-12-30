@@ -3,6 +3,7 @@ package com.qwendive.mobile
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -24,6 +25,11 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.widget.CompoundButtonCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,7 +71,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lblUpdateSub: TextView
     private lateinit var btnUpdateAction: Button
 
-    // Collapsible Setup Panel (Connection + 3-Step Permissions)
+    // Collapsible Setup Panel (Invite Code + 3-Step Permissions — zero WebSocket URL clutter!)
     private lateinit var setupPanel: LinearLayout
     private lateinit var lblSubtitle: TextView
     private lateinit var lblGrpConn: TextView
@@ -73,11 +79,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lblToken: TextView
     private lateinit var edToken: EditText
     private lateinit var lblTokenHint: TextView
-    private lateinit var btnToggleAdvanced: TextView
-    private lateinit var advancedServerBox: LinearLayout
-    private lateinit var lblServer: TextView
-    private lateinit var edServer: EditText
-    private lateinit var chkTls: CheckBox
     private lateinit var chkTts: CheckBox
     private lateinit var btnVerify: Button
     private lateinit var btnSave: Button
@@ -102,7 +103,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnWakeCta: CtaActionButton
 
     private var setupExpanded = true
-    private var advancedServerExpanded = false
 
     // Auto-update state
     private var latestUpdate: UpdateInfo? = null
@@ -117,7 +117,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        advancedServerExpanded = !AppConfig.hasBuiltInServer() || AppConfig.isUsingCustomServer(this)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         buildUi()
         loadConfig()
         applyInitialSetupCollapse()
@@ -168,7 +172,6 @@ class MainActivity : AppCompatActivity() {
         } && AppConfig.getToken(this).isNotBlank()
         setupExpanded = !(allPerms && readyConn)
         setupPanel.visibility = if (setupExpanded) View.VISIBLE else View.GONE
-        advancedServerBox.visibility = if (advancedServerExpanded) View.VISIBLE else View.GONE
     }
 
     private fun buildUi() {
@@ -383,38 +386,15 @@ class MainActivity : AppCompatActivity() {
             typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#D4D4D8"))
             textSize = UiTokens.SIZE_UI
+            CompoundButtonCompat.setButtonTintList(
+                this,
+                ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(Color.parseColor("#4F7CFF"), Color.parseColor("#71717A")),
+                ),
+            )
         }
         connCard.addView(chkTts)
-
-        // Collapsible Advanced Server section (hidden by default on hosted Beta APK!)
-        btnToggleAdvanced = TextView(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            textSize = UiTokens.SIZE_CAPTION
-            setTextColor(Color.parseColor("#8E8E93"))
-            setPadding(dp(2), dp(6), dp(2), dp(4))
-            setOnClickListener {
-                advancedServerExpanded = !advancedServerExpanded
-                advancedServerBox.visibility = if (advancedServerExpanded) View.VISIBLE else View.GONE
-                applyAdvancedLabel()
-            }
-        }
-        connCard.addView(btnToggleAdvanced)
-
-        advancedServerBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = if (advancedServerExpanded) View.VISIBLE else View.GONE
-        }
-        lblServer = makeFieldLabel()
-        edServer = makeEditText()
-        chkTls = CheckBox(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            setTextColor(Color.parseColor("#D4D4D8"))
-            textSize = UiTokens.SIZE_UI
-        }
-        advancedServerBox.addView(lblServer)
-        advancedServerBox.addView(edServer)
-        advancedServerBox.addView(chkTls)
-        connCard.addView(advancedServerBox)
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -432,7 +412,7 @@ class MainActivity : AppCompatActivity() {
             typeface = UiTokens.FONT_FAMILY
             isAllCaps = false
             textSize = UiTokens.SIZE_UI
-            setBackgroundResource(R.drawable.bg_btn_primary_white)
+            setBackgroundResource(R.drawable.bg_btn_primary_rect)
             setTextColor(Color.WHITE)
             paint.isFakeBoldText = true
             setOnClickListener { saveConfig() }
@@ -588,7 +568,17 @@ class MainActivity : AppCompatActivity() {
         compOuter.addView(composer)
         root.addView(compOuter)
 
+        // Android 15/16 Edge-to-Edge WindowInsets: keep Top Bar clear of status bar & Composer clear of gesture bar + IME!
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            topBar.setPadding(dp(14), sysBars.top + dp(10), dp(10), dp(10))
+            compOuter.setPadding(dp(14), 0, dp(14), maxOf(sysBars.bottom, ime.bottom) + dp(12))
+            insets
+        }
+
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
     }
 
     // ---- Auto-Updater Polling & One-Tap Install ----
@@ -613,7 +603,7 @@ class MainActivity : AppCompatActivity() {
             downloadedApk = null
             downloadPercent = -1
             downloadFailed = false
-            SessionLogBus.post("⬆️ New version v${found.version} detected, downloading in background…")
+            SessionLogBus.post(String.format(I18n.tr(this, "upd.log_found"), found.version))
             refreshUpdateBannerUi()
             startApkDownload(found)
         } else if (downloadedApk == null && downloadJob?.isActive != true && !downloadFailed) {
@@ -639,7 +629,7 @@ class MainActivity : AppCompatActivity() {
                 downloadedApk = file
                 downloadPercent = 100
                 downloadFailed = false
-                SessionLogBus.post("✅ v${info.version} ready to install")
+                SessionLogBus.post(String.format(I18n.tr(this@MainActivity, "upd.log_ready"), info.version))
                 refreshUpdateBannerUi()
             } catch (e: Exception) {
                 downloadFailed = true
@@ -795,57 +785,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadConfig() {
-        // When built-in hosted server is baked in and user hasn't customized it, keep custom box blank
-        if (AppConfig.hasBuiltInServer() && !AppConfig.isUsingCustomServer(this)) {
-            edServer.setText("")
-            edServer.hint = "wss://host:8151/ws/skydive-native"
-        } else {
-            edServer.setText(AppConfig.getServerUrl(this))
-        }
         edToken.setText(AppConfig.getToken(this))
-        chkTls.isChecked = AppConfig.isTrustSelfSigned(this)
         chkTts.isChecked = AppConfig.isTtsEnabled(this)
         refreshHostedBadge()
     }
 
     private fun refreshHostedBadge() {
-        val hasBuiltIn = AppConfig.hasBuiltInServer()
-        if (!hasBuiltIn) {
-            lblHostedBadge.visibility = View.GONE
-            return
-        }
         lblHostedBadge.visibility = View.VISIBLE
-        if (AppConfig.isUsingCustomServer(this)) {
-            lblHostedBadge.text = I18n.tr(this, "hosted.custom")
-            lblHostedBadge.setTextColor(Color.parseColor("#E59838"))
-            lblHostedBadge.background = makePillDrawable("#2A2218", "#5A4220", 10)
-        } else {
-            lblHostedBadge.text = I18n.tr(this, "hosted.ready")
-            lblHostedBadge.setTextColor(Color.parseColor("#4ADE80"))
-            lblHostedBadge.background = makePillDrawable("#16251E", "#22543D", 10)
-        }
+        lblHostedBadge.text = I18n.tr(this, "hosted.ready")
+        lblHostedBadge.setTextColor(Color.parseColor("#4ADE80"))
+        lblHostedBadge.background = makePillDrawable("#16251E", "#22543D", 10)
     }
 
-    private fun saveConfig() {
-        val rawSrv = edServer.text.toString().trim()
-        if (advancedServerExpanded || !AppConfig.hasBuiltInServer() || rawSrv.isNotEmpty()) {
-            AppConfig.setServerUrl(this, rawSrv)
-        }
+    private fun saveConfig(silent: Boolean = false) {
         AppConfig.setToken(this, edToken.text.toString())
-        AppConfig.setTrustSelfSigned(this, chkTls.isChecked)
         AppConfig.setTtsEnabled(this, chkTts.isChecked)
         edToken.setText(AppConfig.getToken(this))
         refreshHostedBadge()
-        lblVerifyResult.setTextColor(Color.parseColor("#4ADE80"))
-        lblVerifyResult.text = "✅ Saved"
-        SessionLogBus.post("Settings saved")
+        if (!silent) {
+            lblVerifyResult.setTextColor(Color.parseColor("#4ADE80"))
+            lblVerifyResult.text = I18n.tr(this, "msg.saved")
+            SessionLogBus.post(I18n.tr(this, "msg.saved_log"))
+        }
         syncRunningServiceConfig()
     }
 
     private fun verifyInvite() {
-        saveConfig()
+        saveConfig(silent = true)
         lblVerifyResult.setTextColor(Color.parseColor("#9A9AA0"))
-        lblVerifyResult.text = "⏳ Verifying…"
+        lblVerifyResult.text = I18n.tr(this, "msg.verifying")
         val srv = AppConfig.getServerUrl(this)
         val tok = AppConfig.getToken(this)
         val client = GatewayClient(this, object : GatewayEventSink {
@@ -883,21 +851,14 @@ class MainActivity : AppCompatActivity() {
         btnGuideChip.setTextColor(Color.parseColor(if (guideOn) "#F5F5F5" else "#9A9AA0"))
     }
 
-    private fun applyAdvancedLabel() {
-        btnToggleAdvanced.text = I18n.tr(this, if (advancedServerExpanded) "adv.hide" else "adv.show")
-        btnToggleAdvanced.visibility = if (AppConfig.hasBuiltInServer()) View.VISIBLE else View.GONE
-    }
-
     private fun applyLanguage() {
         lblTitle.text = I18n.tr(this, "bar.brand")
         lblSubtitle.text = I18n.tr(this, "subtitle")
         btnLang.text = I18n.tr(this, "lang.toggle")
         lblGrpConn.text = I18n.tr(this, "grp.conn")
-        lblServer.text = I18n.tr(this, "lbl.server")
         lblToken.text = I18n.tr(this, "lbl.token")
         lblTokenHint.text = I18n.tr(this, "token.prefilled")
         lblTokenHint.visibility = if (AppConfig.hasBuiltInToken()) View.VISIBLE else View.GONE
-        chkTls.text = I18n.tr(this, "chk.tls")
         chkTts.text = I18n.tr(this, "chk.tts")
         btnVerify.text = I18n.tr(this, "btn.verify")
         btnSave.text = I18n.tr(this, "btn.save")
@@ -908,7 +869,6 @@ class MainActivity : AppCompatActivity() {
         edQuickCmd.hint = I18n.tr(this, "hint.quick_cmd")
         lblLogTitle.text = I18n.tr(this, "log.title")
         refreshHostedBadge()
-        applyAdvancedLabel()
         applySafetyAndGuideChips()
         refreshWakeButton()
         refreshUpdateBannerUi()
@@ -956,7 +916,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleFloatingOrb() {
-        saveConfig()
+        saveConfig(silent = true)
         if (FloatingOrbService.isRunning) {
             stopService(Intent(this, FloatingOrbService::class.java))
         } else {
@@ -976,7 +936,7 @@ class MainActivity : AppCompatActivity() {
         if (items.isEmpty()) {
             feedContainer.addView(TextView(this).apply {
                 typeface = UiTokens.FONT_FAMILY
-                text = "▸ Ready."
+                text = I18n.tr(this@MainActivity, "msg.ready")
                 textSize = UiTokens.SIZE_UI
                 setTextColor(Color.parseColor("#6E6E73"))
                 setPadding(dp(4), dp(4), dp(4), dp(4))

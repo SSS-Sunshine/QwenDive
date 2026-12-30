@@ -26,8 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def resolve_default_env_path() -> Path:
-    """Use repo/app `.env` when writable; fall back to `~/.qwendive/.env` for read-only `.app`/`.deb` installs."""
-    if ROOT.is_dir() and os.access(str(ROOT), os.W_OK):
+    """Use repo/app `.env` when writable; use `~/.qwendive/.env` for macOS `.app` bundles and read-only installs."""
+    if ".app/Contents/" not in ROOT.as_posix() and ROOT.is_dir() and os.access(str(ROOT), os.W_OK):
         return ROOT / ".env"
     prof = Path(os.environ.get("QWENDIVE_PROFILE_DIR") or (Path.home() / ".qwendive")).expanduser()
     return prof / ".env"

@@ -20,7 +20,7 @@ INVITE_CODE=""
 LABEL=""
 MAX_LANES=8
 MODELS_DIR="${QWENDIVE_MODELS_DIR:-$ROOT/client/models}"
-VERSION="0.6.4"
+VERSION="$(python3 -c 'import re, pathlib; m=re.search(r"APP_VERSION\s*=\s*\"([^\"]+)\"", pathlib.Path("client/version.py").read_text(encoding="utf-8")); print(m.group(1) if m else "0.6.7")')"
 PY_TAG="20240814"
 PY_VER="3.11.9"
 PY_SHORT="3.11"
@@ -101,6 +101,32 @@ xcrun swiftc -swift-version 5 -target arm64-apple-macos14.0 \
 echo "[4/6] Copying QwenDive client, macOS adapters, ONNX models & config..."
 plutil -lint "$ROOT/macos/qt/Info.plist"
 cp "$ROOT/macos/qt/Info.plist" "$BUNDLE/Contents/"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName QwenDive" "$BUNDLE/Contents/Info.plist" || true
+/usr/libexec/PlistBuddy -c "Set :CFBundleName QwenDive" "$BUNDLE/Contents/Info.plist" || true
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$BUNDLE/Contents/Info.plist" || true
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$BUNDLE/Contents/Info.plist" || true
+
+# Generate native macOS .icns icon from assets/qwendive.ico (matches Windows icon)
+if [[ -f "$ROOT/assets/qwendive.ico" ]]; then
+  ICONSET="$STAGE/QwenDive.iconset"
+  mkdir -p "$ICONSET"
+  "$BUNDLED_PY" - "$ROOT/assets/qwendive.ico" "$ICONSET" <<'PY' || true
+import sys
+from pathlib import Path
+from PIL import Image
+
+src = Image.open(sys.argv[1]).convert("RGBA")
+out = Path(sys.argv[2])
+for sz in (16, 32, 128, 256, 512):
+    src.resize((sz, sz), Image.Resampling.LANCZOS).save(out / f"icon_{sz}x{sz}.png")
+    src.resize((sz * 2, sz * 2), Image.Resampling.LANCZOS).save(out / f"icon_{sz}x{sz}@2x.png")
+PY
+  if iconutil -c icns "$ICONSET" -o "$RES/QwenDive.icns" 2>/dev/null; then
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string QwenDive" "$BUNDLE/Contents/Info.plist" 2>/dev/null || \
+      /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile QwenDive" "$BUNDLE/Contents/Info.plist" || true
+  fi
+fi
+
 cp "$ROOT/LICENSE" "$ROOT/assets/qwendive.svg" "$RES/"
 cp "$ROOT/client/"*.py "$RES/client/"
 cp "$ROOT/macos/runtime.py" "$RES/macos/"
@@ -145,17 +171,36 @@ DMG_SRC="$STAGE/dmg_root"
 mkdir -p "$DMG_SRC"
 cp -R "$BUNDLE" "$DMG_SRC/"
 ln -s /Applications "$DMG_SRC/Applications"
-cat > "$DMG_SRC/首次打开说明.txt" <<'TXT'
-QwenDive (千跃) macOS 体验版安装步骤（Apple Silicon / macOS 14+）：
-1. 将左侧 QwenDive.app 拖入右侧 Applications（应用程序）文件夹。
-2. 首次打开若提示「无法验证开发者」，请右键点击 QwenDive.app -> 选择「打开」，或在终端运行：
+cat > "$DMG_SRC/README_INSTALL.txt" <<'TXT'
+QwenDive Beta for macOS (Apple Silicon / macOS 14+) — Quick Start
+=================================================================
+1. Drag QwenDive.app into the Applications folder.
+2. On first launch, if macOS says the developer cannot be verified,
+   right-click QwenDive.app -> Open, or run in Terminal:
      xattr -dr com.apple.quarantine /Applications/QwenDive.app
-3. 首次启动会自动弹出体验码激活窗口，粘贴管理员发给你的体验码点「验证并开始体验」即可。
-4. 按菜单栏提示依次授予「屏幕录制」「麦克风」「辅助功能」权限即可语音操控。
+3. Paste your Beta invite code in the activation dialog (or click
+   Advanced Settings to configure your own DashScope / OpenAI API key).
+4. Grant Screen Recording, Microphone, and Accessibility permissions
+   when prompted. User settings persist in ~/.qwendive/.env across updates.
+
+中文说明：
+1. 将左侧 QwenDive.app 拖入右侧 Applications（应用程序）文件夹。
+2. 首次打开若提示「无法验证开发者」，右键 QwenDive.app -> 打开，或在终端执行：
+     xattr -dr com.apple.quarantine /Applications/QwenDive.app
+3. 首次启动会自动弹出体验码激活窗口，粘贴体验码点击验证即可（默认英文，可在顶部栏一键切换中文）。
+4. 后续有新版时会自动后台下载 .dmg，拖动覆盖安装不会丢失已保存的体验码和配置。
 TXT
 
-OUT_DMG="$ROOT/dist/QwenDive-Beta-macOS-arm64${SUFFIX}.dmg"
+OUT_DMG="$ROOT/dist/QwenDive-Beta-v${VERSION}-macOS-arm64${SUFFIX}.dmg"
 rm -f "$OUT_DMG"
-hdiutil create -volname "QwenDive Beta ${VERSION}" -srcfolder "$DMG_SRC" -ov -format UDZO "$OUT_DMG"
+for attempt in 1 2 3; do
+  if hdiutil create -volname "QwenDive Beta v${VERSION}" -srcfolder "$DMG_SRC" -ov -format UDZO "$OUT_DMG"; then
+    break
+  fi
+  echo "[Warn] hdiutil create failed (attempt ${attempt}/3), retrying in 4s..."
+  rm -f "$OUT_DMG"
+  sleep 4
+done
+test -s "$OUT_DMG"
 SIZE_MB="$(du -m "$OUT_DMG" | awk '{print $1}')"
 echo "[DONE] macOS Beta DMG ready: $OUT_DMG (${SIZE_MB} MB)"

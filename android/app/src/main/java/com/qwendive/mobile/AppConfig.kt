@@ -31,10 +31,11 @@ object AppConfig {
     fun hasBuiltInToken(): Boolean = builtInToken().isNotEmpty()
 
     fun getServerUrl(ctx: Context): String {
+        val baked = builtInServerUrl()
+        if (baked.isNotEmpty()) return baked
         val saved = (prefs(ctx).getString(KEY_SERVER, "") ?: "").trim()
         if (saved.isEmpty() || saved.equals(DEFAULT_SERVER_URL, ignoreCase = true)) {
-            val baked = builtInServerUrl()
-            return baked.ifEmpty { DEFAULT_SERVER_URL }
+            return DEFAULT_SERVER_URL
         }
         return normalizeServerUrl(saved)
     }
@@ -168,7 +169,15 @@ object I18n {
         "chk.tts" to Pair("Voice Reply (Muted by default)", "开启语音播报（默认静音）"),
         "btn.verify" to Pair("🔍 Verify Code", "🔍 验证体验码"),
         "btn.save" to Pair("💾 Save", "💾 保存配置"),
+        "msg.saved" to Pair("✅ Saved", "✅ 已保存"),
+        "msg.saved_log" to Pair("Settings saved", "配置已保存"),
+        "msg.verifying" to Pair("⏳ Verifying…", "⏳ 正在验证…"),
+        "msg.ready" to Pair("▸ Ready.", "▸ 就绪。"),
+        "msg.net_err" to Pair("Cannot reach QwenDive Gateway — please check network.", "无法连接官方网关，请检查网络连接。"),
+        "msg.enter_token" to Pair("Please enter your invite code first.", "请先输入体验码。"),
         "upd.found" to Pair("New version v%s available", "发现新版本 v%s"),
+        "upd.log_found" to Pair("⬆️ New version v%s detected, downloading…", "⬆️ 检测到新版本 v%s，正在后台自动下载…"),
+        "upd.log_ready" to Pair("✅ v%s downloaded and ready to install", "✅ 新版本 v%s 已下载完成，点击立即安装"),
         "upd.downloading" to Pair("Downloading v%s… %d%%", "正在后台下载 v%s… %d%%"),
         "upd.ready" to Pair("v%s downloaded · Ready to install", "v%s 已下载就绪 · 点击立即安装"),
         "upd.failed" to Pair("Download failed · Tap to retry", "下载失败 · 点击重试"),

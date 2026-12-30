@@ -243,7 +243,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             typeface = UiTokens.FONT_FAMILY
             textSize = UiTokens.SIZE_UI
             text = I18n.tr(this@FloatingOrbService, "pill.approve")
-            setBackgroundResource(R.drawable.bg_btn_primary_white)
+            setBackgroundResource(R.drawable.bg_btn_primary_rect)
             setTextColor(Color.WHITE)
             setOnClickListener {
                 approvalRow.visibility = View.GONE

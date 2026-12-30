@@ -82,15 +82,15 @@ QPushButton:hover {{
     background: #2C2C30;
 }}
 QPushButton#StartBtn {{
-    background: #F5F5F5;
-    border: none;
-    color: #141414;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #3B82F6, stop:1 #6366F1);
+    border: 1px solid rgba(255, 255, 255, 34);
+    color: #FFFFFF;
     padding: 9px 20px;
     font-size: {FONT_BODY}px;
     font-weight: 700;
 }}
 QPushButton#StartBtn:hover {{
-    background: #FFFFFF;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #4E8FF8, stop:1 #7579F5);
 }}
 QPushButton#StartBtn:disabled {{
     background: #2A2A2F;

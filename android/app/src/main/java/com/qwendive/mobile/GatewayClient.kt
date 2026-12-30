@@ -150,7 +150,9 @@ class GatewayClient(
             .header("Authorization", "Bearer $token")
             .build()
 
-        SessionLogBus.post("Connecting to Gateway ($base)…")
+        SessionLogBus.post(
+            if (AppConfig.hasBuiltInServer()) "Connecting to QwenDive Cloud Gateway…" else "Connecting to Gateway…"
+        )
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 SessionLogBus.post("Connected to QwenDive Gateway (Android mode)")
@@ -163,7 +165,7 @@ class GatewayClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val msg = t.message ?: t.javaClass.simpleName
+                val msg = sanitizeNetworkError(t)
                 SessionLogBus.post("WS disconnected: $msg")
                 sink.onConnectionState(false, msg)
                 if (shouldRun) {
@@ -431,17 +433,30 @@ class GatewayClient(
         }
     }
 
+    private fun sanitizeNetworkError(t: Throwable): String {
+        val raw = t.message ?: t.javaClass.simpleName
+        // Never expose raw internal gateway IP/port in user-facing alerts or logs
+        if (raw.contains(Regex("""\d{1,3}(?:\.\d{1,3}){3}""")) ||
+            t is java.net.ConnectException ||
+            t is java.net.UnknownHostException ||
+            t is java.net.SocketTimeoutException
+        ) {
+            return I18n.tr(context, "msg.net_err")
+        }
+        return raw
+    }
+
     /** Verify invite code / token against `POST /api/beta/verify`. */
     suspend fun verifyInviteCode(wsUrl: String, token: String): Pair<Boolean, String> {
         val cleanTok = token.trim()
-        if (cleanTok.isEmpty()) return Pair(false, "Please enter your invite code / token first.")
+        if (cleanTok.isEmpty()) return Pair(false, I18n.tr(context, "msg.enter_token"))
         val url = AppConfig.buildHttpApiUrl(wsUrl, "/api/beta/verify")
         val body = JSONObject().put("token", cleanTok).toString()
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $cleanTok")
-            .header("User-Agent", "QwenDive-Android/0.6.6")
+            .header("User-Agent", "QwenDive-Android/${BuildConfig.VERSION_NAME}")
             .post(body)
             .build()
         return try {
@@ -454,7 +469,7 @@ class GatewayClient(
                 Pair(ok, msg)
             }
         } catch (e: Exception) {
-            Pair(false, "Connection failed: ${e.message ?: e.javaClass.simpleName}")
+            Pair(false, sanitizeNetworkError(e))
         }
     }
 

@@ -21,9 +21,14 @@ def resolve_profile_dir() -> Path:
     return Path.home() / ".qwendive"
 
 
+def _is_immutable_bundle(directory: Path) -> bool:
+    """macOS .app bundles must never be mutated at runtime (preserves signature & settings across DMG upgrades)."""
+    return ".app/Contents/" in directory.as_posix()
+
+
 def resolve_writable_env_path() -> Path:
-    """Return writable `.env` path: app root when writable, or `~/.qwendive/.env` for read-only `.app`/`.deb` installs."""
-    if _dir_is_writable(ROOT):
+    """Return writable `.env` path: app root when writable, or `~/.qwendive/.env` for `.app`/`.deb` installs."""
+    if not _is_immutable_bundle(ROOT) and _dir_is_writable(ROOT):
         return ROOT / ".env"
     prof = resolve_profile_dir()
     try:
@@ -34,12 +39,12 @@ def resolve_writable_env_path() -> Path:
 
 
 def load_defaults() -> None:
-    """Lightweight .env loader checking app root and user profile dir (supports read-only `.app`/`.deb`)."""
+    """Lightweight .env loader checking app root and user profile dir (supports `.app`/`.deb` upgrades)."""
     user_env = resolve_profile_dir() / ".env"
-    if _dir_is_writable(ROOT):
+    if not _is_immutable_bundle(ROOT) and _dir_is_writable(ROOT):
         candidates = (ROOT / ".env", ROOT / "client" / ".env", user_env)
     else:
-        # Installed under read-only `/Applications/QwenDive.app` or `/opt/qwendive`: user activation takes precedence!
+        # Installed under `/Applications/QwenDive.app` or `/opt/qwendive`: user activation takes precedence!
         candidates = (user_env, ROOT / ".env", ROOT / "client" / ".env")
     for env_path in candidates:
         if not env_path.is_file():

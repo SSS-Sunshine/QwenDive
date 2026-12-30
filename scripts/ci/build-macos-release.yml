@@ -1,0 +1,74 @@
+name: Build macOS Apple Silicon DMG Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without v prefix (e.g. 0.6.7)"
+        required: true
+        type: string
+      release_tag:
+        description: "GitHub Release tag to attach the built DMG (e.g. v0.6.7); leave blank for artifact only"
+        required: false
+        default: ""
+        type: string
+      max_lanes:
+        description: "Default parallel lanes per client (1-8)"
+        required: false
+        default: "8"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-arm64:
+    name: macOS Apple Silicon (.dmg)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify hosted server secret configured
+        env:
+          BETA_SERVER: ${{ secrets.QWENDIVE_BETA_SERVER }}
+        run: |
+          if [ -z "$BETA_SERVER" ]; then
+            echo "::error::Repository secret QWENDIVE_BETA_SERVER is not set."
+            exit 1
+          fi
+
+      - name: Download Edge ONNX Models
+        run: python3 scripts/download_models.py
+
+      - name: Build & Sign macOS Beta DMG (Apple Silicon)
+        env:
+          BETA_SERVER: ${{ secrets.QWENDIVE_BETA_SERVER }}
+          BETA_INVITE: ${{ secrets.QWENDIVE_BETA_DEFAULT_TOKEN }}
+        run: |
+          ARGS=(--server "$BETA_SERVER" --max-lanes "${{ inputs.max_lanes }}" --version "${{ inputs.version }}")
+          if [ -n "$BETA_INVITE" ]; then
+            ARGS+=(--invite-code "$BETA_INVITE")
+          fi
+          bash scripts/build_beta_macos.sh "${ARGS[@]}"
+          ls -lh dist/QwenDive-Beta-v${{ inputs.version }}-macOS-arm64.dmg
+          shasum -a 256 dist/QwenDive-Beta-v${{ inputs.version }}-macOS-arm64.dmg
+
+      - name: Upload macOS DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QwenDive-Beta-v${{ inputs.version }}-macOS-arm64
+          path: dist/QwenDive-Beta-v${{ inputs.version }}-macOS-arm64.dmg
+          retention-days: 14
+
+      - name: Attach macOS DMG to GitHub Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" \
+            "dist/QwenDive-Beta-v${{ inputs.version }}-macOS-arm64.dmg" \
+            --clobber
