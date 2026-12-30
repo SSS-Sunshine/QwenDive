@@ -19,17 +19,55 @@ object AppConfig {
 
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-    fun getServerUrl(ctx: Context): String =
-        normalizeServerUrl(prefs(ctx).getString(KEY_SERVER, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
-
-    fun setServerUrl(ctx: Context, url: String) {
-        prefs(ctx).edit().putString(KEY_SERVER, normalizeServerUrl(url)).apply()
+    fun builtInServerUrl(): String {
+        val raw = BuildConfig.DEFAULT_SERVER_URL.trim()
+        return if (raw.isEmpty()) "" else normalizeServerUrl(raw)
     }
 
-    fun getToken(ctx: Context): String = (prefs(ctx).getString(KEY_TOKEN, "") ?: "").trim()
+    fun builtInToken(): String = BuildConfig.DEFAULT_TOKEN.trim()
+
+    fun hasBuiltInServer(): Boolean = builtInServerUrl().isNotEmpty()
+
+    fun hasBuiltInToken(): Boolean = builtInToken().isNotEmpty()
+
+    fun getServerUrl(ctx: Context): String {
+        val saved = (prefs(ctx).getString(KEY_SERVER, "") ?: "").trim()
+        if (saved.isEmpty() || saved.equals(DEFAULT_SERVER_URL, ignoreCase = true)) {
+            val baked = builtInServerUrl()
+            return baked.ifEmpty { DEFAULT_SERVER_URL }
+        }
+        return normalizeServerUrl(saved)
+    }
+
+    fun isUsingCustomServer(ctx: Context): Boolean {
+        val saved = (prefs(ctx).getString(KEY_SERVER, "") ?: "").trim()
+        if (saved.isEmpty() || saved.equals(DEFAULT_SERVER_URL, ignoreCase = true)) return false
+        val baked = builtInServerUrl()
+        return baked.isEmpty() || !normalizeServerUrl(saved).equals(baked, ignoreCase = true)
+    }
+
+    fun setServerUrl(ctx: Context, url: String) {
+        val trimmed = url.trim()
+        val baked = builtInServerUrl()
+        if (trimmed.isEmpty() || (baked.isNotEmpty() && normalizeServerUrl(trimmed).equals(baked, ignoreCase = true))) {
+            prefs(ctx).edit().remove(KEY_SERVER).apply()
+        } else {
+            prefs(ctx).edit().putString(KEY_SERVER, normalizeServerUrl(trimmed)).apply()
+        }
+    }
+
+    fun getToken(ctx: Context): String {
+        val saved = (prefs(ctx).getString(KEY_TOKEN, "") ?: "").trim()
+        return saved.ifEmpty { builtInToken() }
+    }
 
     fun setToken(ctx: Context, token: String) {
-        prefs(ctx).edit().putString(KEY_TOKEN, token.trim()).apply()
+        val trimmed = token.trim()
+        if (trimmed.isEmpty() && hasBuiltInToken()) {
+            prefs(ctx).edit().remove(KEY_TOKEN).apply()
+        } else {
+            prefs(ctx).edit().putString(KEY_TOKEN, trimmed).apply()
+        }
     }
 
     fun getLang(ctx: Context): String {
@@ -118,13 +156,29 @@ object I18n {
         "safety.auto" to Pair("+ Full Access", "+ 完全访问"),
         "guide.on" to Pair("⭕ Guide: On", "⭕ 仅标注: 开"),
         "guide.off" to Pair("⭕ Guide", "⭕ 仅标注"),
-        "grp.conn" to Pair("1. Gateway & Beta Invite Code", "1. 网关地址与体验码"),
-        "lbl.server" to Pair("Gateway WebSocket URL", "网关 WebSocket 地址"),
+        "grp.conn" to Pair("1. Beta Trial & Connection", "1. 体验码与连接状态"),
+        "hosted.ready" to Pair("☁ Hosted Beta Gateway · Auto-configured", "☁ 官方托管网关 · 已自动配置（免填地址）"),
+        "hosted.custom" to Pair("⚙ Using custom self-hosted gateway", "⚙ 当前使用自定义自建网关"),
+        "token.prefilled" to Pair("Trial code pre-filled — ready to use (editable)", "体验码已自动填好，可直接开用（也可替换为个人码）"),
+        "adv.show" to Pair("▸ Advanced: Custom Server", "▸ 高级：自建服务器地址"),
+        "adv.hide" to Pair("▾ Advanced: Custom Server", "▾ 高级：自建服务器地址"),
+        "lbl.server" to Pair("Custom Gateway WebSocket URL (optional)", "自定义网关 WebSocket 地址（可选）"),
         "lbl.token" to Pair("Invite Code / Access Token", "专属体验码 / 访问密钥"),
         "chk.tls" to Pair("Accept self-signed HTTPS/WSS certificate", "信任自签名 HTTPS/WSS 证书"),
         "chk.tts" to Pair("Voice Reply (Muted by default)", "开启语音播报（默认静音）"),
         "btn.verify" to Pair("🔍 Verify Code", "🔍 验证体验码"),
         "btn.save" to Pair("💾 Save", "💾 保存配置"),
+        "upd.found" to Pair("New version v%s available", "发现新版本 v%s"),
+        "upd.downloading" to Pair("Downloading v%s… %d%%", "正在后台下载 v%s… %d%%"),
+        "upd.ready" to Pair("v%s downloaded · Ready to install", "v%s 已下载就绪 · 点击立即安装"),
+        "upd.failed" to Pair("Download failed · Tap to retry", "下载失败 · 点击重试"),
+        "upd.btn_install" to Pair("Install", "立即更新"),
+        "upd.btn_downloading" to Pair("Downloading", "下载中"),
+        "upd.btn_retry" to Pair("Retry", "重试"),
+        "upd.perm_hint" to Pair(
+            "Please allow 'Install unknown apps' for QwenDive, then return to install.",
+            "请开启 QwenDive 的「安装未知应用」权限，返回后将自动继续安装。"
+        ),
         "grp.perms" to Pair("2. No-Root Permissions (3 Steps)", "2. 免 Root 权限准备（3 步）"),
         "perm.a11y" to Pair("Accessibility Service (Screen & Touch)", "无障碍服务（免 Root 截屏与触控）"),
         "perm.overlay" to Pair("Display Over Other Apps (Floating Orb)", "悬浮窗权限（悬浮球与红圈标记）"),

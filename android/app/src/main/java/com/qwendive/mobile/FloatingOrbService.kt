@@ -181,8 +181,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
             typeface = UiTokens.FONT_FAMILY
             text = "■"
             textSize = UiTokens.SIZE_UI
-            setBackgroundResource(R.drawable.bg_btn_primary_white)
-            setTextColor(Color.parseColor("#141414"))
+            setBackgroundResource(R.drawable.bg_btn_danger_red)
+            setTextColor(Color.WHITE)
             setPadding(0, 0, 0, 0)
             setOnClickListener {
                 gateway.sendManualBargeIn()
@@ -212,7 +212,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             text = "↑"
             textSize = UiTokens.SIZE_BODY
             setBackgroundResource(R.drawable.bg_btn_primary_white)
-            setTextColor(Color.parseColor("#141414"))
+            setTextColor(Color.WHITE)
             setOnClickListener {
                 val txt = edQuickCmd.text.toString().trim()
                 if (txt.isNotEmpty()) {
@@ -244,7 +244,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             textSize = UiTokens.SIZE_UI
             text = I18n.tr(this@FloatingOrbService, "pill.approve")
             setBackgroundResource(R.drawable.bg_btn_primary_white)
-            setTextColor(Color.parseColor("#141414"))
+            setTextColor(Color.WHITE)
             setOnClickListener {
                 approvalRow.visibility = View.GONE
                 gateway.sendApprovalDecision(true)

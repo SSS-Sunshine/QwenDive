@@ -20,42 +20,63 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Codex-styled Page-1 Control Console for QwenDive Mobile (No-Root Android):
  *   - Sticky matte-graphite Top Status Bar (#181818) with live status pill, permission counter,
- *     one-tap `🌐 中文 / 🌐 EN` toggle, and collapsible Setup drawer.
- *   - Codex conversation stream (right-aligned #263B70 user bubbles, muted #8E8E93 action rows).
- *   - Centered floating status pill + sticky bottom Codex Composer Pill (#222225) with amber
- *     safety chip and crisp white circular CTA button (#F5F5F5).
+ *     auto-update pill, one-tap `🌐 中文 / 🌐 EN` toggle, and collapsible Setup drawer.
+ *   - Built-in background auto-updater (startup + 60s poll, SHA-256 verified APK download & one-tap install).
+ *   - Zero-config hosted Beta setup: WebSocket URL hidden by default (collapsible Advanced toggle for
+ *     self-hosters), and trial invite code pre-filled out of the box.
+ *   - Codex conversation stream + centered floating status pill + sticky bottom Composer Pill (#222225)
+ *     with sleek custom-painted gradient vector CTA button (`CtaActionButton`).
  */
 class MainActivity : AppCompatActivity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var updateLoopJob: Job? = null
+    private var downloadJob: Job? = null
 
     // Top Status Bar
     private lateinit var lblTitle: TextView
     private lateinit var pillState: TextView
     private lateinit var pillPerms: TextView
+    private lateinit var pillUpdate: TextView
     private lateinit var btnLang: Button
     private lateinit var btnToggleSetup: Button
 
-    // Collapsible Setup Panel (Gateway + 3-Step Permissions)
+    // Auto-Update Banner (below Top Bar)
+    private lateinit var updateBanner: LinearLayout
+    private lateinit var lblUpdateTitle: TextView
+    private lateinit var lblUpdateSub: TextView
+    private lateinit var btnUpdateAction: Button
+
+    // Collapsible Setup Panel (Connection + 3-Step Permissions)
     private lateinit var setupPanel: LinearLayout
     private lateinit var lblSubtitle: TextView
     private lateinit var lblGrpConn: TextView
-    private lateinit var lblServer: TextView
-    private lateinit var edServer: EditText
+    private lateinit var lblHostedBadge: TextView
     private lateinit var lblToken: TextView
     private lateinit var edToken: EditText
+    private lateinit var lblTokenHint: TextView
+    private lateinit var btnToggleAdvanced: TextView
+    private lateinit var advancedServerBox: LinearLayout
+    private lateinit var lblServer: TextView
+    private lateinit var edServer: EditText
     private lateinit var chkTls: CheckBox
     private lateinit var chkTts: CheckBox
     private lateinit var btnVerify: Button
@@ -78,9 +99,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var edQuickCmd: EditText
     private lateinit var btnSafetyChip: TextView
     private lateinit var btnGuideChip: TextView
-    private lateinit var btnWakeCta: Button
+    private lateinit var btnWakeCta: CtaActionButton
 
     private var setupExpanded = true
+    private var advancedServerExpanded = false
+
+    // Auto-update state
+    private var latestUpdate: UpdateInfo? = null
+    private var downloadedApk: File? = null
+    private var downloadPercent: Int = -1
+    private var downloadFailed: Boolean = false
+    private var pendingInstallAfterPerm: Boolean = false
 
     private val logListener: (String) -> Unit = {
         runOnUiThread { refreshLogs() }
@@ -88,23 +117,36 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        advancedServerExpanded = !AppConfig.hasBuiltInServer() || AppConfig.isUsingCustomServer(this)
         buildUi()
         loadConfig()
+        applyInitialSetupCollapse()
         applyLanguage()
         refreshPermissions()
         refreshWakeButton()
         refreshLogs()
         SessionLogBus.subscribe(logListener)
+        startAutoUpdatePolling()
     }
 
     override fun onResume() {
         super.onResume()
         refreshPermissions()
         refreshWakeButton()
+        val apk = downloadedApk
+        if (pendingInstallAfterPerm && apk != null && apk.isFile &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())
+        ) {
+            pendingInstallAfterPerm = false
+            AppUpdater.launchApkInstaller(this, apk)
+        }
     }
 
     override fun onDestroy() {
         SessionLogBus.unsubscribe(logListener)
+        updateLoopJob?.cancel()
+        downloadJob?.cancel()
+        uiScope.cancel()
         super.onDestroy()
     }
 
@@ -116,6 +158,18 @@ class MainActivity : AppCompatActivity() {
             setStroke(dp(1), Color.parseColor(strokeHex))
             cornerRadius = dp(radiusDp).toFloat()
         }
+
+    private fun applyInitialSetupCollapse() {
+        val allPerms = QwenDiveAccessibilityService.isConnected &&
+            Settings.canDrawOverlays(this) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val readyConn = AppConfig.getServerUrl(this).let {
+            it.isNotBlank() && !it.contains("YOUR_SERVER_HOST", ignoreCase = true)
+        } && AppConfig.getToken(this).isNotBlank()
+        setupExpanded = !(allPerms && readyConn)
+        setupPanel.visibility = if (setupExpanded) View.VISIBLE else View.GONE
+        advancedServerBox.visibility = if (advancedServerExpanded) View.VISIBLE else View.GONE
+    }
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
@@ -162,7 +216,22 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(3), dp(8), dp(3))
             setOnClickListener { toggleSetupPanel() }
         }
-        topBar.addView(pillPerms)
+        topBar.addView(pillPerms, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { marginEnd = dp(6) })
+
+        pillUpdate = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.parseColor("#4ADE80"))
+            paint.isFakeBoldText = true
+            background = makePillDrawable("#182820", "#22543D", 10)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            visibility = View.GONE
+            setOnClickListener { onUpdateActionClicked() }
+        }
+        topBar.addView(pillUpdate)
 
         topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
@@ -182,6 +251,7 @@ class MainActivity : AppCompatActivity() {
                 applyLanguage()
                 refreshPermissions()
                 refreshWakeButton()
+                refreshUpdateBannerUi()
             }
         }
         topBar.addView(btnLang, LinearLayout.LayoutParams(
@@ -210,6 +280,53 @@ class MainActivity : AppCompatActivity() {
         root.addView(View(this).apply { setBackgroundColor(Color.parseColor("#262626")) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
 
+        // ---- 1b. Sleek Auto-Update Ready Banner (hidden until a newer version is detected) ----
+        updateBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = makePillDrawable("#15241D", "#22543D", 12)
+            setPadding(dp(12), dp(9), dp(10), dp(9))
+            visibility = View.GONE
+        }
+        val updTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lblUpdateTitle = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
+            setTextColor(Color.parseColor("#ECFDF5"))
+            paint.isFakeBoldText = true
+        }
+        lblUpdateSub = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.parseColor("#86EFAC"))
+            setPadding(0, dp(2), 0, 0)
+        }
+        updTextCol.addView(lblUpdateTitle)
+        updTextCol.addView(lblUpdateSub)
+        updateBanner.addView(updTextCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(10)
+        })
+
+        btnUpdateAction = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            isAllCaps = false
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+            background = makePillDrawable("#10B981", "#34D399", 10)
+            minimumHeight = 0
+            minHeight = 0
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { onUpdateActionClicked() }
+        }
+        updateBanner.addView(btnUpdateAction)
+        root.addView(updateBanner, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { setMargins(dp(14), dp(10), dp(14), 0) })
+
         // ---- 2. Scrollable Middle Canvas (#141414) ----
         scrollView = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#141414"))
@@ -231,37 +348,77 @@ class MainActivity : AppCompatActivity() {
         }
         setupPanel.addView(lblSubtitle)
 
-        // Card 1: Connection & Invite Code
+        // Card 1: Zero-Config Connection & Pre-Filled Invite Code
         val connCard = makeCard()
         lblGrpConn = makeSectionTitle()
         connCard.addView(lblGrpConn)
 
-        lblServer = makeFieldLabel()
-        edServer = makeEditText()
-        connCard.addView(lblServer)
-        connCard.addView(edServer)
+        lblHostedBadge = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.parseColor("#4ADE80"))
+            paint.isFakeBoldText = true
+            background = makePillDrawable("#16251E", "#22543D", 10)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        connCard.addView(lblHostedBadge, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(6) })
 
         lblToken = makeFieldLabel()
         edToken = makeEditText()
         connCard.addView(lblToken)
         connCard.addView(edToken)
 
-        chkTls = CheckBox(this).apply {
+        lblTokenHint = TextView(this).apply {
             typeface = UiTokens.FONT_FAMILY
-            setTextColor(Color.parseColor("#D4D4D8"))
-            textSize = UiTokens.SIZE_UI
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.parseColor("#8E8E93"))
+            setPadding(dp(2), dp(4), dp(2), dp(4))
         }
+        connCard.addView(lblTokenHint)
+
         chkTts = CheckBox(this).apply {
             typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#D4D4D8"))
             textSize = UiTokens.SIZE_UI
         }
-        connCard.addView(chkTls)
         connCard.addView(chkTts)
+
+        // Collapsible Advanced Server section (hidden by default on hosted Beta APK!)
+        btnToggleAdvanced = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.parseColor("#8E8E93"))
+            setPadding(dp(2), dp(6), dp(2), dp(4))
+            setOnClickListener {
+                advancedServerExpanded = !advancedServerExpanded
+                advancedServerBox.visibility = if (advancedServerExpanded) View.VISIBLE else View.GONE
+                applyAdvancedLabel()
+            }
+        }
+        connCard.addView(btnToggleAdvanced)
+
+        advancedServerBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (advancedServerExpanded) View.VISIBLE else View.GONE
+        }
+        lblServer = makeFieldLabel()
+        edServer = makeEditText()
+        chkTls = CheckBox(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            setTextColor(Color.parseColor("#D4D4D8"))
+            textSize = UiTokens.SIZE_UI
+        }
+        advancedServerBox.addView(lblServer)
+        advancedServerBox.addView(edServer)
+        advancedServerBox.addView(chkTls)
+        connCard.addView(advancedServerBox)
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, dp(8), 0, 0)
         }
         btnVerify = Button(this).apply {
             typeface = UiTokens.FONT_FAMILY
@@ -276,7 +433,7 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             textSize = UiTokens.SIZE_UI
             setBackgroundResource(R.drawable.bg_btn_primary_white)
-            setTextColor(Color.parseColor("#141414"))
+            setTextColor(Color.WHITE)
             paint.isFakeBoldText = true
             setOnClickListener { saveConfig() }
         }
@@ -422,24 +579,126 @@ class MainActivity : AppCompatActivity() {
 
         compBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
-        btnWakeCta = Button(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            text = "▶"
-            textSize = UiTokens.SIZE_BODY
-            isAllCaps = false
-            setBackgroundResource(R.drawable.bg_btn_primary_white)
-            setTextColor(Color.parseColor("#141414"))
-            paint.isFakeBoldText = true
-            setPadding(0, 0, 0, 0)
+        btnWakeCta = CtaActionButton(this).apply {
             setOnClickListener { dispatchComposerOrToggle() }
         }
-        compBar.addView(btnWakeCta, LinearLayout.LayoutParams(dp(36), dp(36)))
+        compBar.addView(btnWakeCta, LinearLayout.LayoutParams(dp(38), dp(38)))
 
         composer.addView(compBar)
         compOuter.addView(composer)
         root.addView(compOuter)
 
         setContentView(root)
+    }
+
+    // ---- Auto-Updater Polling & One-Tap Install ----
+
+    private fun startAutoUpdatePolling() {
+        updateLoopJob?.cancel()
+        updateLoopJob = uiScope.launch {
+            delay(1500L)
+            while (isActive) {
+                checkUpdateOnce()
+                delay(AppUpdater.CHECK_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun checkUpdateOnce() {
+        val found = withContext(Dispatchers.IO) { AppUpdater.fetchLatestUpdate(this@MainActivity) }
+        if (found == null) return
+        val prev = latestUpdate
+        latestUpdate = found
+        if (prev?.version != found.version) {
+            downloadedApk = null
+            downloadPercent = -1
+            downloadFailed = false
+            SessionLogBus.post("⬆️ New version v${found.version} detected, downloading in background…")
+            refreshUpdateBannerUi()
+            startApkDownload(found)
+        } else if (downloadedApk == null && downloadJob?.isActive != true && !downloadFailed) {
+            startApkDownload(found)
+        }
+    }
+
+    private fun startApkDownload(info: UpdateInfo) {
+        if (downloadJob?.isActive == true) return
+        downloadFailed = false
+        downloadPercent = 0
+        refreshUpdateBannerUi()
+        downloadJob = uiScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    AppUpdater.downloadApk(this@MainActivity, info) { pct ->
+                        runOnUiThread {
+                            downloadPercent = pct
+                            refreshUpdateBannerUi()
+                        }
+                    }
+                }
+                downloadedApk = file
+                downloadPercent = 100
+                downloadFailed = false
+                SessionLogBus.post("✅ v${info.version} ready to install")
+                refreshUpdateBannerUi()
+            } catch (e: Exception) {
+                downloadFailed = true
+                downloadPercent = -1
+                SessionLogBus.post("⚠️ Update download failed: ${e.message}")
+                refreshUpdateBannerUi()
+            }
+        }
+    }
+
+    private fun onUpdateActionClicked() {
+        val info = latestUpdate ?: return
+        val apk = downloadedApk
+        if (apk != null && apk.isFile) {
+            val started = AppUpdater.launchApkInstaller(this, apk)
+            if (!started) {
+                pendingInstallAfterPerm = true
+                Toast.makeText(this, I18n.tr(this, "upd.perm_hint"), Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        if (downloadJob?.isActive != true) {
+            startApkDownload(info)
+        }
+    }
+
+    private fun refreshUpdateBannerUi() {
+        val info = latestUpdate
+        if (info == null) {
+            pillUpdate.visibility = View.GONE
+            updateBanner.visibility = View.GONE
+            return
+        }
+        pillUpdate.visibility = View.VISIBLE
+        pillUpdate.text = "⬆ v${info.version}"
+        updateBanner.visibility = View.VISIBLE
+        lblUpdateTitle.text = String.format(I18n.tr(this, "upd.found"), info.version)
+        when {
+            downloadedApk?.isFile == true -> {
+                lblUpdateSub.text = String.format(I18n.tr(this, "upd.ready"), info.version)
+                btnUpdateAction.text = I18n.tr(this, "upd.btn_install")
+                btnUpdateAction.isEnabled = true
+            }
+            downloadFailed -> {
+                lblUpdateSub.text = I18n.tr(this, "upd.failed")
+                btnUpdateAction.text = I18n.tr(this, "upd.btn_retry")
+                btnUpdateAction.isEnabled = true
+            }
+            downloadPercent >= 0 -> {
+                lblUpdateSub.text = String.format(I18n.tr(this, "upd.downloading"), info.version, downloadPercent)
+                btnUpdateAction.text = "${I18n.tr(this, "upd.btn_downloading")} $downloadPercent%"
+                btnUpdateAction.isEnabled = false
+            }
+            else -> {
+                lblUpdateSub.text = info.releaseNotes.ifEmpty { "v${info.version}" }.take(64)
+                btnUpdateAction.text = I18n.tr(this, "upd.btn_install")
+                btnUpdateAction.isEnabled = true
+            }
+        }
     }
 
     private fun toggleSetupPanel() {
@@ -536,18 +795,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadConfig() {
-        edServer.setText(AppConfig.getServerUrl(this))
+        // When built-in hosted server is baked in and user hasn't customized it, keep custom box blank
+        if (AppConfig.hasBuiltInServer() && !AppConfig.isUsingCustomServer(this)) {
+            edServer.setText("")
+            edServer.hint = "wss://host:8151/ws/skydive-native"
+        } else {
+            edServer.setText(AppConfig.getServerUrl(this))
+        }
         edToken.setText(AppConfig.getToken(this))
         chkTls.isChecked = AppConfig.isTrustSelfSigned(this)
         chkTts.isChecked = AppConfig.isTtsEnabled(this)
+        refreshHostedBadge()
+    }
+
+    private fun refreshHostedBadge() {
+        val hasBuiltIn = AppConfig.hasBuiltInServer()
+        if (!hasBuiltIn) {
+            lblHostedBadge.visibility = View.GONE
+            return
+        }
+        lblHostedBadge.visibility = View.VISIBLE
+        if (AppConfig.isUsingCustomServer(this)) {
+            lblHostedBadge.text = I18n.tr(this, "hosted.custom")
+            lblHostedBadge.setTextColor(Color.parseColor("#E59838"))
+            lblHostedBadge.background = makePillDrawable("#2A2218", "#5A4220", 10)
+        } else {
+            lblHostedBadge.text = I18n.tr(this, "hosted.ready")
+            lblHostedBadge.setTextColor(Color.parseColor("#4ADE80"))
+            lblHostedBadge.background = makePillDrawable("#16251E", "#22543D", 10)
+        }
     }
 
     private fun saveConfig() {
-        AppConfig.setServerUrl(this, edServer.text.toString())
+        val rawSrv = edServer.text.toString().trim()
+        if (advancedServerExpanded || !AppConfig.hasBuiltInServer() || rawSrv.isNotEmpty()) {
+            AppConfig.setServerUrl(this, rawSrv)
+        }
         AppConfig.setToken(this, edToken.text.toString())
         AppConfig.setTrustSelfSigned(this, chkTls.isChecked)
         AppConfig.setTtsEnabled(this, chkTts.isChecked)
-        edServer.setText(AppConfig.getServerUrl(this))
+        edToken.setText(AppConfig.getToken(this))
+        refreshHostedBadge()
         lblVerifyResult.setTextColor(Color.parseColor("#4ADE80"))
         lblVerifyResult.text = "✅ Saved"
         SessionLogBus.post("Settings saved")
@@ -595,6 +883,11 @@ class MainActivity : AppCompatActivity() {
         btnGuideChip.setTextColor(Color.parseColor(if (guideOn) "#F5F5F5" else "#9A9AA0"))
     }
 
+    private fun applyAdvancedLabel() {
+        btnToggleAdvanced.text = I18n.tr(this, if (advancedServerExpanded) "adv.hide" else "adv.show")
+        btnToggleAdvanced.visibility = if (AppConfig.hasBuiltInServer()) View.VISIBLE else View.GONE
+    }
+
     private fun applyLanguage() {
         lblTitle.text = I18n.tr(this, "bar.brand")
         lblSubtitle.text = I18n.tr(this, "subtitle")
@@ -602,6 +895,8 @@ class MainActivity : AppCompatActivity() {
         lblGrpConn.text = I18n.tr(this, "grp.conn")
         lblServer.text = I18n.tr(this, "lbl.server")
         lblToken.text = I18n.tr(this, "lbl.token")
+        lblTokenHint.text = I18n.tr(this, "token.prefilled")
+        lblTokenHint.visibility = if (AppConfig.hasBuiltInToken()) View.VISIBLE else View.GONE
         chkTls.text = I18n.tr(this, "chk.tls")
         chkTts.text = I18n.tr(this, "chk.tts")
         btnVerify.text = I18n.tr(this, "btn.verify")
@@ -612,8 +907,11 @@ class MainActivity : AppCompatActivity() {
         lblMic.text = I18n.tr(this, "perm.mic")
         edQuickCmd.hint = I18n.tr(this, "hint.quick_cmd")
         lblLogTitle.text = I18n.tr(this, "log.title")
+        refreshHostedBadge()
+        applyAdvancedLabel()
         applySafetyAndGuideChips()
         refreshWakeButton()
+        refreshUpdateBannerUi()
     }
 
     private fun refreshPermissions() {
@@ -637,10 +935,10 @@ class MainActivity : AppCompatActivity() {
     private fun refreshWakeButton() {
         val running = FloatingOrbService.isRunning
         val hasText = edQuickCmd.text.toString().trim().isNotEmpty()
-        btnWakeCta.text = when {
-            hasText -> "↑"
-            running -> "■"
-            else -> "▶"
+        btnWakeCta.mode = when {
+            hasText -> "send"
+            running -> "stop"
+            else -> "start"
         }
         if (running) {
             pillState.text = "● ${I18n.tr(this, "bar.live")}"

@@ -3945,9 +3945,9 @@ QPushButton#SideNavBtn:hover {{
     color: #FFFFFF;
 }}
 QPushButton#SidePrimaryBtn {{
-    background: #F5F5F5;
-    color: #141414;
-    border: none;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #3B82F6, stop:1 #6366F1);
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 255, 255, 34);
     border-radius: 9px;
     padding: 7px 11px;
     text-align: left;
@@ -3955,7 +3955,7 @@ QPushButton#SidePrimaryBtn {{
     font-weight: 700;
 }}
 QPushButton#SidePrimaryBtn:hover {{
-    background: #FFFFFF;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #4E8FF8, stop:1 #7579F5);
 }}
 QPushButton#SideActiveBtn {{
     background: #262629;
@@ -4031,23 +4031,97 @@ QPushButton#SafetyChipBtn {{
 QPushButton#SafetyChipBtn:hover {{
     background: rgba(229, 152, 56, 26);
 }}
-QPushButton#ComposerCircleBtn {{
-    background: #F5F5F5;
-    color: #141414;
-    border: none;
-    border-radius: 15px;
-    font-size: {FONT_BODY}px;
-    font-weight: 800;
-}}
-QPushButton#ComposerCircleBtn:hover {{
-    background: #FFFFFF;
-}}
 QCheckBox {{
     color: #A1A1AA;
     font-size: {FONT_CAPTION}px;
     spacing: 6px;
 }}
 """
+
+
+class _ComposerCtaButton(QtWidgets.QPushButton):
+    """Sleek circular vector CTA button (Start / Send / Stop) with brand indigo/sky/crimson gradients."""
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self._mode: str = "start"  # "start" | "send" | "stop"
+        self._hovered: bool = False
+        self.setFixedSize(34, 34)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setFlat(True)
+        self.setStyleSheet("background: transparent; border: none;")
+
+    @property
+    def cta_mode(self) -> str:
+        return self._mode
+
+    def set_mode(self, mode: str) -> None:
+        m = mode if mode in ("start", "send", "stop") else "start"
+        if m != self._mode:
+            self._mode = m
+            self.update()
+
+    def enterEvent(self, ev):
+        self._hovered = True
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, _ev):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        r = QtCore.QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        grad = QtGui.QLinearGradient(r.topLeft(), r.bottomRight())
+        pressed = self.isDown()
+        if self._mode == "stop":
+            c0 = "#B91C1C" if pressed else ("#EF4444" if self._hovered else "#DC2626")
+            c1 = "#DC2626" if pressed else ("#F87171" if self._hovered else "#EF4444")
+        elif self._mode == "send":
+            c0 = "#1D4ED8" if pressed else ("#3B82F6" if self._hovered else "#2563EB")
+            c1 = "#0284C7" if pressed else ("#56CCF2" if self._hovered else "#38BDF8")
+        else:
+            c0 = "#2563EB" if pressed else ("#4E8FF8" if self._hovered else "#3B82F6")
+            c1 = "#4F46E5" if pressed else ("#7579F5" if self._hovered else "#6366F1")
+        grad.setColorAt(0.0, QtGui.QColor(c0))
+        grad.setColorAt(1.0, QtGui.QColor(c1))
+        p.setBrush(QtGui.QBrush(grad))
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 58 if self._hovered else 38), 1.0))
+        p.drawEllipse(r)
+
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        fg = QtGui.QColor("#FFFFFF")
+        if self._mode == "stop":
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(fg)
+            p.drawRoundedRect(QtCore.QRectF(cx - 5.0, cy - 5.0, 10.0, 10.0), 2.5, 2.5)
+        elif self._mode == "send":
+            pen = QtGui.QPen(fg, 2.2, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawLine(QtCore.QPointF(cx, cy + 5.2), QtCore.QPointF(cx, cy - 4.8))
+            path = QtGui.QPainterPath()
+            path.moveTo(cx - 4.4, cy - 0.8)
+            path.lineTo(cx, cy - 5.2)
+            path.lineTo(cx + 4.4, cy - 0.8)
+            p.drawPath(path)
+        else:
+            # Optically centered rounded Play triangle (+1.2px horizontal shift)
+            ox = cx + 1.2
+            tri = QtGui.QPolygonF([
+                QtCore.QPointF(ox - 4.2, cy - 5.0),
+                QtCore.QPointF(ox + 4.8, cy),
+                QtCore.QPointF(ox - 4.2, cy + 5.0),
+            ])
+            pen = QtGui.QPen(fg, 2.0, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(fg)
+            p.drawPolygon(tri)
+        p.end()
 
 
 # ---- QwenDive Codex-Style Desktop Console with Integrated Dark Top Status Bar ----
@@ -4306,10 +4380,8 @@ class QwenDiveConsole(QtWidgets.QWidget):
         )
         comp_bar.addWidget(self._comp_meta)
 
-        self.btn_comp_cta = QtWidgets.QPushButton("▶")
+        self.btn_comp_cta = _ComposerCtaButton()
         self.btn_comp_cta.setObjectName("ComposerCircleBtn")
-        self.btn_comp_cta.setFixedSize(30, 30)
-        self.btn_comp_cta.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_comp_cta.clicked.connect(self._on_cta_clicked)
         comp_bar.addWidget(self.btn_comp_cta)
 
@@ -4359,23 +4431,11 @@ class QwenDiveConsole(QtWidgets.QWidget):
     def _refresh_composer_cta(self) -> None:
         has_txt = bool(self.command_box.text().strip())
         if has_txt:
-            self.btn_comp_cta.setText("↑")
-            self.btn_comp_cta.setStyleSheet(
-                f"QPushButton {{ background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_BODY}px; font-weight:800; }}"
-                "QPushButton:hover { background:#FFFFFF; }"
-            )
+            self.btn_comp_cta.set_mode("send")
         elif self._active_ui:
-            self.btn_comp_cta.setText("■")
-            self.btn_comp_cta.setStyleSheet(
-                f"QPushButton {{ background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:800; }}"
-                "QPushButton:hover { background:#FFFFFF; }"
-            )
+            self.btn_comp_cta.set_mode("stop")
         else:
-            self.btn_comp_cta.setText("▶")
-            self.btn_comp_cta.setStyleSheet(
-                f"QPushButton {{ background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:800; }}"
-                "QPushButton:hover { background:#FFFFFF; }"
-            )
+            self.btn_comp_cta.set_mode("start")
 
     def set_lanes_ui(self, active: int, max_lanes: int) -> None:
         self._lanes_active = int(active)
@@ -4652,7 +4712,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         )
         self.btn_approve = QtWidgets.QPushButton(tr("head.approve"))
         self.btn_approve.setStyleSheet(
-            f"background:#F5F5F5; color:#141414; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:700; border-radius:9px; padding:3px 10px; border:none;"
+            f"background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #3B82F6,stop:1 #6366F1); color:#FFFFFF; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:700; border-radius:9px; padding:3px 10px; border:none;"
         )
         self.btn_approve.clicked.connect(lambda: self._decide(True))
         self.btn_reject = QtWidgets.QPushButton(tr("head.reject"))
@@ -4681,7 +4741,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.btn_head_update = QtWidgets.QPushButton(tr("upd.btn_head"))
         self.btn_head_update.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_head_update.setStyleSheet(
-            f"background:#F5F5F5; color:#141414; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:700; border-radius:8px; padding:2px 9px; border:none;"
+            f"background:#10B981; color:#FFFFFF; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:700; border-radius:8px; padding:2px 9px; border:none;"
         )
         self.btn_head_update.clicked.connect(self._apply_pending_update)
         ul.addWidget(self.update_bar_lbl)

@@ -162,7 +162,7 @@ class OverlayAndRestoreDefaultsGuiTests(unittest.TestCase):
         qapp.processEvents()
 
     def test_codex_console_topbar_composer_and_bilingual_switch(self) -> None:
-        from PyQt5 import QtWidgets
+        from PyQt5 import QtCore, QtGui, QtWidgets
         from client import i18n, qwendive_app as app
 
         qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -179,6 +179,7 @@ class OverlayAndRestoreDefaultsGuiTests(unittest.TestCase):
         i18n.set_lang("en", persist=False)
         con.apply_language()
         self.assertIn("Standby", con.top_bar.pill_state.text())
+        self.assertEqual(con.btn_comp_cta.cta_mode, "start")
         con.set_active_ui(True)
         self.assertIn("Live", con.top_bar.pill_state.text())
         con.set_lanes_ui(2, 8)
@@ -186,9 +187,17 @@ class OverlayAndRestoreDefaultsGuiTests(unittest.TestCase):
         con.append_log("🎤 Draw a circle around the chart")
         con.append_log("✦ [QwenDive] Done — circle drawn.")
         self.assertIn("Draw a circle", con.log_box.toPlainText())
+        # Redesigned vector CTA button transitions cleanly across stop / send / start
+        self.assertEqual(con.btn_comp_cta.cta_mode, "stop")
         con.command_box.setText("open settings")
+        self.assertEqual(con.btn_comp_cta.cta_mode, "send")
         con._on_composer_enter()
         self.assertEqual(submitted, ["open settings"])
+        con.command_box.setText("")
+        pix = QtGui.QPixmap(con.btn_comp_cta.size())
+        pix.fill(QtCore.Qt.transparent)
+        con.btn_comp_cta.render(pix)
+        self.assertFalse(pix.isNull())
         i18n.set_lang("zh", persist=False)
         con.apply_language()
         self.assertIn("在线", con.top_bar.pill_state.text())

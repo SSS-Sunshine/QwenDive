@@ -142,7 +142,7 @@ class GatewayClient(
         val token = AppConfig.getToken(context)
         val sep = if (base.contains("?")) "&" else "?"
         val encTok = URLEncoder.encode(token, "UTF-8")
-        val fullUrl = "$base${sep}token=$encTok&version=0.6.6-android&platform=android"
+        val fullUrl = "$base${sep}token=$encTok&version=${BuildConfig.VERSION_NAME}&platform=android"
 
         val client = buildHttpClient()
         val req = Request.Builder()
@@ -192,7 +192,7 @@ class GatewayClient(
         sendJson(
             JSONObject().apply {
                 put("type", "config")
-                put("client_version", "0.6.6-android")
+                put("client_version", BuildConfig.VERSION_NAME)
                 put("client_platform", "android")
                 put("safety_mode", AppConfig.getSafetyMode(context))
                 put("listen_mode", "smart")

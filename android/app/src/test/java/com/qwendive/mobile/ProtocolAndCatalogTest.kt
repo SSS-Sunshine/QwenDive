@@ -69,4 +69,55 @@ class ProtocolAndCatalogTest {
         assertTrue(VoiceController.isStopPhrase("Cancel!"))
         assertFalse(VoiceController.isStopPhrase("open calendar"))
     }
+
+    @Test
+    fun updaterVersionComparisonAndManifestParsing() {
+        assertTrue(AppUpdater.isNewerVersion("0.6.7", "0.6.6-android"))
+        assertTrue(AppUpdater.isNewerVersion("v0.7.0", "0.6.9-android"))
+        assertFalse(AppUpdater.isNewerVersion("0.6.6", "0.6.6-android"))
+        assertFalse(AppUpdater.isNewerVersion("0.6.5", "0.6.6-android"))
+
+        val gwJson = """
+            {
+              "version": "0.6.7",
+              "release_notes": "Mobile auto-updater & redesigned CTA button",
+              "platforms": {
+                "android_apk": {
+                  "filename": "QwenDive-Android-NoRoot-v0.6.7-debug.apk",
+                  "url": "https://example.com/v0.6.7.apk",
+                  "size": 13200000,
+                  "sha256": "ABCDEF1234"
+                }
+              }
+            }
+        """.trimIndent()
+        val gwInfo = AppUpdater.parseGatewayManifest(gwJson)
+        assertNotNull(gwInfo)
+        assertEquals("0.6.7", gwInfo?.version)
+        assertEquals("abcdef1234", gwInfo?.sha256)
+        assertEquals("https://example.com/v0.6.7.apk", gwInfo?.downloadUrl)
+
+        val ghJson = """
+            {
+              "tag_name": "v0.6.8",
+              "body": "Latest mobile build",
+              "assets": [
+                {"name": "QwenDive-Setup.exe", "browser_download_url": "https://example.com/a.exe", "size": 100},
+                {"name": "QwenDive-Android-NoRoot-v0.6.8-debug.apk", "browser_download_url": "https://example.com/a.apk", "size": 14000000}
+              ]
+            }
+        """.trimIndent()
+        val ghInfo = AppUpdater.parseGithubRelease(ghJson)
+        assertNotNull(ghInfo)
+        assertEquals("0.6.8", ghInfo?.version)
+        assertEquals("https://example.com/a.apk", ghInfo?.downloadUrl)
+    }
+
+    @Test
+    fun zeroConfigAndUpdaterI18nStringsExist() {
+        for (k in listOf("hosted.ready", "token.prefilled", "adv.show", "upd.found", "upd.ready", "upd.btn_install")) {
+            assertFalse("EN missing $k", I18n.trLang("en", k) == k)
+            assertFalse("ZH missing $k", I18n.trLang("zh", k) == k)
+        }
+    }
 }
