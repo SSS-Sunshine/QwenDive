@@ -247,9 +247,14 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", wt.DWORD), ("union", _INPUT_UNION)]
 
 
+def _capture_ui_enabled() -> bool:
+    return QtCore.QSettings("QwenDive", "Desktop").value("capture/showUi", False, type=bool)
+
+
 def exclude_hwnd_from_capture(hwnd: int) -> None:
     try:
-        user32.SetWindowDisplayAffinity(wt.HWND(hwnd), wt.DWORD(WDA_EXCLUDEFROMCAPTURE))
+        affinity = 0 if _capture_ui_enabled() else WDA_EXCLUDEFROMCAPTURE
+        user32.SetWindowDisplayAffinity(wt.HWND(hwnd), wt.DWORD(affinity))
     except Exception:
         pass
 
@@ -4816,6 +4821,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_draw_act.setText(tr("tray.draw", hk=hk))
         self._tray_recenter_act.setText(tr("tray.recenter"))
         self._tray_console_act.setText(tr("tray.console"))
+        if IS_WIN:
+            self._capture_action.setText(tr("tray.capture_ui"))
         self._tray_settings_act.setText(tr("tray.settings"))
         self._tray_feedback_act.setText(tr("tray.feedback"))
         self._tray_tts_act.setText(tr("tray.tts_on") if self.worker.voice_reply_enabled else tr("tray.tts_off"))
@@ -4833,6 +4840,20 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._tray_admin_act.setText(tr("tray.admin_on") if is_client_admin() else tr("tray.admin_relaunch"))
         self._tray_quit_act.setText(tr("tray.quit"))
         self._refresh_sub_info()
+
+    def _toggle_capture_ui(self, enabled: bool):
+        if enabled and QtWidgets.QMessageBox.question(
+            self, tr("tray.capture_ui"), tr("tray.capture_warning"),
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No,
+        ) != QtWidgets.QMessageBox.Yes:
+            with QtCore.QSignalBlocker(self._capture_action):
+                self._capture_action.setChecked(False)
+            return
+        settings = QtCore.QSettings("QwenDive", "Desktop")
+        settings.setValue("capture/showUi", enabled)
+        settings.sync()
+        for window in (self, self.overlay, self.console, self.update_banner):
+            exclude_hwnd_from_capture(int(window.winId()))
 
     def _setup_tray(self):
         self.tray = QtWidgets.QSystemTrayIcon(self._icon_standby, self)
@@ -4855,6 +4876,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_recenter_act.triggered.connect(self.recenter_top)
         self._tray_console_act = tmenu.addAction(tr("tray.console"))
         self._tray_console_act.triggered.connect(self._show_console)
+        if IS_WIN:
+            self._capture_action = QtWidgets.QAction(tr("tray.capture_ui"), self)
+            self._capture_action.setCheckable(True)
+            self._capture_action.setChecked(_capture_ui_enabled())
+            self._capture_action.toggled.connect(self._toggle_capture_ui)
+            tmenu.addAction(self._capture_action)
         self._tray_settings_act = tmenu.addAction(tr("tray.settings"))
         self._tray_settings_act.triggered.connect(self._show_settings)
         self._tray_feedback_act = tmenu.addAction(tr("tray.feedback"))
@@ -5301,6 +5328,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_draw = menu.addAction("✏️ 屏幕红笔圈选 (⌥D)" if IS_MAC else "✏️ 屏幕红笔圈选 (Alt+D)")
         act_center = menu.addAction("🎯 回到顶部居中")
         act_console = menu.addAction("📊 打开后台控制台")
+        if IS_WIN:
+            menu.addAction(self._capture_action)
         act_settings = menu.addAction("⚙️ 可视化配置中心 (.env)…")
         act_feedback = menu.addAction("本机反馈记录…")
         menu.addSeparator()

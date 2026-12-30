@@ -97,6 +97,8 @@ python scripts/download_models.py
 
 Click the tray icon to wake or sleep. Right-click for listening and approval settings; prefer not to edit `.env` by hand? Double-click `.\client\open_settings.bat` (or open **⚙️ Visual Settings Center** from the tray menu / console / `python -m client.settings_ui`) to pick presets, validate fields, and test connectivity cleanly. Press `Esc` to clear annotations or stop an action, or move the pointer to the top-left corner to stop.
 
+On Windows, right-click the tray icon or floating orb and enable **Show QwenDive in screenshots and recordings** to record a demo. This also lets the vision model see the orb, annotations, console and update banner. The option defaults to off and persists across restarts.
+
 ### Zero-GPU Quick Start · Cloud API (Alibaba Cloud Bailian / DashScope & OpenAI-Compatible)
 
 No GPU server? Point `.env` directly to DashScope (`qwen3.8-flash`, `qwen3-vl-plus`) or any OpenAI-compatible vision API and run everything on a single Windows machine:
