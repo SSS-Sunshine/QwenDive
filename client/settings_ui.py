@@ -484,6 +484,30 @@ class SettingsDialog(QtWidgets.QDialog):
         mdir_hint.setWordWrap(True)
         pf.addRow("", mdir_hint)
         lay.addWidget(perf_box)
+
+        # Developer Options, Screen Intro Toggle & Auto-Updater
+        dev_box = QtWidgets.QGroupBox("3. 开发者诊断、界面弹窗与自动更新")
+        df = QtWidgets.QVBoxLayout(dev_box)
+        df.setSpacing(7)
+
+        self.chk_dev_mode = QtWidgets.QCheckBox("开启开发者选项（默认开启，允许收集体验诊断信息）")
+        self.chk_dev_mode.setToolTip("对应 QWENDIVE_DEV_MODE=1")
+        self.chk_dev_mode.toggled.connect(lambda on: self.chk_dev_media.setEnabled(on))
+        df.addWidget(self.chk_dev_mode)
+
+        self.chk_dev_media = QtWidgets.QCheckBox("落盘原始截图与原始语音到服务端监控（用于定位点错与语音误识，默认开启）")
+        self.chk_dev_media.setToolTip("对应 QWENDIVE_DEV_CAPTURE_MEDIA=1")
+        df.addWidget(self.chk_dev_media)
+
+        self.chk_show_intro = QtWidgets.QCheckBox("允许主动弹出界面介绍大卡片（默认关闭，仅在明确要求「讲解/介绍界面」时弹出）")
+        self.chk_show_intro.setToolTip("对应 QWENDIVE_SHOW_SCREEN_INTRO=0/1")
+        df.addWidget(self.chk_show_intro)
+
+        self.chk_auto_update = QtWidgets.QCheckBox("开启自动检测更新（启动时及每 1 分钟检查新版本并自动后台下载，等待点击更新）")
+        self.chk_auto_update.setToolTip("对应 QWENDIVE_AUTO_UPDATE=1")
+        df.addWidget(self.chk_auto_update)
+
+        lay.addWidget(dev_box)
         lay.addStretch(1)
         return page
 
@@ -564,6 +588,12 @@ class SettingsDialog(QtWidgets.QDialog):
             self.sp_max_lanes.setValue(8)
         self.chk_cpu_gateway.setChecked(vals.get("QWENDIVE_CPU_GATEWAY", "1") == "1")
         self.ed_models_dir.setText(vals.get("QWENDIVE_MODELS_DIR", ""))
+        dev_on = vals.get("QWENDIVE_DEV_MODE", "1") != "0"
+        self.chk_dev_mode.setChecked(dev_on)
+        self.chk_dev_media.setChecked(vals.get("QWENDIVE_DEV_CAPTURE_MEDIA", "1") != "0")
+        self.chk_dev_media.setEnabled(dev_on)
+        self.chk_show_intro.setChecked(vals.get("QWENDIVE_SHOW_SCREEN_INTRO", "0") == "1")
+        self.chk_auto_update.setChecked(vals.get("QWENDIVE_AUTO_UPDATE", "1") != "0")
         self._sync_thinking_controls()
 
         if self.env_path.is_file():
@@ -607,6 +637,10 @@ class SettingsDialog(QtWidgets.QDialog):
             "QWENDIVE_MAX_LANES": str(self.sp_max_lanes.value()),
             "QWENDIVE_CPU_GATEWAY": "1" if self.chk_cpu_gateway.isChecked() else "0",
             "QWENDIVE_MODELS_DIR": self.ed_models_dir.text().strip(),
+            "QWENDIVE_DEV_MODE": "1" if self.chk_dev_mode.isChecked() else "0",
+            "QWENDIVE_DEV_CAPTURE_MEDIA": "1" if (self.chk_dev_mode.isChecked() and self.chk_dev_media.isChecked()) else "0",
+            "QWENDIVE_SHOW_SCREEN_INTRO": "1" if self.chk_show_intro.isChecked() else "0",
+            "QWENDIVE_AUTO_UPDATE": "1" if self.chk_auto_update.isChecked() else "0",
         }
 
     def _run_probe(self) -> None:

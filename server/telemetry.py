@@ -11,6 +11,7 @@ Privacy & Safety:
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import hashlib
 import json
@@ -174,11 +175,20 @@ class TelemetryStore:
         else:
             self.enabled = bool(enabled)
 
+        raw_media = os.environ.get("QWENDIVE_TELEMETRY_SAVE_MEDIA", "1").strip().lower()
+        self.save_media: bool = raw_media not in ("0", "false", "no", "off")
+        try:
+            self.max_media_mb: int = max(64, int(os.environ.get("QWENDIVE_TELEMETRY_MAX_MEDIA_MB", "2048")))
+        except ValueError:
+            self.max_media_mb = 2048
+        self._media_write_count: int = 0
+
         raw_dir = str(base_dir or os.environ.get("QWENDIVE_TELEMETRY_DIR") or "./data/telemetry").strip()
         p = Path(raw_dir).expanduser()
         if not p.is_absolute():
             p = Path(__file__).resolve().parent.parent / p
         self.base_dir = p
+        self.media_dir = self.base_dir / "media"
         self.db_path = self.base_dir / "telemetry.db"
         self._conn: sqlite3.Connection | None = None
         if self.enabled:
@@ -227,7 +237,9 @@ class TelemetryStore:
                     pain_tags TEXT DEFAULT '[]',
                     pain_score INTEGER DEFAULT 0,
                     pain_reason TEXT DEFAULT '',
-                    dedup_key TEXT DEFAULT ''
+                    dedup_key TEXT DEFAULT '',
+                    screenshot_rel TEXT DEFAULT '',
+                    audio_rel TEXT DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
                 CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_label, ts DESC);
@@ -248,6 +260,12 @@ class TelemetryStore:
                 );
                 """
             )
+            # Idempotent schema migration for existing DBs upgrading from v5.5.0 -> v5.6.0
+            existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
+            if "screenshot_rel" not in existing_cols:
+                conn.execute("ALTER TABLE events ADD COLUMN screenshot_rel TEXT DEFAULT ''")
+            if "audio_rel" not in existing_cols:
+                conn.execute("ALTER TABLE events ADD COLUMN audio_rel TEXT DEFAULT ''")
             conn.commit()
             if sys.platform != "win32":
                 try:
@@ -298,6 +316,9 @@ class TelemetryStore:
         uia_count: int | None = None,
         dedup_key: str = "",
         write_jsonl: bool = True,
+        screenshot_b64: str = "",
+        raw_audio_wav_b64: str = "",
+        allow_media: bool = True,
     ) -> dict[str, Any] | None:
         if not self.enabled:
             return None
@@ -355,20 +376,44 @@ class TelemetryStore:
                         foreground_app, foreground_title, actions_json, reply_text,
                         done, exec_ok, exec_error, self_verify_ok, self_verify_msg,
                         llm_ms, exec_ms, frame_ms, uia_count,
-                        pain_tags, pain_score, pain_reason, dedup_key
+                        pain_tags, pain_score, pain_reason, dedup_key,
+                        screenshot_rel, audio_rel
                     ) VALUES (
                         :ts, :user_id, :user_label, :session_id, :turn_id, :step, :event_type, :track,
                         :asr_text, :asr_ms, :vp_zone, :vp_score, :aed_tags, :ink,
                         :foreground_app, :foreground_title, :actions_json, :reply_text,
                         :done, :exec_ok, :exec_error, :self_verify_ok, :self_verify_msg,
                         :llm_ms, :exec_ms, :frame_ms, :uia_count,
-                        :pain_tags_s, :pain_score, :pain_reason, :dedup_key
+                        :pain_tags_s, :pain_score, :pain_reason, :dedup_key,
+                        '', ''
                     )
                     """,
                     {**ev, "pain_tags_s": json.dumps(tags, ensure_ascii=False)},
                 )
-                conn.commit()
                 inserted = cur.rowcount > 0
+                ev_id = int(cur.lastrowid or 0) if inserted else 0
+                shot_rel = ""
+                aud_rel = ""
+                if inserted and ev_id > 0 and self.save_media and allow_media and (screenshot_b64 or raw_audio_wav_b64):
+                    day = datetime.datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d")
+                    safe_sid = re.sub(r"[^A-Za-z0-9._-]+", "_", ev["session_id"] or "misc")[:48] or "misc"
+                    sub_dir = self.media_dir / day / safe_sid
+                    sub_dir.mkdir(parents=True, exist_ok=True)
+                    if screenshot_b64:
+                        shot_rel = self._save_b64_file(sub_dir, f"ev_{ev_id}_screen.jpg", screenshot_b64, max_bytes=2 * 1024 * 1024)
+                    if raw_audio_wav_b64:
+                        aud_rel = self._save_b64_file(sub_dir, f"ev_{ev_id}_audio.wav", raw_audio_wav_b64, max_bytes=1536 * 1024)
+                    if shot_rel or aud_rel:
+                        conn.execute(
+                            "UPDATE events SET screenshot_rel = ?, audio_rel = ? WHERE id = ?",
+                            (shot_rel, aud_rel, ev_id),
+                        )
+                        self._media_write_count += 1
+                        if self._media_write_count % 40 == 0:
+                            self._prune_media_budget()
+                ev["screenshot_rel"] = shot_rel
+                ev["audio_rel"] = aud_rel
+                conn.commit()
                 if write_jsonl and inserted:
                     day = datetime.datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d")
                     jl = self.base_dir / f"events-{day}.jsonl"
@@ -382,6 +427,71 @@ class TelemetryStore:
         except Exception as exc:
             print(f"[TELEMETRY] write error: {exc}", flush=True)
         return ev
+
+    def _save_b64_file(self, folder: Path, filename: str, payload_b64: str, *, max_bytes: int) -> str:
+        """Decode and persist a raw diagnostic screenshot/audio artifact with 0600 permissions."""
+        try:
+            raw_s = payload_b64.strip()
+            if "," in raw_s[:64] and raw_s.startswith("data:"):
+                raw_s = raw_s.split(",", 1)[1]
+            if len(raw_s) > int(max_bytes * 1.4):
+                return ""
+            blob = base64.b64decode(raw_s, validate=False)
+            if not blob or len(blob) > max_bytes:
+                return ""
+            dst = folder / filename
+            dst.write_bytes(blob)
+            if sys.platform != "win32":
+                try:
+                    os.chmod(dst, 0o600)
+                except OSError:
+                    pass
+            return dst.relative_to(self.media_dir).as_posix()
+        except Exception:
+            return ""
+
+    def _prune_media_budget(self) -> None:
+        """Enforce disk budget on stored raw diagnostic media by pruning oldest files first."""
+        try:
+            if not self.media_dir.is_dir():
+                return
+            files: list[tuple[float, int, Path]] = []
+            total = 0
+            for p in self.media_dir.rglob("*"):
+                if p.is_file():
+                    st = p.stat()
+                    files.append((st.st_mtime, st.st_size, p))
+                    total += st.st_size
+            cap = self.max_media_mb * 1024 * 1024
+            if total <= cap:
+                return
+            files.sort(key=lambda x: x[0])
+            target = int(cap * 0.85)
+            for _mt, sz, p in files:
+                if total <= target:
+                    break
+                try:
+                    p.unlink()
+                    total -= sz
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    def resolve_media_path(self, rel_path: str) -> Path | None:
+        """Safely resolve a relative media path under `media_dir` (strict path-traversal prevention)."""
+        clean = (rel_path or "").strip().replace("\\", "/").lstrip("/")
+        if not clean or ".." in clean.split("/"):
+            return None
+        try:
+            root = self.media_dir.resolve()
+            cand = (root / clean).resolve()
+            cand.relative_to(root)
+            if cand.is_file() and cand.suffix.lower() in (".jpg", ".jpeg", ".png", ".wav"):
+                return cand
+        except Exception:
+            return None
+        return None
 
     def _row_to_dict(self, row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
@@ -496,11 +606,17 @@ class TelemetryStore:
         anger_events = 0
         sv_total = 0
         sv_pass = 0
+        media_screenshots = 0
+        media_audios = 0
         latencies: list[float] = []
         top_pains: list[dict[str, Any]] = []
 
         for r in rows:
             d = self._row_to_dict(r)
+            if d.get("screenshot_rel"):
+                media_screenshots += 1
+            if d.get("audio_rel"):
+                media_audios += 1
             ul = d["user_label"] or "unknown"
             if d["session_id"]:
                 sessions.add(d["session_id"])
@@ -569,6 +685,9 @@ class TelemetryStore:
             "anger_events": anger_events,
             "self_verify_total": sv_total,
             "self_verify_pass_rate_pct": round(100.0 * sv_pass / sv_total, 1) if sv_total else None,
+            "media_screenshots": media_screenshots,
+            "media_audios": media_audios,
+            "save_media": self.save_media,
             "avg_step_ms": round(sum(latencies) / len(latencies), 0) if latencies else 0,
             "p90_step_ms": round(sorted(latencies)[int(0.9 * (len(latencies) - 1))], 0) if latencies else 0,
             "pain_breakdown": pain_breakdown,

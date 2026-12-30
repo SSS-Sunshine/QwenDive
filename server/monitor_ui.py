@@ -240,7 +240,7 @@ async function refreshAll() {
     <div class="kpi"><div class="lbl">窗口内对话条数</div><div class="val">${sum.utterances || 0}</div><div class="sub">${sum.unique_users || 0} 人 · ${sum.unique_sessions || 0} 会话</div></div>
     <div class="kpi"><div class="lbl">痛点触发 / 占比</div><div class="val" style="color:var(--amber)">${sum.pain_events || 0}</div><div class="sub">触发率 ${sum.pain_rate_pct || 0}%</div></div>
     <div class="kpi"><div class="lbl">🤬 强烈不满告警</div><div class="val" style="color:var(--red)">${sum.anger_events || 0}</div><div class="sub">骂人 / 明显吐槽</div></div>
-    <div class="kpi"><div class="lbl">视觉自检通过率</div><div class="val" style="color:var(--accent)">${svText}</div><div class="sub">共核验 ${sum.self_verify_total || 0} 次</div></div>
+    <div class="kpi"><div class="lbl">视觉自检通过率</div><div class="val" style="color:var(--accent)">${svText}</div><div class="sub">共核验 ${sum.self_verify_total || 0} 次 · 📸${sum.media_screenshots || 0} 🔊${sum.media_audios || 0}</div></div>
     <div class="kpi"><div class="lbl">平均 / P90 单步耗时</div><div class="val">${sum.avg_step_ms || 0}ms</div><div class="sub">P90: ${sum.p90_step_ms || 0}ms</div></div>
   `;
 
@@ -278,6 +278,10 @@ async function refreshAll() {
     const rep = e.reply_text ? `<div style="color:#93c5fd;font-size:11.5px;margin-top:2px;">🤖 ${esc(e.reply_text)}</div>` : "";
     const acts = e.actions_json ? `<div class="mono" style="color:#a7f3d0;font-size:11px;margin-top:2px;">⚙️ ${esc(e.actions_json.slice(0,180))}</div>` : "";
     const sv = e.self_verify_msg ? `<div style="color:${e.self_verify_ok?'var(--green)':'var(--red)'};font-size:11.5px;margin-top:2px;">${e.self_verify_ok?'✅':'❌'} 自检: ${esc(e.self_verify_msg)}</div>` : "";
+    const mediaBtns = (e.screenshot_rel || e.audio_rel) ? `<div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;">`
+      + (e.screenshot_rel ? `<button style="padding:2px 8px;font-size:11px;" onclick="openMedia('${esc(e.screenshot_rel)}','img','${esc(e.time_str)} · ${esc(e.user_label)}')">📸 原图</button>` : "")
+      + (e.audio_rel ? `<button style="padding:2px 8px;font-size:11px;" onclick="openMedia('${esc(e.audio_rel)}','audio','${esc(e.time_str)} · ${esc(e.user_label)}')">🔊 原声</button>` : "")
+      + `</div>` : "";
     const lat = (e.llm_ms || e.exec_ms) ? `${Math.round(e.llm_ms||0)}+${Math.round(e.exec_ms||0)}ms` : (e.asr_ms ? `ASR ${Math.round(e.asr_ms)}ms` : "—");
     const uia = e.uia_count != null ? `<div style="color:var(--muted);font-size:11px;">uia=${e.uia_count} ${e.done===1?'✓done':(e.done===0?'…cont':'')}</div>` : "";
     return `
@@ -285,7 +289,7 @@ async function refreshAll() {
         <td class="mono">${esc(e.time_str)}</td>
         <td><strong>${esc(e.user_label)}</strong><div class="mono" style="color:var(--muted);cursor:pointer;text-decoration:underline;" onclick="openSession('${esc(e.session_id)}')">${esc((e.session_id||"").slice(0,12))}</div></td>
         <td><span class="badge info">${esc(e.event_type)}</span>${e.track ? `<div class="mono" style="color:var(--amber);margin-top:2px;">${esc(e.track.toUpperCase())}${e.step?` #${e.turn_id}.${e.step}`:''}</div>`:""}</td>
-        <td><div style="font-weight:600;">${esc(e.asr_text || "—")}</div>${fg}${acts}${rep}${sv}</td>
+        <td><div style="font-weight:600;">${esc(e.asr_text || "—")}</div>${fg}${acts}${rep}${sv}${mediaBtns}</td>
         <td class="mono">${lat}${uia}</td>
         <td>${renderPills(e.pain_tags, e.pain_reason)}</td>
       </tr>
@@ -328,9 +332,49 @@ async function openSession(sid) {
       ${e.reply_text ? `<div style="color:#93c5fd;margin-top:2px;">🤖 ${esc(e.reply_text)}</div>` : ""}
       ${e.self_verify_msg ? `<div style="color:${e.self_verify_ok?'var(--green)':'var(--red)'};margin-top:2px;">${e.self_verify_ok?'✅':'❌'} ${esc(e.self_verify_msg)}</div>` : ""}
       ${e.pain_reason ? `<div style="color:var(--amber);font-size:11px;margin-top:2px;">⚠️ ${esc(e.pain_reason)}</div>` : ""}
+      ${(e.screenshot_rel || e.audio_rel) ? `<div style="margin-top:4px;display:flex;gap:6px;">`
+        + (e.screenshot_rel ? `<button style="padding:2px 8px;font-size:11px;" onclick="openMedia('${esc(e.screenshot_rel)}','img','${esc(e.time_str)}')">📸 查看原图</button>` : "")
+        + (e.audio_rel ? `<button style="padding:2px 8px;font-size:11px;" onclick="openMedia('${esc(e.audio_rel)}','audio','${esc(e.time_str)}')">🔊 播放原声</button>` : "")
+        + `</div>` : ""}
     </div>
   `).join("");
   document.getElementById("sessDrawer").classList.add("open");
+}
+
+let _lastMediaBlobUrl = null;
+async function openMedia(rel, kind, title) {
+  let modal = document.getElementById("mediaModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "mediaModal";
+    modal.style.cssText = "position:fixed;inset:0;background:rgba(2,6,23,.86);z-index:200;display:flex;align-items:center;justify-content:center;padding:20px;";
+    modal.onclick = (ev) => { if (ev.target === modal) modal.style.display = "none"; };
+    modal.innerHTML = `<div style="background:var(--panel);border:1px solid var(--border);border-radius:12px;max-width:92vw;max-height:90vh;padding:14px;display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+        <span id="mediaTitle" style="font-weight:700;color:var(--accent);"></span>
+        <button onclick="document.getElementById('mediaModal').style.display='none'">✕ 关闭</button>
+      </div>
+      <div id="mediaBody" style="overflow:auto;text-align:center;"></div>
+    </div>`;
+    document.body.appendChild(modal);
+  }
+  document.getElementById("mediaTitle").textContent = (kind === "img" ? "📸 原始截图 · " : "🔊 原始录音 · ") + title;
+  document.getElementById("mediaBody").innerHTML = '<div style="color:var(--muted);padding:20px;">加载中…</div>';
+  modal.style.display = "flex";
+  try {
+    const r = await fetch(`/api/admin/telemetry/media/${rel}`, { headers: { Authorization: "Bearer " + TOKEN } });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const blob = await r.blob();
+    if (_lastMediaBlobUrl) URL.revokeObjectURL(_lastMediaBlobUrl);
+    _lastMediaBlobUrl = URL.createObjectURL(blob);
+    if (kind === "img") {
+      document.getElementById("mediaBody").innerHTML = `<img src="${_lastMediaBlobUrl}" style="max-width:86vw;max-height:78vh;border-radius:8px;border:1px solid var(--border);" />`;
+    } else {
+      document.getElementById("mediaBody").innerHTML = `<audio controls autoplay src="${_lastMediaBlobUrl}" style="width:420px;max-width:80vw;"></audio>`;
+    }
+  } catch (err) {
+    document.getElementById("mediaBody").innerHTML = `<div style="color:var(--red);padding:16px;">加载失败：${esc(err.message)}</div>`;
+  }
 }
 
 document.getElementById("loginBtn").onclick = async () => {

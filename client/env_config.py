@@ -55,6 +55,10 @@ MANAGED_KEYS: tuple[str, ...] = (
     "QWENDIVE_MAX_LANES",
     "QWENDIVE_CPU_GATEWAY",
     "QWENDIVE_MODELS_DIR",
+    "QWENDIVE_DEV_MODE",
+    "QWENDIVE_DEV_CAPTURE_MEDIA",
+    "QWENDIVE_SHOW_SCREEN_INTRO",
+    "QWENDIVE_AUTO_UPDATE",
 )
 
 # Keys whose modification requires restarting the gateway process to take full effect.
@@ -85,6 +89,10 @@ DEFAULT_VALUES: dict[str, str] = {
     "QWENDIVE_MAX_LANES": "8",
     "QWENDIVE_CPU_GATEWAY": "1",
     "QWENDIVE_MODELS_DIR": "",
+    "QWENDIVE_DEV_MODE": "1",
+    "QWENDIVE_DEV_CAPTURE_MEDIA": "1",
+    "QWENDIVE_SHOW_SCREEN_INTRO": "0",
+    "QWENDIVE_AUTO_UPDATE": "1",
 }
 
 PRESETS: dict[str, dict[str, Any]] = {

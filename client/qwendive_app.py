@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import uuid
+import wave
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -88,9 +89,11 @@ from vad_backends import create_vad_backend
 from local_shortcuts import launch_known_app, launch_local_app, prewarm_app_catalog, try_execute_local_shortcut, parse_open_request
 from feedback import FeedbackStore, feedback_signal, command_after_feedback
 from feedback_ui import FeedbackDialog
-from env_config import GATEWAY_ONLY_KEYS, needs_invite_onboarding
+from env_config import GATEWAY_ONLY_KEYS, needs_invite_onboarding, save_env_file
 from beta_onboarding import BetaInviteDialog
 from settings_ui import SettingsDialog
+from version import APP_VERSION
+from auto_updater import AutoUpdateMonitor, apply_downloaded_update
 from stop_intent import is_stop_intent
 from memory_store import LocalMemoryStore
 from subtask_runner import BackgroundSubtaskRunner
@@ -103,6 +106,8 @@ from win_os_interface import (
     execute_system_op,
     execute_window_op,
     expand_dialog_path_text,
+    is_desktop_or_shell_hwnd,
+    is_shutdown_dialog_hwnd,
 )
 
 # ---- 64-Bit Safe Win32 DPI-Aware + Screen Exclusion + Fast BitBlt + Direct Unicode Input ----
@@ -719,6 +724,17 @@ def _execute(
                         "uipi_blocked": True,
                         "error": "当前目标窗口以管理员权限运行，普通权限客户端的点击和按键会被 Windows 系统隔离拦截。请在右下角托盘菜单点「以管理员身份重启」后重试。",
                     }
+                # Hard OS Safety Guard: NEVER click/confirm inside Windows "Shut Down Windows / 关闭 Windows" dialog!
+                if IS_WIN and is_shutdown_dialog_hwnd(tgt_hwnd, user32):
+                    if act != "hotkey" or not any(str(k).lower() in ("esc", "escape") for k in (a.get("keys") or [])):
+                        try:
+                            press_hotkey(["esc"])
+                        except Exception:
+                            pass
+                        return {
+                            "ok": False,
+                            "error": "检测到系统「关闭 Windows」关机对话框，已自动拦截并按 Esc 取消以防误关机！",
+                        }
 
             if act == "focus_window":
                 target = str(a.get("app") or a.get("title") or a.get("label") or "").strip()
@@ -985,6 +1001,24 @@ def _execute(
                 details.append(f"type:{txt[:20]!r}")
             elif act == "hotkey":
                 ks = [str(k) for k in (a.get("keys") or [])]
+                norm_ks = frozenset(k.strip().lower() for k in ks if k.strip())
+                if IS_WIN and {"alt", "f4"} <= norm_ks:
+                    fg_now = user32.GetForegroundWindow()
+                    blocked_desk, why_desk = is_desktop_or_shell_hwnd(fg_now, user32)
+                    if blocked_desk:
+                        return {
+                            "ok": False,
+                            "error": f"当前前台已是桌面({why_desk})，已安全拦截 Alt+F4 防止弹出 Windows 关机窗口！",
+                        }
+                    if is_shutdown_dialog_hwnd(fg_now, user32):
+                        try:
+                            press_hotkey(["esc"])
+                        except Exception:
+                            pass
+                        return {
+                            "ok": False,
+                            "error": "检测到系统关机弹窗，已安全拦截并取消以防误关机！",
+                        }
                 press_hotkey(ks)
                 details.append(f"hotkey:{'+'.join(ks)}")
                 time.sleep(0.06)
@@ -1001,7 +1035,11 @@ def _execute(
     finally:
         gestures.release_all()
     if not readonly_check_only:
-        time.sleep(0.22)
+        fast_dynamic = bool(actions) and all(
+            str(a.get("act", "")).lower() in ("click", "double_click", "right_click", "drag", "scroll", "mouse_move_relative", "mouse_hold", "key_hold", "wait")
+            for a in actions
+        )
+        time.sleep(0.11 if fast_dynamic else 0.20)
     context = get_window_context(include_uia=not readonly_check_only)
     out: dict[str, Any] = {
         "ok": True,
@@ -1841,6 +1879,27 @@ def _find_ffmpeg() -> str | None:
     return None
 
 
+def _encode_audio_wav_b64(audio_f32: np.ndarray, sample_rate: int = 16000, max_sec: float = 14.0) -> str:
+    """Encode utterance float32 audio into compact 16kHz mono PCM16 WAV base64 for developer diagnostics."""
+    try:
+        arr = np.nan_to_num(np.asarray(audio_f32, dtype=np.float32).reshape(-1), nan=0.0, posinf=0.0, neginf=0.0)
+        max_samples = int(max_sec * sample_rate)
+        if arr.size == 0:
+            return ""
+        if arr.size > max_samples:
+            arr = arr[-max_samples:]
+        pcm16 = np.clip(arr * 32767.0, -32768.0, 32767.0).astype("<i2")
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(pcm16.tobytes())
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
+
+
 # ---- QwenDive Core Edge-Speech + Dual-Channel H.264 + UIA + Memory + Subtask Worker ----
 MAC_MAX_UTT_FRAMES = 470  # 15 s of 32 ms frames, so nonstop background speech is still split
 
@@ -1861,6 +1920,7 @@ class QwenDiveWorker(QtCore.QObject):
     sig_cancel_draw = QtCore.pyqtSignal()
     sig_voiceprint_status = QtCore.pyqtSignal(bool, str)
     sig_set_clipboard = QtCore.pyqtSignal(str)
+    sig_update_ready = QtCore.pyqtSignal(str, str, str)
 
     def __init__(self, server_wss: str, token: str, overlay: QwenDiveOverlay):
         super().__init__()
@@ -1884,6 +1944,9 @@ class QwenDiveWorker(QtCore.QObject):
         self.annotate_only = False
         self.listen_mode = "smart"
         self.safety_mode = "smart"
+        self.show_screen_intro = os.environ.get("QWENDIVE_SHOW_SCREEN_INTRO", "0").strip().lower() in ("1", "true", "yes", "on")
+        self.dev_mode = os.environ.get("QWENDIVE_DEV_MODE", "1").strip().lower() not in ("0", "false", "no", "off")
+        self.dev_capture_media = os.environ.get("QWENDIVE_DEV_CAPTURE_MEDIA", "1").strip().lower() not in ("0", "false", "no", "off")
         self._stop_all = False
         self.drafting = False  # The user is typing in the Mac console.
         self.local_ssl: ssl.SSLContext | None = None
@@ -1903,6 +1966,11 @@ class QwenDiveWorker(QtCore.QObject):
         self.local_vad = create_vad_backend()    # pluggable VAD: QWENDIVE_VAD_BACKEND=silero|energy, issue #8
         self.speaker = InstantWindowsSpeaker(self._on_speaker_state)
         self.subtasks = BackgroundSubtaskRunner(self._on_subtask_done)
+        self.updater = AutoUpdateMonitor(
+            get_server_wss=lambda: self.server_wss,
+            on_update_ready=lambda ver, notes, path: self.sig_update_ready.emit(ver, notes, str(path)),
+            on_log=lambda msg: self.sig_log.emit(msg),
+        )
 
     def maybe_speak(self, text: str) -> None:
         """Speak aloud ONLY if user explicitly enabled voice replies; default is SILENT visual feedback!"""
@@ -1934,6 +2002,9 @@ class QwenDiveWorker(QtCore.QObject):
                     "listen_mode": self.listen_mode,
                     "annotate_only": self.annotate_only,
                     "safety_mode": self.safety_mode,
+                    "show_screen_intro": self.show_screen_intro,
+                    "dev_mode": self.dev_mode,
+                    "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
                 }
             )
         else:
@@ -1960,6 +2031,10 @@ class QwenDiveWorker(QtCore.QObject):
 
     def shutdown(self) -> None:
         self._stop_all = True
+        try:
+            self.updater.stop()
+        except Exception:
+            pass
         self.set_active(False)
 
     def _on_speaker_state(self, playing: bool) -> None:
@@ -1975,6 +2050,7 @@ class QwenDiveWorker(QtCore.QObject):
         threading.Thread(target=self._run_asr_worker, daemon=True).start()
         threading.Thread(target=self._run_local_edge_mic, daemon=True).start()
         threading.Thread(target=self._run_hotkey_watcher, daemon=True).start()
+        self.updater.start()
 
     def _run_asr_worker(self) -> None:
         """Process completed utterances in order, discarding any superseded by Stop."""
@@ -2222,6 +2298,10 @@ class QwenDiveWorker(QtCore.QObject):
             "win_ctx": ctx,
             "memory_recent": self.memory.recent_summary(limit=5),
         }
+        if self.dev_mode and self.dev_capture_media and not typed:
+            wav_b64 = _encode_audio_wav_b64(audio_f32, 16000)
+            if wav_b64:
+                payload["raw_audio_wav_b64"] = wav_b64
         if self.overlay.has_user_strokes():
             strokes = self.overlay.get_and_clear_user_strokes()
             b64_ink, _im = capture_frame_with_user_ink(strokes)
@@ -2571,8 +2651,15 @@ class QwenDiveWorker(QtCore.QObject):
                     self._main_ws = ws
 
                     def modes() -> dict[str, Any]:
-                        return {"type": "config", "listen_mode": self.listen_mode,
-                                "safety_mode": self.safety_mode, "annotate_only": self.annotate_only}
+                        return {
+                            "type": "config",
+                            "listen_mode": self.listen_mode,
+                            "safety_mode": self.safety_mode,
+                            "annotate_only": self.annotate_only,
+                            "show_screen_intro": self.show_screen_intro,
+                            "dev_mode": self.dev_mode,
+                            "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
+                        }
 
                     if IS_MAC:  # Commands typed while offline must not run under the gateway's default modes.
                         await ws.send(json.dumps(modes()))
@@ -2611,6 +2698,9 @@ class QwenDiveWorker(QtCore.QObject):
                                         "listen_mode": self.listen_mode,
                                         "safety_mode": self.safety_mode,
                                         "annotate_only": self.annotate_only,
+                                        "show_screen_intro": self.show_screen_intro,
+                                        "dev_mode": self.dev_mode,
+                                        "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
                                         "max_lanes": self.max_lanes,
                                     }
                                 )
@@ -3004,6 +3094,55 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.log_box.appendPlainText(f"[{ts}] {msg}")
 
 
+# ---- Non-Intrusive Auto-Update Ready Floating Toast (visible even in tray standby!) ----
+class UpdateReadyBanner(QtWidgets.QFrame):
+    def __init__(self, on_apply_update, parent=None):
+        super().__init__(parent)
+        self._on_apply = on_apply_update
+        self.setWindowTitle("QwenDive 更新就绪")
+        self.setWindowFlags(
+            QtCore.Qt.FramelessWindowHint
+            | QtCore.Qt.WindowStaysOnTopHint
+            | QtCore.Qt.Tool
+        )
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+        self.setStyleSheet(
+            "QFrame { background: rgba(15, 23, 42, 245); border: 1.5px solid #10B981; border-radius: 12px; }"
+            "QLabel { color: #F8FAFC; font: 600 12.5px 'Microsoft YaHei UI'; border: none; background: transparent; }"
+            "QPushButton#UpdBtn { background: #10B981; color: #052E16; border: none; border-radius: 8px; padding: 5px 12px; font: 700 12px 'Microsoft YaHei UI'; }"
+            "QPushButton#UpdBtn:hover { background: #34D399; }"
+            "QPushButton#LaterBtn { background: #1E293B; color: #CBD5E1; border: 1px solid #334155; border-radius: 8px; padding: 5px 9px; font: 600 11.5px 'Microsoft YaHei UI'; }"
+            "QPushButton#LaterBtn:hover { background: #334155; }"
+        )
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(14, 9, 10, 9)
+        lay.setSpacing(10)
+        self.lbl = QtWidgets.QLabel("✨ 新版本已自动下载")
+        self.btn_go = QtWidgets.QPushButton("⬆️ 立即更新")
+        self.btn_go.setObjectName("UpdBtn")
+        self.btn_go.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_go.clicked.connect(self._on_apply)
+        self.btn_later = QtWidgets.QPushButton("稍后")
+        self.btn_later.setObjectName("LaterBtn")
+        self.btn_later.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_later.clicked.connect(self.hide)
+        lay.addWidget(self.lbl)
+        lay.addWidget(self.btn_go)
+        lay.addWidget(self.btn_later)
+
+    def show_version(self, version: str) -> None:
+        self.lbl.setText(f"✨ QwenDive v{version} 已自动下载完成")
+        self.adjustSize()
+        geo = QtWidgets.QApplication.primaryScreen().availableGeometry()
+        self.move(geo.right() - self.width() - 18, geo.bottom() - self.height() - 18)
+        self.show()
+        self.raise_()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        exclude_hwnd_from_capture(int(self.winId()))
+
+
 # ---- Zero-Drift 1:1 Skydive Minimal Head-Unit for QwenDive (千跃) ----
 class QwenDiveHeadUnit(QtWidgets.QWidget):
     FIXED_WIDTH = 340
@@ -3086,6 +3225,29 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.approval_bar.hide()
         root.addWidget(self.approval_bar, 0, QtCore.Qt.AlignHCenter)
 
+        self.update_bar = QtWidgets.QFrame()
+        self.update_bar.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
+        self.update_bar.setStyleSheet(
+            "QFrame { background: rgba(6, 40, 30, 240); border: 1px solid rgba(16, 185, 129, 210); border-radius: 13px; }"
+        )
+        ul = QtWidgets.QHBoxLayout(self.update_bar)
+        ul.setContentsMargins(10, 3, 7, 3)
+        ul.setSpacing(7)
+        self.update_bar_lbl = QtWidgets.QLabel("新版本已就绪")
+        self.update_bar_lbl.setStyleSheet("color: #A7F3D0; font: 600 11.5px 'Microsoft YaHei UI'; border: none;")
+        self.btn_head_update = QtWidgets.QPushButton("⬆️ 点击更新")
+        self.btn_head_update.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_head_update.setStyleSheet("background:#10B981; color:#052E16; font:bold 11px 'Microsoft YaHei UI'; border-radius:8px; padding:2px 9px; border:none;")
+        self.btn_head_update.clicked.connect(self._apply_pending_update)
+        ul.addWidget(self.update_bar_lbl)
+        ul.addWidget(self.btn_head_update)
+        self.update_bar.hide()
+        root.addWidget(self.update_bar, 0, QtCore.Qt.AlignHCenter)
+
+        self._pending_update_ver = ""
+        self._pending_update_path = ""
+        self.update_banner = UpdateReadyBanner(self._apply_pending_update)
+
         self.console = QwenDiveConsole(
             self.toggle_session,
             self._toggle_voice_reply,
@@ -3112,6 +3274,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         worker.sig_toggle_draw.connect(self.toggle_draw_mode)
         worker.sig_cancel_draw.connect(overlay.cancel_drawing)
         worker.sig_voiceprint_status.connect(self._on_vp_status)
+        worker.sig_update_ready.connect(self._on_update_ready)
         if IS_LINUX:
             worker.sig_set_clipboard.connect(self._on_set_clipboard, QtCore.Qt.BlockingQueuedConnection)
             _lx.register_clipboard_setter(lambda s: worker.sig_set_clipboard.emit(s))
@@ -3162,6 +3325,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
             "QMenu::item:selected { background: #1E293B; }"
         )
+        self._tray_update_act = tmenu.addAction("⬆️ 立即更新到新版本")
+        self._tray_update_act.setVisible(False)
+        self._tray_update_act.triggered.connect(self._apply_pending_update)
         self._tray_wake_act = tmenu.addAction("🎙️ 唤醒 QwenDive (开启语音与画面)")
         self._tray_wake_act.triggered.connect(self.toggle_session)
         tmenu.addAction("✏️ 屏幕画笔圈选 (⌥D)" if IS_MAC else "✏️ 屏幕画笔圈选 (Alt+D)").triggered.connect(self.toggle_draw_mode)
@@ -3185,6 +3351,14 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         tmenu.addAction("🔄 重置自适应声纹").triggered.connect(self.worker.reset_adaptive_voiceprint)
         self._tray_ann_act = tmenu.addAction("⭕ 仅画圈指路 (不碰鼠标)")
         self._tray_ann_act.triggered.connect(self._toggle_annotate)
+        self._tray_intro_act = tmenu.addAction(
+            "💬 画面介绍弹窗：已开启(点此关闭)" if self.worker.show_screen_intro else "💬 画面介绍弹窗：已关闭(不主动弹大框 · 点此开启)"
+        )
+        self._tray_intro_act.triggered.connect(self._toggle_screen_intro)
+        self._tray_dev_act = tmenu.addAction(
+            "🧪 开发者选项(落盘原图原声)：已开启" if (self.worker.dev_mode and self.worker.dev_capture_media) else "🧪 开发者选项(落盘原图原声)：已关闭"
+        )
+        self._tray_dev_act.triggered.connect(self._toggle_dev_media)
         if IS_MAC:
             tmenu.addAction("申请屏幕录制权限…").triggered.connect(lambda: mac.native("requestScreen"))
             tmenu.addAction("申请辅助功能权限…").triggered.connect(lambda: mac.native("requestAX"))
@@ -3324,6 +3498,21 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
                 self._refresh_sub_info()
             except ValueError:
                 pass
+        if changed & {"QWENDIVE_DEV_MODE", "QWENDIVE_DEV_CAPTURE_MEDIA", "QWENDIVE_SHOW_SCREEN_INTRO"}:
+            self.worker.dev_mode = vals.get("QWENDIVE_DEV_MODE", "1") != "0"
+            self.worker.dev_capture_media = vals.get("QWENDIVE_DEV_CAPTURE_MEDIA", "1") != "0"
+            self.worker.show_screen_intro = vals.get("QWENDIVE_SHOW_SCREEN_INTRO", "0") == "1"
+            self._sync_dev_intro_labels()
+            self.worker.enqueue(
+                {
+                    "type": "config",
+                    "show_screen_intro": self.worker.show_screen_intro,
+                    "dev_mode": self.worker.dev_mode,
+                    "dev_capture_media": bool(self.worker.dev_mode and self.worker.dev_capture_media),
+                }
+            )
+        if "QWENDIVE_AUTO_UPDATE" in changed:
+            self.worker.updater.enabled = vals.get("QWENDIVE_AUTO_UPDATE", "1") != "0"
         if conn_changed and self.worker.is_active:
             self.console.append_log("⚙️ 检测到网关地址/密钥变更，正在自动重连新配置…")
             self.worker.set_active(False)
@@ -3381,7 +3570,77 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_ann_act.setText("🎯 切回实控电脑" if self.worker.annotate_only else "⭕ 仅画圈指路 (不碰鼠标)")
         self._on_caption("仅画圈指路" if self.worker.annotate_only else "聆听中")
 
+    def _sync_dev_intro_labels(self):
+        self._tray_intro_act.setText(
+            "💬 画面介绍弹窗：已开启(点此关闭)" if self.worker.show_screen_intro else "💬 画面介绍弹窗：已关闭(不主动弹大框 · 点此开启)"
+        )
+        self._tray_dev_act.setText(
+            "🧪 开发者选项(落盘原图原声)：已开启" if (self.worker.dev_mode and self.worker.dev_capture_media) else "🧪 开发者选项(落盘原图原声)：已关闭"
+        )
+
+    def _toggle_screen_intro(self):
+        self.worker.show_screen_intro = not self.worker.show_screen_intro
+        self._sync_dev_intro_labels()
+        self.worker.enqueue({"type": "config", "show_screen_intro": self.worker.show_screen_intro})
+        try:
+            save_env_file({"QWENDIVE_SHOW_SCREEN_INTRO": "1" if self.worker.show_screen_intro else "0"})
+        except Exception:
+            pass
+        self.console.append_log(
+            "💬 已开启主动画面介绍弹窗。" if self.worker.show_screen_intro else "💬 已关闭主动画面介绍弹窗（仅明确要求讲解/介绍界面时弹出）。"
+        )
+
+    def _toggle_dev_media(self):
+        new_on = not (self.worker.dev_mode and self.worker.dev_capture_media)
+        self.worker.dev_mode = new_on
+        self.worker.dev_capture_media = new_on
+        self._sync_dev_intro_labels()
+        self.worker.enqueue({"type": "config", "dev_mode": new_on, "dev_capture_media": new_on})
+        try:
+            save_env_file({"QWENDIVE_DEV_MODE": "1" if new_on else "0", "QWENDIVE_DEV_CAPTURE_MEDIA": "1" if new_on else "0"})
+        except Exception:
+            pass
+        self.console.append_log(
+            "🧪 开发者选项已开启：将向服务端回传原始截图与原始语音用于排错优化。"
+            if new_on
+            else "🧪 开发者选项已关闭：不再上传原始截图与原始语音。"
+        )
+
+    def _on_update_ready(self, version: str, notes: str, local_path: str):
+        self._pending_update_ver = version
+        self._pending_update_path = local_path
+        self._tray_update_act.setText(f"⬆️ 立即更新到 v{version}（已下载就绪）")
+        self._tray_update_act.setVisible(True)
+        self.update_bar_lbl.setText(f"v{version} 已下载")
+        self.update_bar.show()
+        self._sync_height_only()
+        self.update_banner.show_version(version)
+        try:
+            self.tray.showMessage(
+                f"QwenDive 发现新版本 v{version}",
+                "新版本安装包已在后台自动下载完成，点击右下角「立即更新」按钮即可一键升级！",
+                QtWidgets.QSystemTrayIcon.Information,
+                5000,
+            )
+        except Exception:
+            pass
+
+    def _apply_pending_update(self):
+        if not self._pending_update_path:
+            return
+        ok, msg = apply_downloaded_update(Path(self._pending_update_path))
+        self.console.append_log(f"[自动更新] {msg}")
+        if ok:
+            self.update_banner.hide()
+            QtCore.QTimer.singleShot(150, self.quit_app)
+        else:
+            self._on_caption(msg[:22])
+
     def quit_app(self):
+        try:
+            self.update_banner.hide()
+        except Exception:
+            pass
         self.worker.shutdown()
         try:
             self.tray.hide()
@@ -3438,6 +3697,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
             "QMenu::item:selected { background: #1E293B; }"
         )
+        act_update = None
+        if self._pending_update_ver and self._pending_update_path:
+            act_update = menu.addAction(f"⬆️ 立即更新到 v{self._pending_update_ver}（已下载就绪）")
+            menu.addSeparator()
         act_sleep = menu.addAction("💤 休眠回托盘 (关闭麦克风与录屏)")
         act_draw = menu.addAction("✏️ 屏幕红笔圈选 (⌥D)" if IS_MAC else "✏️ 屏幕红笔圈选 (Alt+D)")
         act_center = menu.addAction("🎯 回到顶部居中")
@@ -3453,6 +3716,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         )
         act_vp = menu.addAction(f"🔐 自适应声纹({self.worker.edge_asr.voiceprint.status_label}) · 点击开关")
         act_ann = menu.addAction("🎯 切回实控电脑" if self.worker.annotate_only else "⭕ 仅画圈指路 (不碰鼠标)")
+        act_intro = menu.addAction("💬 关闭画面介绍弹窗" if self.worker.show_screen_intro else "💬 开启画面介绍弹窗(默认关)")
+        act_dev = menu.addAction("🧪 关闭开发者落盘(原图/原声)" if (self.worker.dev_mode and self.worker.dev_capture_media) else "🧪 开启开发者落盘(原图/原声)")
         act_safe = menu.addAction("🛡️ 切回智能安全" if self.worker.safety_mode == "strict" else "🛡️ 切为每步确认")
         act_admin = None
         if IS_WIN and not is_client_admin():
@@ -3461,7 +3726,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_quit = menu.addAction("✕ 退出 QwenDive")
 
         chosen = menu.exec_(gpos)
-        if chosen == act_sleep:
+        if act_update is not None and chosen == act_update:
+            self._apply_pending_update()
+        elif chosen == act_sleep:
             self.set_session_active(False)
         elif chosen == act_draw:
             self.toggle_draw_mode()
@@ -3485,6 +3752,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.worker.toggle_adaptive_voiceprint()
         elif chosen == act_ann:
             self._toggle_annotate()
+        elif chosen == act_intro:
+            self._toggle_screen_intro()
+        elif chosen == act_dev:
+            self._toggle_dev_media()
         elif chosen == act_safe:
             self._toggle_safety()
         elif act_admin is not None and chosen == act_admin:

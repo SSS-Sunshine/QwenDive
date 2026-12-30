@@ -48,7 +48,11 @@ TECH_HOMOPHONE_MAP: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"anti\s*gravity|ant\s*gravity|安\s*gravity", re.I), "Antigravity"),
     (re.compile(r"vs\s*扣的|vs\s*考的|v\s*s\s*code", re.I), "VS Code"),
     (re.compile(r"pyython|派森|拍森", re.I), "Python"),
-    (re.compile(r"chorme|克罗姆", re.I), "Chrome"),
+    (re.compile(r"chorme|crome|克罗姆", re.I), "Chrome"),
+    (re.compile(r"斯蒂姆|死蒂姆|司蒂姆", re.I), "Steam"),
+    (re.compile(r"\bdot\s*pro\b", re.I), ".pro"),
+    (re.compile(r"\bdot\s*com\b", re.I), ".com"),
+    (re.compile(r"检锁", re.I), "检索"),
 )
 
 

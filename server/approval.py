@@ -20,13 +20,20 @@ def is_command_destructive(cmd: str) -> bool:
     return any(re.search(pat, low) for pat in DANGEROUS_PATTERNS)
 
 
+_POWER_ACTION_RE = re.compile(r"关机|重启电脑|注销|休眠|睡眠|shut\s*down|power\s*off|reboot", re.I)
+
+
 def contains_sensitive_command(actions: list[dict]) -> bool:
-    # Check every shell action, including those mixed with clicks or keystrokes.
-    return any(
-        str(action.get("act", "")).lower() == "bg_subtask"
-        and is_command_destructive(str(action.get("cmd", "")))
-        for action in actions
-    )
+    # Check every shell action, plus any UI action attempting OS power/shutdown operations.
+    for action in actions:
+        act = str(action.get("act", "")).lower()
+        if act == "bg_subtask" and is_command_destructive(str(action.get("cmd", ""))):
+            return True
+        if act in ("click", "click_text", "hotkey", "window_op"):
+            lbl = f"{action.get('label', '')} {action.get('text', '')}"
+            if _POWER_ACTION_RE.search(lbl):
+                return True
+    return False
 
 
 def voice_decision(text: str) -> bool | None:

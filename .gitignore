@@ -37,6 +37,7 @@ models/
 *.jsonl
 *.npy
 data/telemetry/
+releases/
 logs/
 *.log
 

@@ -103,9 +103,10 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
         "大段文字粘贴优先 `system_op(clipboard_paste, value=...)` 避免逐字输入漏字。"
     ),
     "visual_only": (
-        "[WIN_SKILL:VISUAL_UI] 当前窗口无 UIA 控件树（如游戏平台/Qt/Canvas/Electron），"
-        "若目标按钮有可见中英文文字，**强烈优先**用 `{\"act\":\"click_text\",\"text\":\"按钮文字\"}` 走端侧原生 OCR 精准点击（也可参考 `OCR` 锚点坐标），"
-        "避免手算坐标点歪！"
+        "[WIN_SKILL:VISUAL_UI] 当前窗口无 UIA 控件树（如游戏/卡牌/Canvas/Qt/Electron）："
+        "1) 可见文字按钮优先用 `{\"act\":\"click_text\",\"text\":\"按钮文字\"}` 走端侧 OCR 精准点击；"
+        "2) 若涉及**拖动出牌、滑动条、拖拽物品、翻页滑动**或单击无效，务必使用 `{\"act\":\"drag\",\"x\":起点x,\"y\":起点y,\"x2\":终点x,\"y2\":终点y,\"duration_ms\":380}`（0..1000 归一化坐标），绝不要死板重复单击；"
+        "3) 动态/游戏场景下可将 2~4 个连贯动作（如连续出牌或选卡+拖到目标+点结束回合）合并在同一个批次中顺滑执行，减少走一步停一步的卡顿！"
     ),
     "system_settings": (
         "[WIN_SKILL:SYSTEM] 调系统设置/蓝牙/Wi-Fi/显示/声音/存储/剪贴板/音量，优先直接用 `system_op` "
@@ -113,7 +114,8 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
     ),
     "window_mgmt": (
         "[WIN_SKILL:WINDOW] 最大化/最小化/分屏/关闭窗口/返回桌面优先用 `window_op` "
-        "（maximize/minimize/restore/close/snap_left/snap_right/switch_prev/show_desktop），不要去瞄准右上角小按钮。"
+        "（maximize/minimize/restore/close/close_all/snap_left/snap_right/switch_prev/show_desktop），不要去瞄准右上角小按钮。"
+        "用户说「关闭所有窗口」时**直接调用 `window_op(op=\"close_all\")`**，严禁在桌面或空窗口循环发送 `Alt+F4`（会导致弹出 Windows 关机弹窗）！"
     ),
 }
 

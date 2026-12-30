@@ -73,7 +73,7 @@ SETTINGS_URI_MAP: dict[str, str] = {
 }
 
 WINDOW_OPS = {
-    "maximize", "minimize", "restore", "close",
+    "maximize", "minimize", "restore", "close", "close_all",
     "snap_left", "snap_right", "switch_prev", "show_desktop", "task_view",
 }
 BROWSER_OPS = {
@@ -312,6 +312,131 @@ def _get_clipboard_text(max_chars: int = 800) -> str:
         return ""
 
 
+_DESKTOP_SHELL_CLASSES: frozenset[str] = frozenset({
+    "progman",
+    "workerw",
+    "shell_traywnd",
+    "shell_secondarytraywnd",
+    "dv2controlhost",
+    "windows.ui.core.corewindow",
+    "searchhost",
+    "startmenuexperiencehost",
+})
+_DESKTOP_TITLES: frozenset[str] = frozenset({"program manager", "desktop", "桌面", ""})
+_SHUTDOWN_DIALOG_RE = re.compile(
+    r"关闭\s*windows|shut\s*down\s*windows|关闭计算机|重新启动计算机|sign\s*out\s*of\s*windows",
+    re.I,
+)
+
+
+def _win32_hwnd_info(hwnd: Any, user32: Any) -> tuple[str, str]:
+    """Safely read (class_name, window_title) for a Win32 HWND (Mock-safe for headless unit tests)."""
+    if sys.platform != "win32" or not hwnd or user32 is None:
+        return "", ""
+    if not isinstance(hwnd, int):
+        return "", ""
+    try:
+        import ctypes
+
+        cbuf = ctypes.create_unicode_buffer(128)
+        tbuf = ctypes.create_unicode_buffer(256)
+        cls_ret = user32.GetClassNameW(hwnd, cbuf, 128)
+        txt_ret = user32.GetWindowTextW(hwnd, tbuf, 256)
+        cls_name = cbuf.value.strip() if isinstance(cls_ret, int) and cls_ret > 0 else ""
+        title = tbuf.value.strip() if isinstance(txt_ret, int) and txt_ret > 0 else ""
+        return cls_name, title
+    except Exception:
+        return "", ""
+
+
+def is_desktop_or_shell_hwnd(hwnd: Any, user32: Any = None) -> tuple[bool, str]:
+    """Return (True, reason) when `hwnd` is the Windows Desktop / Taskbar / Shell where Alt+F4 triggers Shutdown!"""
+    if sys.platform != "win32" or user32 is None:
+        return False, ""
+    if not hwnd or not isinstance(hwnd, int):
+        return False, ""
+    cls_name, title = _win32_hwnd_info(hwnd, user32)
+    cls_low = cls_name.lower()
+    title_low = title.lower()
+    if cls_low in _DESKTOP_SHELL_CLASSES:
+        return True, f"{cls_name or 'Desktop'}"
+    if title_low == "program manager":
+        return True, "Program Manager"
+    return False, ""
+
+
+def is_shutdown_dialog_hwnd(hwnd: Any, user32: Any = None) -> bool:
+    """True when the foreground window is the Windows 'Shut Down Windows / 关闭 Windows' dialog."""
+    if sys.platform != "win32" or user32 is None or not isinstance(hwnd, int) or not hwnd:
+        return False
+    _cls, title = _win32_hwnd_info(hwnd, user32)
+    return bool(title and _SHUTDOWN_DIALOG_RE.search(title))
+
+
+def close_all_user_windows(user32: Any = None) -> tuple[bool, str]:
+    """Safely close visible top-level user app windows via WM_CLOSE — NEVER sends Alt+F4 to Desktop!"""
+    if sys.platform != "win32":
+        return False, "当前平台暂不支持安全批量关闭所有窗口"
+    import ctypes
+    import ctypes.wintypes as wt
+
+    u32 = user32 or ctypes.windll.user32
+    my_pid = os.getpid()
+    closed_titles: list[str] = []
+    WM_CLOSE = 0x0010
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+
+    skip_title_re = re.compile(
+        r"^(?:program manager|qwendive.*|microsoft text input application|settings|nvidia geforce overlay|windows input experience)$",
+        re.I,
+    )
+
+    targets: list[tuple[int, str]] = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def _enum_cb(hwnd, _lp):
+        try:
+            if not u32.IsWindowVisible(hwnd):
+                return True
+            if u32.GetWindow(hwnd, 4):  # GW_OWNER -> skip owned tool/child popups
+                return True
+            exstyle = u32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if exstyle & WS_EX_TOOLWINDOW:
+                return True
+            pid = wt.DWORD()
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == my_pid:
+                return True
+            cls_name, title = _win32_hwnd_info(int(hwnd), u32)
+            if not title:
+                return True
+            if cls_name.lower() in _DESKTOP_SHELL_CLASSES or skip_title_re.match(title):
+                return True
+            if _SHUTDOWN_DIALOG_RE.search(title):
+                return True
+            targets.append((int(hwnd), title))
+        except Exception:
+            pass
+        return True
+
+    try:
+        u32.EnumWindows(_enum_cb, 0)
+    except Exception as exc:
+        return False, f"枚举窗口失败: {exc}"
+
+    if not targets:
+        return True, "window:close_all(0 — 桌面已无其他打开的应用窗口)"
+    for hwnd, title in targets:
+        try:
+            u32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            closed_titles.append(title[:24])
+        except Exception:
+            pass
+    time.sleep(0.15)
+    return True, f"window:close_all({len(closed_titles)}个窗口: {', '.join(closed_titles[:4])})"
+
+
 def execute_window_op(
     op: str,
     *,
@@ -323,11 +448,22 @@ def execute_window_op(
     op_k = (op or "").strip().lower()
     if op_k not in WINDOW_OPS:
         return False, f"不支持的窗口操作: {op}"
+    if op_k == "close_all":
+        return close_all_user_windows(user32=user32)
     if app and focus_window_fn is not None:
         ok_f, desc_f = focus_window_fn(app)
         if not ok_f:
             return False, desc_f
         time.sleep(0.12)
+
+    if op_k == "close" and user32 is not None:
+        fg_hwnd = user32.GetForegroundWindow()
+        blocked, why = is_desktop_or_shell_hwnd(fg_hwnd, user32)
+        if blocked:
+            return False, f"当前前台已是桌面({why})，已安全拦截关闭操作以防弹出 Windows 关机窗口"
+        if is_shutdown_dialog_hwnd(fg_hwnd, user32):
+            hotkey_fn(["esc"])
+            return False, "检测到 Windows 关机对话框，已按 Esc 取消以防误关机"
 
     if op_k in ("maximize", "minimize", "restore") and user32 is not None:
         hwnd = user32.GetForegroundWindow()

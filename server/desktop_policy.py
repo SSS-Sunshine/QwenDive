@@ -100,7 +100,17 @@ def plan_action(action: dict, *, done: bool = False, speak: str = "") -> dict:
     return {"addressed": True, "sensitive": False, "done": done, "speak": speak, "actions": [action]}
 
 
+_LOCAL_COMPLAINT_OR_STATUS_RE = re.compile(
+    r"(?:现在|刚才|怎么|为什么).{0,10}还是|搜索框(?:里|中)?(?:还是|是|没)|搜索结果(?:还是|不对|没)|"
+    r"打开了吗|没打开|还没打开|不搜这个|别搜这个|不是这个|重新搜|没生效|真拉|难使|点错了|搜错了",
+    re.I,
+)
+
+
 def local_step(text: str, ctx: dict, launched: bool, scoped: bool) -> dict | None:
+    # NEVER hijack complaints, status observations, or corrections with 0ms local shortcuts!
+    if _LOCAL_COMPLAINT_OR_STATUS_RE.search(text or ""):
+        return None
     if not launched:
         ws = resolve_web_search(text)
         if ws is not None:

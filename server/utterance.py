@@ -9,6 +9,7 @@ _PREFIX = re.compile(
     r"^(?:hey\b|qwen\s*dive|sky\s*dive|千跃|问跃|天问|小云|助手|请你?|麻烦你?|帮我|给我|"
     r"帮忙|请帮忙|劳驾|我想(?:请你)?|你能不能|能不能|能否|可不可以|可以帮我|"
     r"(?:等|等到)(?:你|助手)?(?:做|处理|执行|操作)完(?:了|之后|以后|后)?|"
+    r"(?:你)?自己|你随便|随便|"
     r"现在|先|再|然后|接着|接下来|顺便|继续|please\b|could you\b|can you\b)[\s，,。:：]*", re.I,
 )
 _HERE = re.compile(
@@ -18,7 +19,7 @@ _HERE = re.compile(
 )
 _WEB = re.compile(r"^(?:全网|上网|去网上|到网上|在网上|网上|搜索引擎|用(?:浏览器|搜索引擎)|在浏览器(?:里|中)|web\s+search\b|search (?:the )?web\b)", re.I)
 _SEARCH = re.compile(
-    r"^(?:搜索|搜一搜|搜下|搜一下|搜个|搜(?!狗)|查找|查一下|查一查|检索|search(?:\s+for)?\s+|find\s+)"
+    r"^(?:搜索(?![框栏结果引擎历史记录页条])|搜一搜|搜下|搜一下|搜个|搜(?![狗索])|查找|查一下|查一查|检索|search(?:\s+for)?\s+|find\s+)"
     r"(?:一下)?[ \t:：]*(.+)$", re.I,
 )
 _LITERAL = re.compile(
@@ -51,11 +52,12 @@ _REPAIR = re.compile(
     r"[，,。；;]\s*(?:我(?:说|指|想要)的是|应该|而?是|改(?:成|为|选)|换|往|向|请|用)"
 )
 _CONTROL = re.compile(
-    r"^(?:打开|启动|关闭|关掉|点击|点|按|选择|选中|选第|双击|右键|拖|拉到|滚|翻到|"
+    r"^(?:打开|启动|关闭|关掉|点击|点|按|选择|选中|选第|双击|右键|拖|拖动|拉到|滑|滑动|滚|翻到|"
+    r"开一把|开一局|玩一下|玩几关|打一把|出牌|结束回合|跳过回合|继续玩|"
     r"松开|快捷键|新建|删除|卸载|发送|提交|保存|切换|切到|最小化|最大化|执行|运行|重启|"
     r"播放|下一页|上一页|算|计算|回车|把|将|跳转|回到|刷新|设置|退出|截[屏图]|剪切|全选|撤销|撤回|全屏|恢复|"
     r"在.{1,28}(?:搜|查找|点击|打开|拖动|输入)|\d+\s*[加减乘除+*/-]|"
-    r"(?:open|launch|search|find|click|drag|scroll|press|select|close|save)\b)", re.I,
+    r"(?:open|launch|search|find|click|drag|swipe|scroll|press|select|close|save)\b)", re.I,
 )
 _PAIRS = {'“': '”', '「': '」', '『': '』', '"': '"', '‘': '’'}
 
@@ -96,13 +98,16 @@ def parse_request(text: str) -> Request:
         return Request("correction")
     if _CONTROL.match(body):
         return Request("action")
-    # Explicit UI scroll / locate-box / interact directives override casual fillers like "看看"
+    # Explicit UI scroll / locate-box / game-play directives override casual fillers like "看看" / "怎么都行"
     if re.search(
         r"往下滑|往上滑|滑一滑|往下滚|往上滚|滚一滚|翻一下|找到.{0,12}(?:框|按钮|区|栏)|"
-        r"评论一下|发(?:一条|个)?评论|点赞|收藏|点进|点开|刷.{0,10}朋友圈|发出去",
+        r"评论一下|发(?:一条|个)?评论|点赞|收藏|点进|点开|刷.{0,10}朋友圈|发出去|"
+        r"开一把|开一局|玩一下|玩几关|一直玩|继续玩|随便玩|怎么玩都行|结束回合|拖动.{0,8}(?:卡|牌|滑块)",
         body,
     ):
         return Request("correction" if re.search(r"好像|错了|不对|刚刚发的是|不是", body) else "action")
-    if re.search(r"什么意思|什么|怎么|解释|哪[个里]|多少|几个|有没有|区别|对比|报错|帮我想|想个|看看|[？?]$", body):
+    # Strip concessive "随便怎么都行/怎么玩都行" before checking interrogative "怎么"
+    q_body = re.sub(r"(?:随便)?怎么(?:玩|弄|搞|做|样)?都行", "", body)
+    if re.search(r"什么意思|什么|怎么|解释|哪[个里]|多少|几个|有没有|区别|对比|报错|帮我想|想个|看看|[？?]$", q_body):
         return Request("question")
     return Request("unclear")

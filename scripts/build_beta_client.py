@@ -294,7 +294,7 @@ def _build_inno_setup_exe(
         f'Name: "{{group}}\\修改配置或更换体验码"; Filename: "{{app}}\\{cfg_entry}"; WorkingDir: "{{app}}"\n'
         'Name: "{group}\\卸载 QwenDive 体验版"; Filename: "{uninstallexe}"\n\n'
         "[Run]\n"
-        f'Filename: "{{app}}\\{main_entry}"; Description: "立即启动 QwenDive 体验版 (Launch QwenDive now)"; WorkingDir: "{{app}}"; Flags: nowait postinstall skipifsilent\n'
+        f'Filename: "{{app}}\\{main_entry}"; Description: "立即启动 QwenDive 体验版 (Launch QwenDive now)"; WorkingDir: "{{app}}"; Flags: nowait postinstall\n'
     )
     tmp_iss_dir = Path(tempfile.mkdtemp(prefix="qd-inno-"))
     try:
@@ -505,6 +505,10 @@ def _write_launchers_and_config(
         "QWENDIVE_MODELS_DIR=./client/models\n"
         "QWENDIVE_ASR_BACKEND=sherpa\n"
         "QWENDIVE_VAD_BACKEND=silero\n"
+        "QWENDIVE_DEV_MODE=1\n"
+        "QWENDIVE_DEV_CAPTURE_MEDIA=1\n"
+        "QWENDIVE_SHOW_SCREEN_INTRO=0\n"
+        "QWENDIVE_AUTO_UPDATE=1\n"
     )
     (stage_dir / ".env").write_text(env_content, encoding="utf-8", newline="\n")
 
@@ -593,7 +597,7 @@ def build_beta_package(
     py_ver: str = DEFAULT_PY_VER,
     pip_index_url: str = "",
     fmt: str = "both",
-    app_version: str = "0.5.0",
+    app_version: str = "0.6.0",
     iscc_path: str = "",
     output_zip: Path | None = None,
     output_exe: Path | None = None,
@@ -681,7 +685,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--invite-code", default="", help="Optional per-tester invite code to pre-bake into .env")
     ap.add_argument("--label", default="", help="Optional suffix label for personalized package (e.g. alice)")
     ap.add_argument("--format", choices=("zip", "exe", "both"), default="both", help="Output format: exe / zip / both (default both)")
-    ap.add_argument("--version", default="0.5.0", help="Installer display version (default 0.5.0)")
+    ap.add_argument("--version", default="0.6.0", help="Installer display version (default 0.6.0)")
     ap.add_argument("--iscc-path", default="", help="Explicit path to Inno Setup ISCC.exe")
     ap.add_argument("--models-dir", default="", help="Directory containing pre-downloaded ONNX edge models")
     ap.add_argument("--ffmpeg-path", default="", help="Explicit path to ffmpeg.exe to bundle")

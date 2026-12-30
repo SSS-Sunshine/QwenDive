@@ -10,7 +10,7 @@ MAX_HOLD_S = 6.0
 MAX_DELTA = 5000
 MAX_COORD = 1000
 MOVE_MS = 100
-DRAG_MS = 350
+DRAG_MS = 380
 STEP_MS = 10
 POLL_S = 0.015
 MAX_BATCH_MS = 16000
@@ -141,12 +141,24 @@ class Gestures:
             drag = act == "drag"
             ms = duration_ms(act, a)
             if drag:
-                x, y, tx, ty = (integer(a, k, 0, MAX_COORD) for k in ("x", "y", "x2", "y2"))
+                # Accept both canonical (x, y, x2, y2) and bbox-style (x1, y1, x2, y2) from VLMs!
+                norm_a = dict(a)
+                if "x" not in norm_a and "x1" in norm_a:
+                    norm_a["x"] = norm_a["x1"]
+                if "y" not in norm_a and "y1" in norm_a:
+                    norm_a["y"] = norm_a["y1"]
+                x, y, tx, ty = (integer(norm_a, k, 0, MAX_COORD) for k in ("x", "y", "x2", "y2"))
                 token = ("mouse", "left")
                 if token in self.held:
                     raise ValueError("Left button already held")
                 self.absolute(x, y)
+                # Real games (Unity/Godot/Slay the Spire) & sliders need brief hover + hold settle to lift/grab!
+                # Keep micro-duration synthetic drags (<= STEP_MS) zero-overhead for deterministic unit tests.
+                if ms > STEP_MS * 4:
+                    self.pause(0.045)
                 self.press(token)
+                if ms > STEP_MS * 4:
+                    self.pause(0.045)
             else:
                 dx = integer(a, "dx", -MAX_DELTA, MAX_DELTA)
                 dy = integer(a, "dy", -MAX_DELTA, MAX_DELTA)
@@ -157,13 +169,16 @@ class Gestures:
                 ratio = i / steps
                 self.pause(start + ms * ratio / 1000 - time.monotonic())
                 if drag:
-                    self.absolute(round(x + (tx - x) * ratio), round(y + (ty - y) * ratio))
+                    eased = ratio * ratio * (3.0 - 2.0 * ratio) if steps >= 4 else ratio
+                    self.absolute(round(x + (tx - x) * eased), round(y + (ty - y) * eased))
                 else:
                     nx, ny = round(dx * ratio), round(dy * ratio)
                     if (nx, ny) != (prev_x, prev_y):
                         self.move(nx - prev_x, ny - prev_y)
                     prev_x, prev_y = nx, ny
             if drag:
+                if ms > STEP_MS * 4:
+                    self.pause(0.055)
                 self.release(token)
             return
 
