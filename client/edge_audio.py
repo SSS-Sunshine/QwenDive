@@ -297,27 +297,50 @@ class LocalSenseVoiceEngine:
         self.model_dir = model_dir
         self._lock = threading.Lock()
         self.voiceprint = AdaptiveVoiceprintLock()
+        self._fallback_sherpa: Any = None
         if backend is None:
-            # Lazy import: asr_backends imports parsing helpers from this module.
-            if __package__:
-                from .asr_backends import SherpaSenseVoiceBackend, create_asr_backend
-            else:
-                from asr_backends import SherpaSenseVoiceBackend, create_asr_backend
+            self.backend = self._build_backend(None)
+        else:
+            self.backend = backend
 
-            backend = create_asr_backend(model_dir=model_dir)
-            if not backend.ready and getattr(backend, "name", "") != "sherpa":
-                fallback = SherpaSenseVoiceBackend(model_dir=model_dir)
-                if fallback.ready:
-                    print(
-                        f"[ASR] Backend '{getattr(backend, 'name', '?')}' unavailable; falling back to offline sherpa",
-                        flush=True,
-                    )
-                    backend = fallback
-        self.backend = backend
+    def _build_backend(self, name: str | None = None) -> Any:
+        # Lazy import: asr_backends imports parsing helpers from this module.
+        if __package__:
+            from .asr_backends import SherpaSenseVoiceBackend, create_asr_backend
+        else:
+            from asr_backends import SherpaSenseVoiceBackend, create_asr_backend
+
+        backend = create_asr_backend(name=name, model_dir=self.model_dir)
+        if getattr(backend, "name", "") != "sherpa":
+            if self._fallback_sherpa is None:
+                fb = SherpaSenseVoiceBackend(model_dir=self.model_dir)
+                if fb.ready:
+                    self._fallback_sherpa = fb
+            if not backend.ready and self._fallback_sherpa is not None:
+                print(
+                    f"[ASR] Backend '{getattr(backend, 'name', '?')}' unavailable; falling back to offline sherpa",
+                    flush=True,
+                )
+                return self._fallback_sherpa
+        return backend
+
+    def reload_backend(self, name: str | None = None) -> tuple[str, bool, str]:
+        """Hot-reload ASR backend after Settings Center changes while preserving voiceprint state."""
+        new_backend = self._build_backend(name)
+        with self._lock:
+            self.backend = new_backend
+        bname = str(getattr(new_backend, "name", "sherpa"))
+        ready = bool(getattr(new_backend, "ready", False))
+        detail = bname if ready else f"{bname} (unavailable)"
+        return bname, ready, detail
+
+    @property
+    def engine_name(self) -> str:
+        return str(getattr(self.backend, "name", "sherpa"))
 
     @property
     def ready(self) -> bool:
-        return self.backend.ready
+        return bool(self.backend.ready or (self._fallback_sherpa is not None and self._fallback_sherpa.ready))
 
     def transcribe_and_verify(
         self,
@@ -325,14 +348,30 @@ class LocalSenseVoiceEngine:
         sample_rate: int = 16000,
         is_partial: bool = False,
     ) -> EdgeTranscript:
-        if not self.backend.ready or audio_f32.size < 2400:
+        with self._lock:
+            backend = self.backend
+            fallback = self._fallback_sherpa
+        if (not backend.ready and (fallback is None or not fallback.ready)) or audio_f32.size < 2400:
             return EdgeTranscript(text="")
 
         vp_pass, vp_zone, vp_score, vp_ms, emb = (True, "partial", None, 0.0, None)
         if not is_partial:
             vp_pass, vp_zone, vp_score, vp_ms, emb = self.voiceprint.evaluate(audio_f32, sample_rate)
 
-        res = self.backend.transcribe(audio_f32, sample_rate, is_partial=is_partial)
+        # Keep fast local sherpa streaming partials (e.g. instant mid-sentence "stop"!) even when final ASR is cloud/whisper
+        if is_partial and getattr(backend, "name", "") != "sherpa" and fallback is not None and fallback.ready:
+            res = fallback.transcribe(audio_f32, sample_rate, is_partial=True)
+        else:
+            res = backend.transcribe(audio_f32, sample_rate, is_partial=is_partial)
+            # Runtime safety net: if cloud ASR hits a network/auth error, fall back to offline sherpa for this turn!
+            if (
+                not is_partial
+                and not res.text
+                and getattr(backend, "last_error", "")
+                and fallback is not None
+                and fallback.ready
+            ):
+                res = fallback.transcribe(audio_f32, sample_rate, is_partial=False)
         clean = res.text
         lang = res.lang
         emotion = res.emotion

@@ -139,6 +139,13 @@ else:
     from monitor_ui import MONITOR_HTML
 
 from client.stop_intent import is_stop_intent
+from client.clause_coalescer import (
+    MAX_COALESCE_MERGES,
+    MAX_SPEECH_EXTENDED_HOLD_S,
+    is_incomplete_clause,
+    resolve_coalesce_ms,
+    stitch_clauses,
+)
 
 SYSTEM2_VLLM_URL = resolve_backend_base_url()
 SYSTEM2_VLLM_URLS = parse_vllm_urls(os.environ.get("QWENDIVE_VLLM_URLS"), SYSTEM2_VLLM_URL)
@@ -157,7 +164,7 @@ THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.6.1")
+app = FastAPI(title="QwenDive-Gateway", version="5.6.4")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -1029,7 +1036,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.3",
+            "version": "5.6.4",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -1404,6 +1411,9 @@ class NativeSkydiveSession:
         self.client_version: str = ""
         self.client_platform: str = ""
         self.last_activity_ts: float = time.perf_counter()
+        self._coalesce_pending: dict[str, Any] | None = None
+        self._coalesce_task: asyncio.Task | None = None
+        self._last_partial_ts: float = 0.0
 
     def _log_telemetry(self, event_type: str, **kwargs: Any) -> None:
         if not _telemetry.enabled:
@@ -1600,7 +1610,148 @@ class NativeSkydiveSession:
         finally:
             self.pending_exec.pop(req_id, None)
 
+    def _cancel_coalesce(self) -> None:
+        if self._coalesce_task is not None and not self._coalesce_task.done():
+            self._coalesce_task.cancel()
+        self._coalesce_task = None
+        self._coalesce_pending = None
+
+    async def ingest_local_transcript(self, data: dict[str, Any]) -> None:
+        """Ingest edge `local_transcript` with general incomplete-clause coalescing for older/raw clients."""
+        if data.get("win_ctx"):
+            self.win_ctx = data["win_ctx"]
+        ut = str(data.get("text", "")).strip()
+        if not ut:
+            return
+        print(
+            f"[EDGE-ASR] {data.get('asr_ms', 0)}ms vp={data.get('voiceprint_zone')}({data.get('voiceprint_score')}) aed={data.get('aed_tags')} ink={bool(data.get('draw_overlay_b64'))} text={ut!r}",
+            flush=True,
+        )
+        self._log_telemetry(
+            "asr",
+            asr_text=ut,
+            asr_ms=float(data.get("asr_ms", 0.0)),
+            vp_zone=str(data.get("voiceprint_zone", "owner")),
+            vp_score=data.get("voiceprint_score"),
+            aed_tags=data.get("aed_tags"),
+            ink=bool(data.get("draw_overlay_b64")),
+            screenshot_b64=str(data.get("draw_overlay_b64") or self.get_canvas_b64() or ""),
+            raw_audio_wav_b64=str(data.get("raw_audio_wav_b64") or ""),
+        )
+
+        # Stop intents immediately cancel any held fragment and barge in with 0 ms wait.
+        if is_stop_intent(ut):
+            self._cancel_coalesce()
+            await self.dispatch_utterance(
+                ut,
+                asr_ms=float(data.get("asr_ms", 0.0)),
+                rms_peak=data.get("rms_peak"),
+                force_direct=False,
+                override_frame_b64=data.get("draw_overlay_b64"),
+                aed_tags=data.get("aed_tags"),
+                memory_recent=data.get("memory_recent"),
+                utt_id=str(data.get("utt_id", "")),
+                voiceprint_zone=str(data.get("voiceprint_zone", "owner")),
+            )
+            return
+
+        prev = self._coalesce_pending
+        if prev is not None:
+            self._cancel_coalesce()
+            ut = stitch_clauses(prev["text"], ut)
+            prev_rms = prev.get("rms_peak")
+            cur_rms = data.get("rms_peak")
+            if prev_rms is not None and cur_rms is not None:
+                merged_rms: float | None = max(float(prev_rms), float(cur_rms))
+            else:
+                merged_rms = cur_rms if cur_rms is not None else prev_rms
+            vp_prev = str(prev.get("voiceprint_zone", "owner"))
+            vp_cur = str(data.get("voiceprint_zone", "owner"))
+            merged_vp = "owner" if ("owner" in (vp_prev, vp_cur)) else vp_cur
+            merged_aed = list(dict.fromkeys(list(prev.get("aed_tags") or []) + list(data.get("aed_tags") or [])))
+            merged_asr_ms = float(prev.get("asr_ms", 0.0)) + float(data.get("asr_ms", 0.0))
+            merges = int(prev.get("merges", 0)) + 1
+            started_ts = float(prev.get("started_ts", time.perf_counter()))
+            ink_b64 = data.get("draw_overlay_b64") or prev.get("draw_overlay_b64")
+        else:
+            merged_rms = data.get("rms_peak")
+            merged_vp = str(data.get("voiceprint_zone", "owner"))
+            merged_aed = data.get("aed_tags")
+            merged_asr_ms = float(data.get("asr_ms", 0.0))
+            merges = 0
+            started_ts = time.perf_counter()
+            ink_b64 = data.get("draw_overlay_b64")
+
+        coalesce_ms = resolve_coalesce_ms()
+        already_coalesced = bool(data.get("coalesced"))
+        if (
+            not already_coalesced
+            and coalesce_ms > 0
+            and self.pending_approval_ev is None
+            and not ink_b64
+            and merges < MAX_COALESCE_MERGES
+            and (time.perf_counter() - started_ts) < (MAX_SPEECH_EXTENDED_HOLD_S - 0.5)
+            and is_incomplete_clause(ut)
+        ):
+            frag = {
+                "text": ut,
+                "asr_ms": merged_asr_ms,
+                "rms_peak": merged_rms,
+                "draw_overlay_b64": ink_b64,
+                "aed_tags": merged_aed,
+                "memory_recent": data.get("memory_recent"),
+                "utt_id": str(data.get("utt_id", "")),
+                "voiceprint_zone": merged_vp,
+                "merges": merges,
+                "started_ts": started_ts,
+            }
+            self._coalesce_pending = frag
+            self._coalesce_task = asyncio.create_task(self._flush_coalesced_after(coalesce_ms / 1000.0, frag))
+            await self.send_json({"type": "transcript_partial", "text": f"{ut} …"})
+            return
+
+        await self.dispatch_utterance(
+            ut,
+            asr_ms=merged_asr_ms,
+            rms_peak=merged_rms,
+            force_direct=False,
+            override_frame_b64=ink_b64,
+            aed_tags=merged_aed,
+            memory_recent=data.get("memory_recent"),
+            utt_id=str(data.get("utt_id", "")),
+            voiceprint_zone=merged_vp,
+        )
+
+    async def _flush_coalesced_after(self, wait_s: float, frag: dict[str, Any]) -> None:
+        try:
+            await asyncio.sleep(wait_s)
+            while (
+                not self.closed
+                and self._coalesce_pending is frag
+                and (time.perf_counter() - self._last_partial_ts) <= 0.65
+                and (time.perf_counter() - float(frag["started_ts"])) < MAX_SPEECH_EXTENDED_HOLD_S
+            ):
+                await asyncio.sleep(0.30)
+            if self.closed or self._coalesce_pending is not frag:
+                return
+            self._coalesce_pending = None
+            self._coalesce_task = None
+            await self.dispatch_utterance(
+                frag["text"],
+                asr_ms=float(frag["asr_ms"]),
+                rms_peak=frag["rms_peak"],
+                force_direct=False,
+                override_frame_b64=frag["draw_overlay_b64"],
+                aed_tags=frag["aed_tags"],
+                memory_recent=frag["memory_recent"],
+                utt_id=frag["utt_id"],
+                voiceprint_zone=frag["voiceprint_zone"],
+            )
+        except asyncio.CancelledError:
+            return
+
     async def trigger_barge_in(self, reason: str) -> None:
+        self._cancel_coalesce()
         self.turn_id += 1
         self._input_revision += 1
         self.turn_queue.clear()
@@ -2331,6 +2482,7 @@ class NativeSkydiveSession:
         clean = (text or "").strip()
         if not clean or self.closed:
             return
+        self._last_partial_ts = time.perf_counter()
         if win_ctx:
             self.win_ctx = win_ctx
 
@@ -3021,37 +3173,8 @@ async def ws_skydive_native(ws: WebSocket):
                 if lid and sess.lanes.cancel_lane(lid):
                     await sess.lanes.notify()
             elif mtype == "local_transcript":
-                # QwenDive v5.0 Edge ASR path: laptop ran SenseVoice-Small int8 + Adaptive CAM++ locally!
-                if data.get("win_ctx"):
-                    sess.win_ctx = data["win_ctx"]
-                ut = str(data.get("text", "")).strip()
-                if ut:
-                    print(
-                        f"[EDGE-ASR] {data.get('asr_ms', 0)}ms vp={data.get('voiceprint_zone')}({data.get('voiceprint_score')}) aed={data.get('aed_tags')} ink={bool(data.get('draw_overlay_b64'))} text={ut!r}",
-                        flush=True,
-                    )
-                    sess._log_telemetry(
-                        "asr",
-                        asr_text=ut,
-                        asr_ms=float(data.get("asr_ms", 0.0)),
-                        vp_zone=str(data.get("voiceprint_zone", "owner")),
-                        vp_score=data.get("voiceprint_score"),
-                        aed_tags=data.get("aed_tags"),
-                        ink=bool(data.get("draw_overlay_b64")),
-                        screenshot_b64=str(data.get("draw_overlay_b64") or sess.get_canvas_b64() or ""),
-                        raw_audio_wav_b64=str(data.get("raw_audio_wav_b64") or ""),
-                    )
-                    await sess.dispatch_utterance(
-                        ut,
-                        asr_ms=float(data.get("asr_ms", 0.0)),
-                        rms_peak=data.get("rms_peak"),
-                        force_direct=False,
-                        override_frame_b64=data.get("draw_overlay_b64"),
-                        aed_tags=data.get("aed_tags"),
-                        memory_recent=data.get("memory_recent"),
-                        utt_id=str(data.get("utt_id", "")),
-                        voiceprint_zone=str(data.get("voiceprint_zone", "owner")),
-                    )
+                # QwenDive v5.6+ Edge ASR path with general incomplete-clause coalescing for raw streams
+                await sess.ingest_local_transcript(data)
             elif mtype == "speech_eos":
                 if not sess.ptt_active and sess.vad is not None and asr is not None:
                     rms_peak = data.get("rms_peak")
@@ -3139,6 +3262,7 @@ async def ws_skydive_native(ws: WebSocket):
             flush=True,
         )
         sess._log_telemetry("session_close")
+        sess._cancel_coalesce()
         sess.lanes.cancel_all()
         if sess.active_task and not sess.active_task.done():
             sess.active_task.cancel()
@@ -3150,7 +3274,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.3",
+            "version": "5.6.4",
             "active_sessions": len(_native_sessions),
             "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,

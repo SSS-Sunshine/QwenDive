@@ -39,6 +39,7 @@ DEFAULT_TEMPLATE_PATH = ROOT / ".env.example"
 VALID_API_STYLES = ("auto", "vllm", "dashscope", "openai")
 VALID_REASONING_EFFORTS = ("none", "auto", "low", "medium", "high")
 VALID_COMPLEX_EFFORTS = ("low", "medium", "high")
+VALID_ASR_BACKENDS = ("sherpa", "cloud", "faster-whisper", "qwen3-asr")
 
 # Keys managed by the Visual Settings Center.
 MANAGED_KEYS: tuple[str, ...] = (
@@ -55,6 +56,12 @@ MANAGED_KEYS: tuple[str, ...] = (
     "QWENDIVE_MAX_LANES",
     "QWENDIVE_CPU_GATEWAY",
     "QWENDIVE_MODELS_DIR",
+    "QWENDIVE_ASR_BACKEND",
+    "QWENDIVE_ASR_CLOUD_URL",
+    "QWENDIVE_ASR_CLOUD_MODEL",
+    "QWENDIVE_ASR_API_KEY",
+    "QWENDIVE_WHISPER_MODEL",
+    "QWENDIVE_COALESCE_MS",
     "QWENDIVE_DEV_MODE",
     "QWENDIVE_DEV_CAPTURE_MEDIA",
     "QWENDIVE_SHOW_SCREEN_INTRO",
@@ -90,6 +97,12 @@ DEFAULT_VALUES: dict[str, str] = {
     "QWENDIVE_MAX_LANES": "8",
     "QWENDIVE_CPU_GATEWAY": "1",
     "QWENDIVE_MODELS_DIR": "",
+    "QWENDIVE_ASR_BACKEND": "sherpa",
+    "QWENDIVE_ASR_CLOUD_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "QWENDIVE_ASR_CLOUD_MODEL": "qwen3-asr-flash",
+    "QWENDIVE_ASR_API_KEY": "",
+    "QWENDIVE_WHISPER_MODEL": "large-v3-turbo",
+    "QWENDIVE_COALESCE_MS": "850",
     "QWENDIVE_DEV_MODE": "1",
     "QWENDIVE_DEV_CAPTURE_MEDIA": "1",
     "QWENDIVE_SHOW_SCREEN_INTRO": "0",
@@ -369,6 +382,27 @@ def validate_settings(values: dict[str, str]) -> tuple[list[str], list[str]]:
         if not resolved_mp.exists():
             warnings.append(f"指定的本地语音模型目录尚不存在：{resolved_mp}（首次运行可先执行 download_models.py）。")
 
+    asr_backend = sanitize_env_value(values.get("QWENDIVE_ASR_BACKEND", "sherpa")).lower() or "sherpa"
+    if asr_backend not in VALID_ASR_BACKENDS:
+        errors.append(f"语音识别引擎（QWENDIVE_ASR_BACKEND）必须是 {', '.join(VALID_ASR_BACKENDS)} 之一。")
+    elif asr_backend == "cloud":
+        asr_url = sanitize_env_value(values.get("QWENDIVE_ASR_CLOUD_URL", ""))
+        pa = urlsplit(asr_url)
+        if not asr_url or pa.scheme.lower() not in ("http", "https") or not pa.hostname:
+            errors.append("云端语音识别接口地址（QWENDIVE_ASR_CLOUD_URL）必须以 http:// 或 https:// 开头。")
+        asr_key = sanitize_env_value(values.get("QWENDIVE_ASR_API_KEY", "")) or api_key
+        if not asr_key:
+            errors.append("已选择云端语音识别（cloud），请填写 ASR API Key 或复用上方的云端 API Key。")
+        elif any(ch.isspace() for ch in asr_key):
+            errors.append("云端语音识别 API Key 中包含多余空格，请检查粘贴内容。")
+
+    try:
+        cms = int(sanitize_env_value(values.get("QWENDIVE_COALESCE_MS", "850")) or "850")
+        if cms != 0 and not (200 <= cms <= 2500):
+            errors.append("换气防断句合并窗口（QWENDIVE_COALESCE_MS）需为 0（关闭）或 200 到 2500 毫秒。")
+    except ValueError:
+        errors.append("换气防断句合并窗口（QWENDIVE_COALESCE_MS）必须是整数。")
+
     return errors, warnings
 
 
@@ -392,7 +426,7 @@ def save_env_file(
         raw_v = values[k]
         if k == "QWENDIVE_SERVER":
             sanitized[k] = normalize_server_url(raw_v)
-        elif k in ("QWENDIVE_API_STYLE", "QWENDIVE_REASONING_EFFORT", "QWENDIVE_COMPLEX_REASONING_EFFORT"):
+        elif k in ("QWENDIVE_API_STYLE", "QWENDIVE_REASONING_EFFORT", "QWENDIVE_COMPLEX_REASONING_EFFORT", "QWENDIVE_ASR_BACKEND"):
             sanitized[k] = sanitize_env_value(raw_v).lower()
         else:
             sanitized[k] = sanitize_env_value(raw_v)
@@ -429,7 +463,7 @@ def save_env_file(
                 if key in written_keys:
                     # Deduplicate repeated definitions of the same managed key
                     continue
-                if val == "" and key in ("QWENDIVE_API_KEY", "QWENDIVE_MODELS_DIR"):
+                if val == "" and key in ("QWENDIVE_API_KEY", "QWENDIVE_ASR_API_KEY", "QWENDIVE_MODELS_DIR"):
                     out_lines.append(f"# {key}=")
                 else:
                     out_lines.append(format_env_line(key, val))
@@ -453,7 +487,7 @@ def save_env_file(
     appended: list[str] = []
     for k in MANAGED_KEYS:
         if k in sanitized and k not in written_keys:
-            if sanitized[k] == "" and k in ("QWENDIVE_API_KEY", "QWENDIVE_MODELS_DIR"):
+            if sanitized[k] == "" and k in ("QWENDIVE_API_KEY", "QWENDIVE_ASR_API_KEY", "QWENDIVE_MODELS_DIR"):
                 continue
             appended.append(format_env_line(k, sanitized[k]))
     if appended:
@@ -484,7 +518,7 @@ def save_env_file(
     for k, v in sanitized.items():
         if v:
             os.environ[k] = v
-        elif k in ("QWENDIVE_API_KEY", "QWENDIVE_MODELS_DIR"):
+        elif k in ("QWENDIVE_API_KEY", "QWENDIVE_ASR_API_KEY", "QWENDIVE_MODELS_DIR"):
             os.environ.pop(k, None)
 
     changed: set[str] = set()

@@ -76,11 +76,37 @@ CALL_APP_KEYWORDS = (
 # Direct assistant commands, corrections, or complaints -> NEVER allow Layer-3 to ignore these!
 DIRECT_INTENT_HINTS = (
     "我让你", "让你", "帮我", "给我", "麻烦你", "请你", "你怎么", "你给我", "你把", "你帮", "你这", "你开",
-    "搜索", "搜一下", "搜个", "重搜", "查一下", "打开", "关掉", "关闭", "点一下", "点击", "双击", "右键",
+    "搜索", "搜一下", "搜个", "重搜", "查一下", "打开", "启动", "进入", "关掉", "关闭", "点一下", "点击", "双击", "右键",
+    "选中", "选择", "拖动", "新建", "创建", "发给", "发一条", "发个", "发送", "回复",
     "输入", "写上", "写一个", "改成", "改一下", "换成", "重新", "删除", "复制", "粘贴", "保存", "放大", "缩小",
     "滑到", "滚动", "往上", "往下", "回到", "切换", "截图", "解释", "看看", "屏幕上", "圈出来", "后台",
     "已忽略", "为什么不", "不是这个", "开错了", "搜错了", "打错了", "点错了", "不对",
+    "open", "launch", "search", "find", "click", "close", "scroll", "type", "write", "send", "save",
 )
+
+
+def adaptive_rms_floor(voiceprint_zone: str = "owner", *, has_direct_intent: bool = False) -> float:
+    """Voiceprint- and intent-aware minimum RMS gate (prevents dropping soft-spoken owner commands).
+
+    Confirmed owners (`vp=owner`) and brief explicit commands (`vp=short` < 0.55s) use a low
+    noise-floor gate (~0.008-0.009) while unverified ambient chatter keeps the stricter 0.020 gate.
+    """
+    env_override = os.environ.get("QWENDIVE_MIN_RMS", "").strip()
+    if env_override:
+        try:
+            v = float(env_override)
+            if 0.0 <= v <= 0.2:
+                return v
+        except ValueError:
+            pass
+    zone = (voiceprint_zone or "").strip().lower()
+    if zone == "owner":
+        return 0.008
+    if zone == "short" and has_direct_intent:
+        return 0.009
+    if zone in ("learning", "uncalibrated", "disabled") and has_direct_intent:
+        return 0.011
+    return 0.020
 
 
 def has_wake_word(text: str) -> bool:
@@ -136,14 +162,16 @@ def fast_addressee_screen(
     # Smart mode Layer-2 fast-rejects:
     if cleaned in PURE_FILLER_EXACT:
         return "ignore", "语气词/附和"
-    if rms_peak is not None and rms_peak < 0.020 and not in_followup:
-        return "ignore", f"远处低音量旁白(rms={rms_peak:.3f})"
+    has_direct = any(h in cleaned for h in DIRECT_INTENT_HINTS)
+    rms_floor = adaptive_rms_floor(voiceprint_zone, has_direct_intent=has_direct)
+    if rms_peak is not None and rms_peak < rms_floor and not in_followup:
+        return "ignore", f"远处低音量旁白(rms={rms_peak:.3f}<{rms_floor:.3f})"
     if any(p in cleaned for p in BYSTANDER_PATTERNS):
         return "ignore", "日常他人对话"
 
     # Smart mode fast-PASS (prevents frustrating false ignores on real commands, complaints, & homophone fixes!):
     if not in_call:
-        if any(h in cleaned for h in DIRECT_INTENT_HINTS):
+        if has_direct:
             return "pass", "明确指令/纠错"
         # Active 15-second follow-up by confirmed owner (e.g. spelling out "盒子的盒、桥梁的桥" right after a search!)
         if in_followup and voiceprint_zone in ("owner", "learning", "uncalibrated", "disabled", "short"):

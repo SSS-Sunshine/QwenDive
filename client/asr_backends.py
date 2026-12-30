@@ -16,11 +16,13 @@ sherpa with a loud warning instead of killing the voice loop.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import wave
 from dataclasses import dataclass, field
@@ -276,7 +278,8 @@ class Qwen3ASRBackend(ASRBackend):
 
 def _resolve_asr_api_key() -> str:
     return (
-        os.environ.get("QWENDIVE_API_KEY")
+        os.environ.get("QWENDIVE_ASR_API_KEY")
+        or os.environ.get("QWENDIVE_API_KEY")
         or os.environ.get("DASHSCOPE_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
         or ""
@@ -284,10 +287,10 @@ def _resolve_asr_api_key() -> str:
 
 
 class CloudASRBackend(ASRBackend):
-    """Cloud/gateway ASR: any OpenAI-compatible `/audio/transcriptions` endpoint (DashScope included).
+    """Cloud/gateway ASR: OpenAI-compatible `/audio/transcriptions` with automatic DashScope `input_audio` fallback.
 
-    Reuses the gateway's existing `QWENDIVE_API_KEY` — zero-GPU users get high-accuracy
-    Zh/En code-switching without maintaining a local model at all (issue #8 option 3).
+    Uses `QWENDIVE_ASR_API_KEY` if set, otherwise reuses `QWENDIVE_API_KEY` / `DASHSCOPE_API_KEY` / `OPENAI_API_KEY`
+    so both hosted-beta testers and local-gateway users can enable high-accuracy Zh/En cloud ASR with 0 GPU.
     """
 
     name = "cloud"
@@ -298,8 +301,14 @@ class CloudASRBackend(ASRBackend):
             os.environ.get("QWENDIVE_ASR_CLOUD_URL")
             or "https://dashscope.aliyuncs.com/compatible-mode/v1"
         ).strip().rstrip("/")
-        self.model = os.environ.get("QWENDIVE_ASR_CLOUD_MODEL", "qwen3-asr-flash")
+        self.model = (os.environ.get("QWENDIVE_ASR_CLOUD_MODEL") or "qwen3-asr-flash").strip()
         self.api_key = _resolve_asr_api_key()
+        try:
+            self.timeout_s = max(3.0, min(60.0, float(os.environ.get("QWENDIVE_ASR_CLOUD_TIMEOUT", "12"))))
+        except ValueError:
+            self.timeout_s = 12.0
+        self._prefer_chat_audio = False
+        self.last_error = ""
 
     @property
     def ready(self) -> bool:
@@ -319,16 +328,7 @@ class CloudASRBackend(ASRBackend):
             w.writeframes(pcm16.tobytes())
         return buf.getvalue()
 
-    def transcribe(self, audio_f32: np.ndarray, sample_rate: int = 16000, is_partial: bool = False) -> ASRResult:
-        if not self.api_key:
-            print("[ASR:cloud] no QWENDIVE_API_KEY/DASHSCOPE_API_KEY/OPENAI_API_KEY set; backend idle", flush=True)
-            return ASRResult(engine=self.name)
-        if is_partial and os.environ.get("QWENDIVE_ASR_STREAM_PARTIALS", "0") != "1":
-            return ASRResult(engine=self.name)
-        if not self.base_url.lower().startswith(("http://", "https://")):
-            print(f"[ASR:cloud] invalid QWENDIVE_ASR_CLOUD_URL scheme: {self.base_url!r}", flush=True)
-            return ASRResult(engine=self.name)
-        wav_bytes = self._encode_wav(audio_f32, sample_rate)
+    def _post_transcriptions(self, wav_bytes: bytes) -> tuple[str, str]:
         boundary = "----QwenDiveASR7a3f2b"
         body = b"".join([
             f"--{boundary}\r\n".encode(),
@@ -351,16 +351,78 @@ class CloudASRBackend(ASRBackend):
             },
             method="POST",
         )
+        with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        return (data.get("text") or "").strip(), (data.get("language") or "zh")
+
+    def _post_chat_input_audio(self, wav_bytes: bytes) -> tuple[str, str]:
+        """Fallback for DashScope/multimodal endpoints serving `qwen3-asr-flash` on `/chat/completions`."""
+        b64 = base64.b64encode(wav_bytes).decode("ascii")
+        payload = json.dumps({
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_audio",
+                            "input_audio": {"data": f"data:audio/wav;base64,{b64}", "format": "wav"},
+                        }
+                    ],
+                }
+            ],
+            "temperature": 0.0,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        choices = data.get("choices") or []
+        msg = (choices[0].get("message") or {}) if choices else {}
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            parts = [str(p.get("text", "")) for p in content if isinstance(p, dict)]
+            content = "".join(parts)
+        return str(content or "").strip(), "zh"
+
+    def transcribe(self, audio_f32: np.ndarray, sample_rate: int = 16000, is_partial: bool = False) -> ASRResult:
+        self.last_error = ""
+        if not self.api_key:
+            print("[ASR:cloud] no QWENDIVE_ASR_API_KEY/QWENDIVE_API_KEY/DASHSCOPE_API_KEY/OPENAI_API_KEY set; backend idle", flush=True)
+            return ASRResult(engine=self.name)
+        if is_partial and os.environ.get("QWENDIVE_ASR_STREAM_PARTIALS", "0") != "1":
+            return ASRResult(engine=self.name)
+        if not self.base_url.lower().startswith(("http://", "https://")):
+            print(f"[ASR:cloud] invalid QWENDIVE_ASR_CLOUD_URL scheme: {self.base_url!r}", flush=True)
+            return ASRResult(engine=self.name)
+        wav_bytes = self._encode_wav(audio_f32, sample_rate)
         t0 = time.perf_counter()
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
+            if self._prefer_chat_audio:
+                text, lang = self._post_chat_input_audio(wav_bytes)
+            else:
+                try:
+                    text, lang = self._post_transcriptions(wav_bytes)
+                except urllib.error.HTTPError as he:
+                    if he.code in (400, 404, 405):
+                        # Automatically adapt to multimodal `/chat/completions` `input_audio` (e.g. DashScope qwen3-asr-flash)
+                        text, lang = self._post_chat_input_audio(wav_bytes)
+                        self._prefer_chat_audio = True
+                    else:
+                        raise
         except Exception as e:
+            self.last_error = str(e)
             print(f"[ASR:cloud] transcription request failed: {e}", flush=True)
             return ASRResult(asr_ms=(time.perf_counter() - t0) * 1000.0, engine=self.name)
         asr_ms = (time.perf_counter() - t0) * 1000.0
-        text = (data.get("text") or "").strip()
-        return ASRResult(text=text, lang=(data.get("language") or "zh"), asr_ms=asr_ms, engine=self.name)
+        return ASRResult(text=text, lang=lang, asr_ms=asr_ms, engine=self.name)
 
 
 class _SkeletonBackend(ASRBackend):

@@ -329,6 +329,16 @@ class SettingsDialog(QtWidgets.QDialog):
         self._lbl_mdir.setText(tr("set.lbl_mdir"))
         self._btn_browse.setText(tr("set.btn_browse"))
         self._btn_clear_mdir.setText(tr("set.btn_default"))
+        self._asr_box.setTitle(tr("set.grp_asr"))
+        self._lbl_asr_engine.setText(tr("set.lbl_asr_engine"))
+        self._lbl_asr_url.setText(tr("set.lbl_asr_url"))
+        self._lbl_asr_model.setText(tr("set.lbl_asr_model"))
+        self._lbl_asr_key.setText(tr("set.lbl_asr_key"))
+        self.ed_asr_key.setPlaceholderText(tr("set.asr_key_ph"))
+        self._lbl_whisper_model.setText(tr("set.lbl_whisper_model"))
+        self._lbl_coalesce.setText(tr("set.lbl_coalesce"))
+        self.sp_coalesce_ms.setSuffix(tr("set.coalesce_suffix"))
+        self._asr_hint.setText(tr("set.asr_hint"))
         self._dev_box.setTitle(tr("set.grp_dev"))
         self.chk_dev_mode.setText(tr("set.chk_dev"))
         self.chk_dev_media.setText(tr("set.chk_media"))
@@ -601,8 +611,74 @@ class SettingsDialog(QtWidgets.QDialog):
         pf.addRow("", mdir_hint)
         lay.addWidget(self._perf_box)
 
+        # Speech Recognition Engine & Clause Coalescing
+        self._asr_box = QtWidgets.QGroupBox(tr("set.grp_asr"))
+        af = QtWidgets.QFormLayout(self._asr_box)
+        af.setSpacing(8)
+        af.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+
+        self.cb_asr_backend = QtWidgets.QComboBox()
+        for code, label in (
+            ("sherpa", "sherpa — Offline SenseVoice-Small int8 (Default, 0-GPU CPU)"),
+            ("cloud", "cloud — DashScope qwen3-asr-flash / OpenAI Whisper (Best Zh/En)"),
+            ("faster-whisper", "faster-whisper — Local Faster-Whisper (requires pip install)"),
+            ("qwen3-asr", "qwen3-asr — Local GPU Qwen3-ASR (requires qwen-asr)"),
+        ):
+            self.cb_asr_backend.addItem(label, code)
+        self.cb_asr_backend.currentIndexChanged.connect(self._sync_asr_controls)
+        self._lbl_asr_engine = QtWidgets.QLabel(tr("set.lbl_asr_engine"))
+        af.addRow(self._lbl_asr_engine, self.cb_asr_backend)
+
+        self.ed_asr_url = QtWidgets.QLineEdit()
+        self.ed_asr_url.setPlaceholderText("https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self._lbl_asr_url = QtWidgets.QLabel(tr("set.lbl_asr_url"))
+        af.addRow(self._lbl_asr_url, self.ed_asr_url)
+
+        self.cb_asr_model = QtWidgets.QComboBox()
+        self.cb_asr_model.setEditable(True)
+        for m in ("qwen3-asr-flash", "whisper-1", "gpt-4o-mini-transcribe", "whisper-large-v3-turbo"):
+            self.cb_asr_model.addItem(m)
+        self._lbl_asr_model = QtWidgets.QLabel(tr("set.lbl_asr_model"))
+        af.addRow(self._lbl_asr_model, self.cb_asr_model)
+
+        asr_key_row = QtWidgets.QHBoxLayout()
+        asr_key_row.setSpacing(6)
+        self.ed_asr_key = QtWidgets.QLineEdit()
+        self.ed_asr_key.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.ed_asr_key.setPlaceholderText(tr("set.asr_key_ph"))
+        self.btn_show_asr_key = QtWidgets.QPushButton("👁")
+        self.btn_show_asr_key.setFixedWidth(38)
+        self.btn_show_asr_key.setCheckable(True)
+        self.btn_show_asr_key.toggled.connect(
+            lambda on: self.ed_asr_key.setEchoMode(QtWidgets.QLineEdit.Normal if on else QtWidgets.QLineEdit.Password)
+        )
+        asr_key_row.addWidget(self.ed_asr_key, 1)
+        asr_key_row.addWidget(self.btn_show_asr_key)
+        self._lbl_asr_key = QtWidgets.QLabel(tr("set.lbl_asr_key"))
+        af.addRow(self._lbl_asr_key, asr_key_row)
+
+        self.cb_whisper_model = QtWidgets.QComboBox()
+        self.cb_whisper_model.setEditable(True)
+        for wm in ("large-v3-turbo", "large-v3", "medium", "small"):
+            self.cb_whisper_model.addItem(wm)
+        self._lbl_whisper_model = QtWidgets.QLabel(tr("set.lbl_whisper_model"))
+        af.addRow(self._lbl_whisper_model, self.cb_whisper_model)
+
+        self.sp_coalesce_ms = QtWidgets.QSpinBox()
+        self.sp_coalesce_ms.setRange(0, 2500)
+        self.sp_coalesce_ms.setSingleStep(50)
+        self.sp_coalesce_ms.setSuffix(tr("set.coalesce_suffix"))
+        self._lbl_coalesce = QtWidgets.QLabel(tr("set.lbl_coalesce"))
+        af.addRow(self._lbl_coalesce, self.sp_coalesce_ms)
+
+        self._asr_hint = QtWidgets.QLabel(tr("set.asr_hint"))
+        self._asr_hint.setObjectName("HintLbl")
+        self._asr_hint.setWordWrap(True)
+        af.addRow("", self._asr_hint)
+        lay.addWidget(self._asr_box)
+
         # Developer Options, Screen Intro Toggle & Auto-Updater
-        self._dev_box = QtWidgets.QGroupBox("3. 开发者诊断、界面弹窗与自动更新")
+        self._dev_box = QtWidgets.QGroupBox(tr("set.grp_dev"))
         df = QtWidgets.QVBoxLayout(self._dev_box)
         df.setSpacing(7)
 
@@ -647,6 +723,14 @@ class SettingsDialog(QtWidgets.QDialog):
         effort = str(self.cb_effort.currentData() or "none")
         self.cb_complex_effort.setEnabled(effort == "auto")
         self.sp_thinking_tokens.setEnabled(effort != "none")
+
+    def _sync_asr_controls(self) -> None:
+        eng = str(self.cb_asr_backend.currentData() or "sherpa")
+        is_cloud = eng == "cloud"
+        is_whisper = eng == "faster-whisper"
+        for w in (self.ed_asr_url, self.cb_asr_model, self.ed_asr_key, self.btn_show_asr_key):
+            w.setEnabled(is_cloud)
+        self.cb_whisper_model.setEnabled(is_whisper)
 
     def _generate_token(self) -> None:
         self.ed_token.setText(generate_random_token())
@@ -704,6 +788,16 @@ class SettingsDialog(QtWidgets.QDialog):
             self.sp_max_lanes.setValue(8)
         self.chk_cpu_gateway.setChecked(vals.get("QWENDIVE_CPU_GATEWAY", "1") == "1")
         self.ed_models_dir.setText(vals.get("QWENDIVE_MODELS_DIR", ""))
+        self._set_combo_by_data(self.cb_asr_backend, vals.get("QWENDIVE_ASR_BACKEND", "sherpa"))
+        self.ed_asr_url.setText(vals.get("QWENDIVE_ASR_CLOUD_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"))
+        self.cb_asr_model.setEditText(vals.get("QWENDIVE_ASR_CLOUD_MODEL", "qwen3-asr-flash"))
+        self.ed_asr_key.setText(vals.get("QWENDIVE_ASR_API_KEY", ""))
+        self.cb_whisper_model.setEditText(vals.get("QWENDIVE_WHISPER_MODEL", "large-v3-turbo"))
+        try:
+            self.sp_coalesce_ms.setValue(max(0, min(2500, int(vals.get("QWENDIVE_COALESCE_MS", "850")))))
+        except ValueError:
+            self.sp_coalesce_ms.setValue(850)
+        self._sync_asr_controls()
         dev_on = vals.get("QWENDIVE_DEV_MODE", "1") != "0"
         self.chk_dev_mode.setChecked(dev_on)
         self.chk_dev_media.setChecked(vals.get("QWENDIVE_DEV_CAPTURE_MEDIA", "1") != "0")
@@ -753,6 +847,12 @@ class SettingsDialog(QtWidgets.QDialog):
             "QWENDIVE_MAX_LANES": str(self.sp_max_lanes.value()),
             "QWENDIVE_CPU_GATEWAY": "1" if self.chk_cpu_gateway.isChecked() else "0",
             "QWENDIVE_MODELS_DIR": self.ed_models_dir.text().strip(),
+            "QWENDIVE_ASR_BACKEND": str(self.cb_asr_backend.currentData() or "sherpa"),
+            "QWENDIVE_ASR_CLOUD_URL": self.ed_asr_url.text().strip(),
+            "QWENDIVE_ASR_CLOUD_MODEL": self.cb_asr_model.currentText().strip(),
+            "QWENDIVE_ASR_API_KEY": self.ed_asr_key.text().strip(),
+            "QWENDIVE_WHISPER_MODEL": self.cb_whisper_model.currentText().strip(),
+            "QWENDIVE_COALESCE_MS": str(self.sp_coalesce_ms.value()),
             "QWENDIVE_DEV_MODE": "1" if self.chk_dev_mode.isChecked() else "0",
             "QWENDIVE_DEV_CAPTURE_MEDIA": "1" if (self.chk_dev_mode.isChecked() and self.chk_dev_media.isChecked()) else "0",
             "QWENDIVE_SHOW_SCREEN_INTRO": "1" if self.chk_show_intro.isChecked() else "0",

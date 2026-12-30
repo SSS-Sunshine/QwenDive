@@ -96,6 +96,13 @@ from version import APP_VERSION
 from i18n import get_lang, subscribe_lang, toggle_lang, tr
 from auto_updater import AutoUpdateMonitor, apply_downloaded_update
 from stop_intent import is_stop_intent
+from clause_coalescer import (
+    MAX_COALESCE_MERGES,
+    MAX_SPEECH_EXTENDED_HOLD_S,
+    is_incomplete_clause,
+    resolve_coalesce_ms,
+    stitch_clauses,
+)
 from memory_store import LocalMemoryStore
 from subtask_runner import BackgroundSubtaskRunner
 from uia_inspector import extract_foreground_uia, click_uia_target, match_uia_by_text, normalize_control_text, verify_uia_focus
@@ -1977,6 +1984,12 @@ class QwenDiveWorker(QtCore.QObject):
         self._main_loop: asyncio.AbstractEventLoop | None = None
         self._video_loop: asyncio.AbstractEventLoop | None = None
         self.mic_stream_open = False
+        self._mic_in_speech = False
+        self._coalesce_lock = threading.Lock()
+        self._pending_fragment: dict[str, Any] | None = None
+        self._coalesce_timer: threading.Timer | None = None
+        self._coalesce_seq: int = 0
+        self.coalesce_window_ms: int = resolve_coalesce_ms()
         self._asr_q: queue.Queue[tuple[int, np.ndarray, float]] = queue.Queue(maxsize=32)
 
         self.memory = LocalMemoryStore()
@@ -2096,8 +2109,19 @@ class QwenDiveWorker(QtCore.QObject):
             except queue.Full:
                 return
 
+    def _cancel_pending_fragment(self) -> None:
+        with self._coalesce_lock:
+            if self._coalesce_timer is not None:
+                try:
+                    self._coalesce_timer.cancel()
+                except Exception:
+                    pass
+                self._coalesce_timer = None
+            self._pending_fragment = None
+
     def _invalidate_speech(self, *, notify: bool = False, epoch: int | None = None) -> bool:
         """Fence queued, currently transcribing and already dequeued audio/messages."""
+        self._cancel_pending_fragment()
         with self._speech_lock:
             if epoch is not None and epoch != self._speech_epoch:
                 return False
@@ -2250,6 +2274,149 @@ class QwenDiveWorker(QtCore.QObject):
         if is_stop_intent(txt) or (IS_MAC and txt.strip(" ，。!！") == "听一下"):
             self.trigger_stop(epoch=epoch)
             return
+
+        # General multi-breath incomplete-clause coalescing (0 ms overhead on complete utterances)
+        merges = 0
+        started_ts = time.perf_counter()
+        if not typed:
+            prev_frag: dict[str, Any] | None = None
+            with self._coalesce_lock:
+                if self._pending_fragment is not None and self._pending_fragment.get("epoch") == epoch:
+                    prev_frag = self._pending_fragment
+                    self._pending_fragment = None
+                    if self._coalesce_timer is not None:
+                        try:
+                            self._coalesce_timer.cancel()
+                        except Exception:
+                            pass
+                        self._coalesce_timer = None
+            if prev_frag is not None:
+                txt = stitch_clauses(prev_frag["text"], txt)
+                rms_peak = max(float(prev_frag["rms_peak"]), float(rms_peak))
+                merges = int(prev_frag["merges"]) + 1
+                started_ts = float(prev_frag["started_ts"])
+                prev_et: EdgeTranscript = prev_frag["et"]
+                best_zone = "owner" if (prev_et.voiceprint_zone == "owner" or et.voiceprint_zone == "owner") else et.voiceprint_zone
+                best_score = et.voiceprint_score
+                if prev_et.voiceprint_zone == "owner" and (et.voiceprint_zone != "owner" or (prev_et.voiceprint_score or 0.0) > (et.voiceprint_score or 0.0)):
+                    best_score = prev_et.voiceprint_score
+                best_emb = et.embedding if et.embedding is not None else prev_et.embedding
+                merged_aed = list(dict.fromkeys(list(prev_et.aed_tags or []) + list(et.aed_tags or [])))
+                et = EdgeTranscript(
+                    text=txt,
+                    lang=et.lang or prev_et.lang,
+                    emotion=et.emotion or prev_et.emotion,
+                    aed_tags=merged_aed,
+                    asr_ms=float(prev_et.asr_ms) + float(et.asr_ms),
+                    voiceprint_score=best_score,
+                    voiceprint_zone=best_zone,
+                    voiceprint_pass=bool(prev_et.voiceprint_pass or et.voiceprint_pass),
+                    voiceprint_ms=float(prev_et.voiceprint_ms) + float(et.voiceprint_ms),
+                    is_non_speech_event=False,
+                    embedding=best_emb,
+                )
+                prev_audio = prev_frag.get("audio_f32")
+                if isinstance(prev_audio, np.ndarray) and isinstance(audio_f32, np.ndarray):
+                    gap = np.zeros(2560, dtype=np.float32)  # 160 ms silence separator
+                    audio_f32 = np.concatenate([prev_audio, gap, audio_f32])[-192000:]
+                has_wake = has_wake or bool(prev_frag.get("has_wake"))
+                eligible = self.listen_mode != "wake" or has_wake
+
+            if (
+                self.coalesce_window_ms > 0
+                and eligible
+                and not self.overlay.has_user_strokes()
+                and merges < MAX_COALESCE_MERGES
+                and (time.perf_counter() - started_ts) < (MAX_SPEECH_EXTENDED_HOLD_S - 0.5)
+                and is_incomplete_clause(txt)
+            ):
+                with self._coalesce_lock:
+                    if not self.is_active or epoch != self._speech_epoch:
+                        return
+                    self._coalesce_seq += 1
+                    seq = self._coalesce_seq
+                    self._pending_fragment = {
+                        "seq": seq,
+                        "epoch": epoch,
+                        "text": txt,
+                        "et": et,
+                        "audio_f32": audio_f32,
+                        "rms_peak": rms_peak,
+                        "has_wake": has_wake,
+                        "eligible": eligible,
+                        "merges": merges,
+                        "started_ts": started_ts,
+                    }
+                    tmr = threading.Timer(self.coalesce_window_ms / 1000.0, self._on_coalesce_timeout, args=(epoch, seq))
+                    tmr.daemon = True
+                    self._coalesce_timer = tmr
+                    tmr.start()
+                try:
+                    self.sig_partial.emit(f"{txt} …")
+                except RuntimeError:
+                    pass
+                return
+
+        self._finalize_local_utterance(
+            txt=txt,
+            et=et,
+            audio_f32=audio_f32,
+            rms_peak=rms_peak,
+            epoch=epoch,
+            typed=typed,
+            eligible=eligible,
+            coalesced=bool(typed or self.coalesce_window_ms > 0),
+        )
+
+    def _on_coalesce_timeout(self, epoch: int, seq: int) -> None:
+        frag: dict[str, Any] | None = None
+        with self._coalesce_lock:
+            if self._stop_all or not self.is_active or epoch != self._speech_epoch:
+                self._pending_fragment = None
+                self._coalesce_timer = None
+                return
+            cur = self._pending_fragment
+            if cur is None or cur.get("seq") != seq:
+                return
+            # If the user resumed speaking before timeout, extend cleanly until they finish their thought!
+            if self._mic_in_speech and (time.perf_counter() - float(cur["started_ts"])) < MAX_SPEECH_EXTENDED_HOLD_S:
+                tmr = threading.Timer(0.25, self._on_coalesce_timeout, args=(epoch, seq))
+                tmr.daemon = True
+                self._coalesce_timer = tmr
+                tmr.start()
+                return
+            frag = cur
+            self._pending_fragment = None
+            self._coalesce_timer = None
+        if frag is not None:
+            try:
+                self._finalize_local_utterance(
+                    txt=frag["text"],
+                    et=frag["et"],
+                    audio_f32=frag["audio_f32"],
+                    rms_peak=float(frag["rms_peak"]),
+                    epoch=epoch,
+                    typed=False,
+                    eligible=bool(frag["eligible"]),
+                    coalesced=True,
+                )
+            except Exception as exc:
+                self.sig_log.emit(f"[Coalesce异常] {exc}")
+
+    def _finalize_local_utterance(
+        self,
+        *,
+        txt: str,
+        et: EdgeTranscript,
+        audio_f32: Any,
+        rms_peak: float,
+        epoch: int,
+        typed: bool,
+        eligible: bool,
+        coalesced: bool = True,
+    ) -> None:
+        if not self.is_active or epoch != self._speech_epoch or (self.mic_muted and not typed):
+            return
         # Clicking our console or pen makes this app frontmost on a Mac, and then nothing can be controlled.
         # Never move the focus under a running batch or away from someone typing.
         focused = True
@@ -2259,8 +2426,8 @@ class QwenDiveWorker(QtCore.QObject):
             finally:
                 _input_lock.release()
         utt_id = uuid.uuid4().hex[:8]
-        # Stash owner embedding candidate (will auto-learn ONLY once confirmed as a real command!)
-        if et.embedding is not None and rms_peak >= 0.022:
+        # Stash owner embedding candidate (relaxed floor 0.015 so soft-spoken owners still auto-calibrate!)
+        if et.embedding is not None and rms_peak >= 0.015:
             self.edge_asr.voiceprint.stash_candidate(utt_id, et.embedding)
 
         self.sig_log.emit(
@@ -2316,6 +2483,7 @@ class QwenDiveWorker(QtCore.QObject):
             "voiceprint_score": et.voiceprint_score,
             "voiceprint_zone": et.voiceprint_zone,
             "rms_peak": round(rms_peak, 4),
+            "coalesced": bool(coalesced),
             "win_ctx": ctx,
             "memory_recent": self.memory.recent_summary(limit=5),
         }
@@ -2414,6 +2582,7 @@ class QwenDiveWorker(QtCore.QObject):
                     pre_roll.clear()
                     utt_chunks.clear()
                     in_utt[0] = False
+                    self._mic_in_speech = False
                     speech_frames[0] = 0
                     utt_rms_peak[0] = 0.0
                     active_until[0] = 0.0
@@ -2457,6 +2626,7 @@ class QwenDiveWorker(QtCore.QObject):
                 if not full and (is_sp or (in_utt[0] and rms > 0.012 and not vad_only)):
                     if not in_utt[0]:
                         in_utt[0] = True
+                        self._mic_in_speech = True
                         speech_frames[0] = 0
                         utt_rms_peak[0] = rms
                         last_partial_t[0] = now
@@ -2482,6 +2652,7 @@ class QwenDiveWorker(QtCore.QObject):
                         sf = speech_frames[0]
                         utt_chunks.clear()
                         in_utt[0] = False
+                        self._mic_in_speech = False
                         speech_frames[0] = 0
                         utt_rms_peak[0] = 0.0
                         if sf >= 4 or vad_only:  # Silero already required enough speech.
@@ -2500,6 +2671,7 @@ class QwenDiveWorker(QtCore.QObject):
                 time.sleep(1.0)
             finally:
                 self.mic_stream_open = False
+                self._mic_in_speech = False
                 try:
                     self.sig_rms.emit(0.0)
                 except RuntimeError:
@@ -3681,6 +3853,30 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             )
         if "QWENDIVE_AUTO_UPDATE" in changed:
             self.worker.updater.enabled = vals.get("QWENDIVE_AUTO_UPDATE", "1") != "0"
+        if "QWENDIVE_COALESCE_MS" in changed:
+            self.worker.coalesce_window_ms = resolve_coalesce_ms(vals.get("QWENDIVE_COALESCE_MS", "850"))
+            self.console.append_log(f"⚙️ Clause coalescing window updated: {self.worker.coalesce_window_ms} ms.")
+        if changed & {
+            "QWENDIVE_ASR_BACKEND",
+            "QWENDIVE_ASR_CLOUD_URL",
+            "QWENDIVE_ASR_CLOUD_MODEL",
+            "QWENDIVE_ASR_API_KEY",
+            "QWENDIVE_API_KEY",
+            "QWENDIVE_WHISPER_MODEL",
+        }:
+            req_asr = vals.get("QWENDIVE_ASR_BACKEND", "sherpa")
+            self.console.append_log(f"🎙️ Reloading ASR engine ({req_asr}) in background…")
+
+            def _reload_asr_bg():
+                try:
+                    eng_name, ok, detail = self.worker.edge_asr.reload_backend(req_asr)
+                    self.worker.sig_log.emit(
+                        f"🎙️ ASR engine active: {detail}" if ok else f"⚠️ ASR engine '{req_asr}' unavailable; active: {eng_name}"
+                    )
+                except Exception as exc:
+                    self.worker.sig_log.emit(f"⚠️ ASR reload failed: {exc}")
+
+            threading.Thread(target=_reload_asr_bg, daemon=True).start()
         if conn_changed and self.worker.is_active:
             self.console.append_log("⚙️ 检测到网关地址/密钥变更，正在自动重连新配置…")
             self.worker.set_active(False)
