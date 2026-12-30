@@ -57,13 +57,15 @@ class MainActivity : AppCompatActivity() {
     private var updateLoopJob: Job? = null
     private var downloadJob: Job? = null
 
-    // Top Status Bar
+    // Top Status Bar (minimalist: Brand · Status · Update · Lang · Settings)
     private lateinit var lblTitle: TextView
     private lateinit var pillState: TextView
-    private lateinit var pillPerms: TextView
     private lateinit var pillUpdate: TextView
     private lateinit var btnLang: Button
     private lateinit var btnToggleSetup: Button
+
+    // Subtle 1-line permission reminder (only visible when <3/3 perms AND Setup drawer is closed)
+    private lateinit var permBanner: TextView
 
     // Auto-Update Banner (below Top Bar)
     private lateinit var updateBanner: LinearLayout
@@ -71,7 +73,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lblUpdateSub: TextView
     private lateinit var btnUpdateAction: Button
 
-    // Collapsible Setup Panel (Invite Code + 3-Step Permissions — zero WebSocket URL clutter!)
+    // Collapsible Settings Drawer (tucked behind ⚙ — Invite Code, Permissions, Voice, Guide-Only)
     private lateinit var setupPanel: LinearLayout
     private lateinit var lblSubtitle: TextView
     private lateinit var lblGrpConn: TextView
@@ -92,17 +94,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lblMic: TextView
     private lateinit var btnMicPerm: Button
 
-    // Codex Stream + Bottom Composer
+    // Codex Stream + Minimalist Single-Row Bottom Composer
     private lateinit var scrollView: ScrollView
     private lateinit var lblLogTitle: TextView
     private lateinit var feedContainer: LinearLayout
     private lateinit var lblStatusChip: TextView
     private lateinit var edQuickCmd: EditText
-    private lateinit var btnSafetyChip: TextView
-    private lateinit var btnGuideChip: TextView
     private lateinit var btnWakeCta: CtaActionButton
 
-    private var setupExpanded = true
+    private var setupExpanded = false
 
     // Auto-update state
     private var latestUpdate: UpdateInfo? = null
@@ -164,14 +164,9 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun applyInitialSetupCollapse() {
-        val allPerms = QwenDiveAccessibilityService.isConnected &&
-            Settings.canDrawOverlays(this) &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val readyConn = AppConfig.getServerUrl(this).let {
-            it.isNotBlank() && !it.contains("YOUR_SERVER_HOST", ignoreCase = true)
-        } && AppConfig.getToken(this).isNotBlank()
-        setupExpanded = !(allPerms && readyConn)
-        setupPanel.visibility = if (setupExpanded) View.VISIBLE else View.GONE
+        // Main home page always opens ultra-clean & minimalist; all config lives inside ⚙ drawer
+        setupExpanded = false
+        setupPanel.visibility = View.GONE
     }
 
     private fun buildUi() {
@@ -206,20 +201,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(3), dp(8), dp(3))
         }
         topBar.addView(pillState, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { marginEnd = dp(6) })
-
-        pillPerms = TextView(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            textSize = UiTokens.SIZE_CAPTION
-            setTextColor(Color.parseColor("#9A9AA0"))
-            paint.isFakeBoldText = true
-            background = makePillDrawable("#202022", "#2C2C30", 10)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            setOnClickListener { toggleSetupPanel() }
-        }
-        topBar.addView(pillPerms, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { marginEnd = dp(6) })
@@ -329,6 +310,21 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { setMargins(dp(14), dp(10), dp(14), 0) })
+
+        // ---- 1c. Subtle 1-line Permission Hint (only when <3/3 perms & Settings drawer closed) ----
+        permBanner = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.parseColor("#E59838"))
+            background = makePillDrawable("#221C14", "#4A381D", 10)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            visibility = View.GONE
+            setOnClickListener { toggleSetupPanel() }
+        }
+        root.addView(permBanner, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { setMargins(dp(14), dp(8), dp(14), 0) })
 
         // ---- 2. Scrollable Middle Canvas (#141414) ----
         scrollView = ScrollView(this).apply {
@@ -489,15 +485,16 @@ class MainActivity : AppCompatActivity() {
         chipWrap.addView(lblStatusChip)
         root.addView(chipWrap)
 
-        // ---- 4. Bottom Sticky Codex Floating Composer Pill (#222225) ----
+        // ---- 4. Ultra-Minimal Single-Row Bottom Composer Pill (#222225) ----
         val compOuter = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, dp(14), dp(12))
         }
         val composer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setBackgroundResource(R.drawable.bg_composer_dark)
-            setPadding(dp(14), dp(10), dp(10), dp(8))
+            setPadding(dp(16), dp(8), dp(8), dp(8))
         }
 
         edQuickCmd = EditText(this).apply {
@@ -508,7 +505,7 @@ class MainActivity : AppCompatActivity() {
             textSize = UiTokens.SIZE_BODY
             maxLines = 3
             imeOptions = EditorInfo.IME_ACTION_SEND
-            setPadding(dp(2), dp(2), dp(2), dp(6))
+            setPadding(dp(2), dp(6), dp(10), dp(6))
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
                     dispatchComposerOrToggle()
@@ -523,48 +520,13 @@ class MainActivity : AppCompatActivity() {
                 override fun afterTextChanged(s: Editable?) = Unit
             })
         }
-        composer.addView(edQuickCmd)
-
-        val compBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        btnSafetyChip = TextView(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            textSize = UiTokens.SIZE_UI
-            setTextColor(Color.parseColor("#E59838"))
-            paint.isFakeBoldText = true
-            setPadding(dp(6), dp(6), dp(10), dp(6))
-            setOnClickListener {
-                AppConfig.cycleSafetyMode(this@MainActivity)
-                applySafetyAndGuideChips()
-                syncRunningServiceConfig()
-            }
-        }
-        compBar.addView(btnSafetyChip)
-
-        btnGuideChip = TextView(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            textSize = UiTokens.SIZE_UI
-            setTextColor(Color.parseColor("#9A9AA0"))
-            setPadding(dp(6), dp(6), dp(10), dp(6))
-            setOnClickListener {
-                AppConfig.setAnnotateOnly(this@MainActivity, !AppConfig.isAnnotateOnly(this@MainActivity))
-                applySafetyAndGuideChips()
-                syncRunningServiceConfig()
-            }
-        }
-        compBar.addView(btnGuideChip)
-
-        compBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        composer.addView(edQuickCmd, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         btnWakeCta = CtaActionButton(this).apply {
             setOnClickListener { dispatchComposerOrToggle() }
         }
-        compBar.addView(btnWakeCta, LinearLayout.LayoutParams(dp(38), dp(38)))
+        composer.addView(btnWakeCta, LinearLayout.LayoutParams(dp(38), dp(38)))
 
-        composer.addView(compBar)
         compOuter.addView(composer)
         root.addView(compOuter)
 
@@ -694,6 +656,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleSetupPanel() {
         setupExpanded = !setupExpanded
         setupPanel.visibility = if (setupExpanded) View.VISIBLE else View.GONE
+        refreshPermissions()
     }
 
     private fun syncRunningServiceConfig() {
@@ -787,6 +750,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadConfig() {
         edToken.setText(AppConfig.getToken(this))
         chkTts.isChecked = AppConfig.isTtsEnabled(this)
+        AppConfig.setAnnotateOnly(this, false)
         refreshHostedBadge()
     }
 
@@ -800,6 +764,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveConfig(silent: Boolean = false) {
         AppConfig.setToken(this, edToken.text.toString())
         AppConfig.setTtsEnabled(this, chkTts.isChecked)
+        AppConfig.setAnnotateOnly(this, false)
         edToken.setText(AppConfig.getToken(this))
         refreshHostedBadge()
         if (!silent) {
@@ -839,18 +804,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySafetyAndGuideChips() {
-        val sKey = when (AppConfig.getSafetyMode(this)) {
-            "strict" -> "safety.strict"
-            "auto" -> "safety.auto"
-            else -> "safety.smart"
-        }
-        btnSafetyChip.text = I18n.tr(this, sKey)
-        val guideOn = AppConfig.isAnnotateOnly(this)
-        btnGuideChip.text = I18n.tr(this, if (guideOn) "guide.on" else "guide.off")
-        btnGuideChip.setTextColor(Color.parseColor(if (guideOn) "#F5F5F5" else "#9A9AA0"))
-    }
-
     private fun applyLanguage() {
         lblTitle.text = I18n.tr(this, "bar.brand")
         lblSubtitle.text = I18n.tr(this, "subtitle")
@@ -869,7 +822,7 @@ class MainActivity : AppCompatActivity() {
         edQuickCmd.hint = I18n.tr(this, "hint.quick_cmd")
         lblLogTitle.text = I18n.tr(this, "log.title")
         refreshHostedBadge()
-        applySafetyAndGuideChips()
+        refreshPermissions()
         refreshWakeButton()
         refreshUpdateBannerUi()
     }
@@ -882,13 +835,11 @@ class MainActivity : AppCompatActivity() {
         btnOverlay.text = if (overlayOk) "✅ ${I18n.tr(this, "perm.ok")}" else I18n.tr(this, "perm.missing")
         btnMicPerm.text = if (micOk) "✅ ${I18n.tr(this, "perm.ok")}" else I18n.tr(this, "perm.missing")
         val okCount = listOf(a11yOk, overlayOk, micOk).count { it }
-        pillPerms.text = "$okCount/3"
-        if (okCount == 3) {
-            pillPerms.setTextColor(Color.parseColor("#4ADE80"))
-            pillPerms.background = makePillDrawable("#182820", "#22543D", 10)
+        if (okCount < 3 && !setupExpanded) {
+            permBanner.text = String.format(I18n.tr(this, "perm.banner"), okCount)
+            permBanner.visibility = View.VISIBLE
         } else {
-            pillPerms.setTextColor(Color.parseColor("#E59838"))
-            pillPerms.background = makePillDrawable("#2A2218", "#5A4220", 10)
+            permBanner.visibility = View.GONE
         }
     }
 

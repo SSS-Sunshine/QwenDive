@@ -94,22 +94,14 @@ object AppConfig {
         prefs(ctx).edit().putBoolean(KEY_TTS_ENABLED, enabled).apply()
     }
 
-    fun getSafetyMode(ctx: Context): String = prefs(ctx).getString(KEY_SAFETY_MODE, "smart") ?: "smart"
+    fun getSafetyMode(ctx: Context): String = "auto"
 
     fun setSafetyMode(ctx: Context, mode: String) {
-        val norm = if (mode in setOf("smart", "strict", "auto")) mode else "smart"
-        prefs(ctx).edit().putString(KEY_SAFETY_MODE, norm).apply()
+        // Full Access is always enabled on Mobile for minimal zero-friction control
+        prefs(ctx).edit().putString(KEY_SAFETY_MODE, "auto").apply()
     }
 
-    fun cycleSafetyMode(ctx: Context): String {
-        val next = when (getSafetyMode(ctx)) {
-            "smart" -> "strict"
-            "strict" -> "auto"
-            else -> "smart"
-        }
-        setSafetyMode(ctx, next)
-        return next
-    }
+    fun cycleSafetyMode(ctx: Context): String = "auto"
 
     fun isAnnotateOnly(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ANNOTATE_ONLY, false)
 
@@ -167,6 +159,8 @@ object I18n {
         "lbl.token" to Pair("Invite Code / Access Token", "专属体验码 / 访问密钥"),
         "chk.tls" to Pair("Accept self-signed HTTPS/WSS certificate", "信任自签名 HTTPS/WSS 证书"),
         "chk.tts" to Pair("Voice Reply (Muted by default)", "开启语音播报（默认静音）"),
+        "chk.guide" to Pair("Guide Only (draw hints only, never click)", "仅标注模式（只画圈指路，不替你点击）"),
+        "perm.banner" to Pair("⚙ Tap to grant %d/3 permissions in Settings", "⚙ 还有权限未开启（%d/3），点此去后台配置开启"),
         "btn.verify" to Pair("🔍 Verify Code", "🔍 验证体验码"),
         "btn.save" to Pair("💾 Save", "💾 保存配置"),
         "msg.saved" to Pair("✅ Saved", "✅ 已保存"),

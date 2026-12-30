@@ -535,6 +535,10 @@ if IS_WIN:
     _adv32_err.OpenProcessToken.restype = wt.BOOL
     _adv32_err.GetTokenInformation.argtypes = [wt.HANDLE, wt.DWORD, wt.LPVOID, wt.DWORD, ctypes.POINTER(wt.DWORD)]
     _adv32_err.GetTokenInformation.restype = wt.BOOL
+    _adv32_err.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    _adv32_err.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    _adv32_err.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wt.DWORD]
+    _adv32_err.GetSidSubAuthority.restype = ctypes.POINTER(wt.DWORD)
 
 
 def build_admin_relaunch_command(
@@ -578,9 +582,63 @@ def is_client_admin() -> bool:
         return False
 
 
+_SELF_INTEGRITY_LEVEL: int | None = None
+_SELF_INTEGRITY_CHECKED: bool = False
+
+
+def _get_process_integrity_level(pid: int) -> int | None:
+    """Query Windows Mandatory Integrity Level RID via TokenIntegrityLevel (class 25).
+
+    Standard RIDs: Low=0x1000, Medium=0x2000, High/Admin=0x3000, System=0x4000.
+    Returns None if unreadable (never falsely assumes Admin on hardened/sandboxed apps).
+    """
+    if not IS_WIN or pid <= 0:
+        return None
+    hproc = _k32_err.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not hproc:
+        return None
+    try:
+        tok = wt.HANDLE()
+        if not _adv32_err.OpenProcessToken(hproc, 0x0008, ctypes.byref(tok)):  # TOKEN_QUERY
+            return None
+        try:
+            buf = (ctypes.c_ubyte * 256)()
+            sz = wt.DWORD(0)
+            # TokenIntegrityLevel = 25 -> TOKEN_MANDATORY_LABEL { SID_AND_ATTRIBUTES Label; }
+            if not _adv32_err.GetTokenInformation(tok, 25, buf, ctypes.sizeof(buf), ctypes.byref(sz)):
+                return None
+            sid_ptr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+            if not sid_ptr:
+                return None
+            cnt_ptr = _adv32_err.GetSidSubAuthorityCount(sid_ptr)
+            if not cnt_ptr or cnt_ptr[0] == 0:
+                return None
+            rid_ptr = _adv32_err.GetSidSubAuthority(sid_ptr, int(cnt_ptr[0]) - 1)
+            return int(rid_ptr[0]) if rid_ptr else None
+        finally:
+            _k32_err.CloseHandle(tok)
+    except Exception:
+        return None
+    finally:
+        _k32_err.CloseHandle(hproc)
+
+
+def _get_self_integrity_level() -> int | None:
+    global _SELF_INTEGRITY_LEVEL, _SELF_INTEGRITY_CHECKED
+    if not _SELF_INTEGRITY_CHECKED:
+        _SELF_INTEGRITY_LEVEL = _get_process_integrity_level(os.getpid())
+        _SELF_INTEGRITY_CHECKED = True
+    return _SELF_INTEGRITY_LEVEL
+
+
 def is_uipi_blocked(hwnd: Any) -> bool:
-    """Detect Windows UIPI privilege boundary (non-admin client targeting an elevated window)."""
-    if not isinstance(hwnd, int) or hwnd <= 0 or is_client_admin():
+    """Detect Windows UIPI privilege boundary via exact kernel Mandatory Integrity Level (class 25).
+
+    Windows UIPI blocks SendInput strictly when `target_integrity_level > self_integrity_level`
+    (e.g. Medium 0x2000 targeting High/Admin 0x3000). Comparing Integrity Levels avoids false
+    positives on UAC-off systems where TokenElevation (class 20) returns 1 for normal apps.
+    """
+    if not IS_WIN or not isinstance(hwnd, int) or hwnd <= 0:
         return False
     pid = wt.DWORD(0)
     try:
@@ -589,23 +647,13 @@ def is_uipi_blocked(hwnd: Any) -> bool:
         return False
     if not pid.value or pid.value == os.getpid():
         return False
-    hproc = _k32_err.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not hproc:
-        return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED
-    try:
-        tok = wt.HANDLE()
-        if not _adv32_err.OpenProcessToken(hproc, 0x0008, ctypes.byref(tok)):  # TOKEN_QUERY
-            return ctypes.get_last_error() == 5
-        try:
-            elev = wt.DWORD(0)
-            sz = wt.DWORD(0)
-            if _adv32_err.GetTokenInformation(tok, 20, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(sz)):
-                return bool(elev.value)
-            return False
-        finally:
-            _k32_err.CloseHandle(tok)
-    finally:
-        _k32_err.CloseHandle(hproc)
+    self_il = _get_self_integrity_level()
+    if (self_il is not None and self_il >= 0x3000) or is_client_admin():
+        return False
+    target_il = _get_process_integrity_level(int(pid.value))
+    if target_il is None or self_il is None:
+        return False
+    return target_il > self_il
 
 
 def _target_hwnd_for_point(px: int, py: int) -> int:
@@ -2319,7 +2367,7 @@ class QwenDiveWorker(QtCore.QObject):
         self.active_lanes_count = 0
         self.annotate_only = False
         self.listen_mode = "smart"
-        self.safety_mode = "smart"
+        self.safety_mode = "auto"
         self.show_screen_intro = os.environ.get("QWENDIVE_SHOW_SCREEN_INTRO", "0").strip().lower() in ("1", "true", "yes", "on")
         self.dev_mode = os.environ.get("QWENDIVE_DEV_MODE", "1").strip().lower() not in ("0", "false", "no", "off")
         self.dev_capture_media = os.environ.get("QWENDIVE_DEV_CAPTURE_MEDIA", "1").strip().lower() not in ("0", "false", "no", "off")
@@ -3705,6 +3753,8 @@ class _CodexTopStatusBar(QtWidgets.QFrame):
                 self.btn_admin_pill.setCursor(QtCore.Qt.PointingHandCursor)
                 if on_relaunch_admin is not None:
                     self.btn_admin_pill.clicked.connect(on_relaunch_admin)
+            # Keep top bar minimalist: admin relaunch lives in tray menu (hidden on home bar by default)
+            self.btn_admin_pill.hide()
             lay.addWidget(self.btn_admin_pill)
 
         lay.addStretch(1)
@@ -4146,7 +4196,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._active_ui = False
         self._voice_reply_on = False
         self._annotate_only = False
-        self._safety_mode = "smart"
+        self._safety_mode = "auto"
         self._lanes_active = 0
         self._lanes_max = 8
         self._draw_hk = "⌥D" if IS_MAC else "Alt+D"
@@ -4223,6 +4273,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.btn_annotate.setCursor(QtCore.Qt.PointingHandCursor)
         if on_toggle_annotate is not None:
             self.btn_annotate.clicked.connect(on_toggle_annotate)
+        self.btn_annotate.hide()
         side_lay.addWidget(self.btn_annotate)
 
         self.btn_vp = QtWidgets.QPushButton(tr("console.btn_tts_off"))
@@ -4284,6 +4335,8 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.btn_quit.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_quit.clicked.connect(on_quit)
         side_lay.addWidget(self.btn_quit)
+        # Keep main home view ultra-minimal by default; auxiliary buttons live in the collapsible drawer / tray
+        self.sidebar.hide()
         body.addWidget(self.sidebar)
 
         # Right Main Canvas (#141414)
@@ -4363,13 +4416,13 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.btn_comp_draw.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_comp_draw.setToolTip(tr("console.btn_draw", hk=self._draw_hk))
         self.btn_comp_draw.clicked.connect(on_toggle_draw)
+        self.btn_comp_draw.hide()
         comp_bar.addWidget(self.btn_comp_draw)
 
-        self.btn_safety_chip = QtWidgets.QPushButton(tr("console.safety_smart"))
+        self.btn_safety_chip = QtWidgets.QPushButton(tr("console.safety_auto"))
         self.btn_safety_chip.setObjectName("SafetyChipBtn")
         self.btn_safety_chip.setCursor(QtCore.Qt.PointingHandCursor)
-        if on_cycle_safety is not None:
-            self.btn_safety_chip.clicked.connect(on_cycle_safety)
+        self.btn_safety_chip.hide()
         comp_bar.addWidget(self.btn_safety_chip)
 
         comp_bar.addStretch(1)

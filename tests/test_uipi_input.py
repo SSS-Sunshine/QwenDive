@@ -101,6 +101,42 @@ class UIPIInputTests(unittest.TestCase):
             self.assertNotIn("-s", args_pkg)
             self.assertEqual(Path(cwd_pkg), root.resolve())
 
+    def test_uipi_uses_kernel_integrity_level_not_uac_elevation_flag(self):
+        import ctypes.wintypes as wt
+        import os
+        from client import qwendive_app as app
+
+        # Live self process must resolve a valid Windows Mandatory Integrity Level RID (>= Low 0x1000)
+        my_il = app._get_process_integrity_level(os.getpid())
+        self.assertIsNotNone(my_il)
+        self.assertGreaterEqual(my_il, 0x1000)
+
+        def _fake_get_pid(_hwnd, pid_ptr):
+            pid_ptr._obj.value = 424242
+            return 1
+
+        with patch.object(app.user32, "GetWindowThreadProcessId", side_effect=_fake_get_pid), \
+             patch.object(app, "is_client_admin", return_value=False):
+            # Same Medium integrity (e.g. TIM/Notepad even with UAC off / TokenElevation=1) -> NOT blocked!
+            with patch.object(app, "_get_self_integrity_level", return_value=0x2000), \
+                 patch.object(app, "_get_process_integrity_level", return_value=0x2000):
+                self.assertFalse(app.is_uipi_blocked(12345))
+
+            # Genuine High/Admin target (0x3000) vs Medium client (0x2000) -> blocked!
+            with patch.object(app, "_get_self_integrity_level", return_value=0x2000), \
+                 patch.object(app, "_get_process_integrity_level", return_value=0x3000):
+                self.assertTrue(app.is_uipi_blocked(12345))
+
+            # Elevated High client (0x3000) vs High target (0x3000) -> NOT blocked!
+            with patch.object(app, "_get_self_integrity_level", return_value=0x3000), \
+                 patch.object(app, "_get_process_integrity_level", return_value=0x3000):
+                self.assertFalse(app.is_uipi_blocked(12345))
+
+            # Unreadable/hardened Medium process (None) -> do NOT falsely lock out!
+            with patch.object(app, "_get_self_integrity_level", return_value=0x2000), \
+                 patch.object(app, "_get_process_integrity_level", return_value=None):
+                self.assertFalse(app.is_uipi_blocked(12345))
+
 
 if __name__ == "__main__":
     unittest.main()
