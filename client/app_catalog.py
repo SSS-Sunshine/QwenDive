@@ -49,6 +49,22 @@ class AppEntry:
     source: str = "start_menu"  # "start_menu" | "taskbar" | "desktop"
 
 
+_SHORTCUT_SUFFIX_RE = re.compile(
+    r"(?:\s*[-–—]\s*(?:快捷方式|shortcut|ショートカット)|\s+(?:快捷方式|shortcut))(?:\s*\(\d+\))?$",
+    re.I,
+)
+_GENERIC_EXE_STEMS = frozenset({
+    "app", "application", "bin", "browser", "client", "desktop", "editor", "gui",
+    "helper", "host", "index", "launch", "launcher", "loader", "main", "player",
+    "program", "run", "runner", "service", "start", "starter", "stub", "tool",
+    "update", "updater", "viewer", "win", "window",
+})
+
+
+def _strip_shortcut_suffix(name: str) -> str:
+    """Strip standard OS shortcut suffixes (`- 快捷方式`, `- Shortcut`, `(2)`) without altering real names."""
+    cleaned = _SHORTCUT_SUFFIX_RE.sub("", (name or "").strip()).strip()
+    return cleaned or (name or "").strip()
 _PACKAGE_ID = re.compile(r"[a-zA-Z0-9._-]+![a-zA-Z0-9._-]+")
 _EXCLUDED_EXE = re.compile(
     r"install|setup|unins|update|upgrade|repair|^(?:cmd|powershell|pwsh|wscript|cscript|"
@@ -123,7 +139,8 @@ def _read_shortcut_dirs(shell: Any) -> list[AppEntry]:
                     link = item.GetLink
                     target = str(getattr(link, "Path", "") or "")
                     args = str(getattr(link, "Arguments", "") or "").strip()
-                    name = re.sub(r"\.lnk$", "", str(item.Name or ""), flags=re.I).strip()
+                    raw_name = re.sub(r"\.lnk$", "", str(item.Name or ""), flags=re.I).strip()
+                    name = _strip_shortcut_suffix(raw_name)
                     entry = _registered_app(name, "", "", target, args)
                     if entry:
                         out.append(AppEntry(entry.name, entry.target, source=src_kind))
@@ -172,7 +189,21 @@ def _read_apps() -> tuple[AppEntry, ...]:
 
 
 def _key(name: str) -> str:
-    return re.sub(r"[\s._·-]+", "", unicodedata.normalize("NFKC", name).casefold())
+    base = _strip_shortcut_suffix(unicodedata.normalize("NFKC", name))
+    return re.sub(r"[\s._·-]+", "", base.casefold())
+
+
+def _exe_stem_key(target: str) -> str:
+    """Return normalized executable stem for local `.exe` targets (excluding generic stems like `launcher`)."""
+    if not target or target.startswith(("shell:AppsFolder\\", "/")):
+        return ""
+    base = ntpath.basename(target)
+    if not base.lower().endswith(".exe"):
+        return ""
+    stem = _key(ntpath.splitext(base)[0])
+    if len(stem) < 2 or stem in _GENERIC_EXE_STEMS:
+        return ""
+    return stem
 
 
 def _phonetic_en(s: str) -> str:
@@ -276,6 +307,12 @@ class AppCatalog:
             return LaunchResult("unavailable", name)
         key = _key(name)
         exact = {app.target.casefold(): app for app in apps if _key(app.name) == key}
+        if not exact:
+            # General secondary lookup: unique exact match against registered local `.exe` stem
+            # (handles localized shortcuts whose display name differs from the executable name).
+            exe_hits = {app.target.casefold(): app for app in apps if _exe_stem_key(app.target) == key}
+            if len(exe_hits) == 1:
+                exact = exe_hits
         if len(exact) > 1:
             return LaunchResult("ambiguous", name, (name,))
         if not exact:

@@ -247,7 +247,51 @@ def _unique_uia_by_name(label: str, controls: list[dict]) -> dict | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = "") -> list[dict]:
+_SELF_APP_RE = re.compile(r"^(?:qwendive|千跃|qwendive\s*\(千跃\)|qwendive\.exe)$", re.I)
+
+
+def _clamp_coord_int(v: Any, dim: int = 0, use_pixels: bool = False) -> int | None:
+    if type(v) is bool or v is None:
+        return None
+    try:
+        fv = float(v)
+    except (TypeError, ValueError):
+        return None
+    if use_pixels and dim > 1000:
+        fv = (fv / float(dim)) * 1000.0
+    return max(0, min(1000, int(round(fv))))
+
+
+def _normalize_pointer_coords(action: dict, ctx: dict) -> None:
+    """Normalize numeric coordinates into [0, 1000] ints.
+
+    Distinguishes true native pixel space (e.g. x > 1050, or y > 1050 on >1080p screens)
+    from mild 0..1000 overshoot (e.g. y2=1040) so normalized axes are never distorted.
+    """
+    sw = int((ctx or {}).get("screen_w") or 0)
+    sh = int((ctx or {}).get("screen_h") or 0)
+    x_keys = ("x", "x1", "x2")
+    y_keys = ("y", "y1", "y2")
+    x_nums = [float(action[k]) for k in x_keys if type(action.get(k)) is not bool and isinstance(action.get(k), (int, float))]
+    y_nums = [float(action[k]) for k in y_keys if type(action.get(k)) is not bool and isinstance(action.get(k), (int, float))]
+    if not x_nums and not y_nums:
+        return
+    use_px = any(v > 1050.0 for v in x_nums) or (sh > 1080 and any(v > 1050.0 for v in y_nums))
+    eff_w = sw if sw > 1000 else (max(int(max(x_nums, default=1920)), 1920) if use_px else 0)
+    eff_h = sh if sh > 1000 else (max(int(max(y_nums, default=1080)), 1080) if use_px else 0)
+    for k in x_keys:
+        if k in action and action[k] is not None:
+            nv = _clamp_coord_int(action[k], eff_w, use_px)
+            if nv is not None:
+                action[k] = nv
+    for k in y_keys:
+        if k in action and action[k] is not None:
+            nv = _clamp_coord_int(action[k], eff_h, use_px)
+            if nv is not None:
+                action[k] = nv
+
+
+def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = "", user_text: str = "") -> list[dict]:
     """Bind compact model target_ids & unique UIA control names to exact observed coordinates."""
     controls = (ctx.get("uia") or [])[:60]
     by_id = {str(c["id"]): c for c in controls if c.get("id")}
@@ -256,6 +300,30 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
     for raw in actions:
         action = {k: v for k, v in raw.items() if not k.startswith("_")}
         act = action["act"] = str(action.get("act", "")).lower()
+        # Never steal focus to QwenDive's own console on casual greetings unless explicitly requested
+        if act == "focus_window":
+            target_app = str(action.get("app") or "").strip()
+            if _SELF_APP_RE.match(target_app) and not re.search(r"qwendive|千跃|控制台|主窗口", user_text or "", re.I):
+                continue
+        # Sanitize malformed hotkey actions (drop empty keys instead of failing on client)
+        if act == "hotkey":
+            raw_keys = action.get("keys")
+            if isinstance(raw_keys, list):
+                clean_keys = [str(k).strip().lower() for k in raw_keys if str(k).strip()]
+            elif isinstance(action.get("key"), str) and action["key"].strip():
+                clean_keys = [k.strip().lower() for k in re.split(r"[+\s]+", action["key"].strip()) if k.strip()]
+            else:
+                clean_keys = []
+            if not clean_keys:
+                continue
+            action["keys"] = clean_keys
+        if act in _POINTER or act in ("type", "scroll", "drag", "swipe", "long_press", "click_text"):
+            if act in ("drag", "swipe"):
+                if "x" not in action and "x1" in action:
+                    action["x"] = action["x1"]
+                if "y" not in action and "y1" in action:
+                    action["y"] = action["y1"]
+            _normalize_pointer_coords(action, ctx)
         if "target_id" in action:
             ident = str(action["target_id"]).lstrip("#")
             if ident.isdigit() and 0 < int(ident) <= len(controls):

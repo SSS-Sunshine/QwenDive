@@ -82,7 +82,8 @@ _ZH_DANGLING_COVERB_RE = re.compile(r"(?:把|将|给|往|向|朝|从)$")
 _ZH_PREDICATE_VERB_RE = re.compile(
     r"打开|启动|关闭|关掉|新建|创建|写|输入|键入|打字|填写|搜索|搜|查|查找|找|点|点击|双击|右键|"
     r"删|删除|移除|保存|发|发送|回复|播放|放|看|买|下载|安装|卸载|编辑|改|换|复制|粘贴|剪切|"
-    r"画|做|生成|翻译|运行|执行|拖|拖动|拉|滑|滚|移|移动|切|切换|跳转|选中|选择|关闭|退出|导出|导入|重命名"
+    r"画|做|生成|翻译|运行|执行|拖|拖动|拉|滑|滚|移|移动|切|切换|跳转|选中|选择|关闭|退出|导出|导入|重命名|"
+    r"无关|没关系|一样|不同|差不多"
 )
 
 # Unresolved coverb/locative frame with NO verb predicate yet:
@@ -126,6 +127,16 @@ _ZH_OPEN_HELPER_VERB_RE = re.compile(
     r"(?:帮我|给我|请你?|麻烦你?)(?:写|做|画|查|找|搜|发|改|建|编|起|填)$"
 )
 
+# Unclosed prepositional topic phrase (e.g. "写一个关于端侧", "针对手机端")
+# or dangling relational/temporal attributive awaiting a head noun (e.g. "关于AI的", "明天的", "智能的相关").
+# Headless nominalizations ("点那个蓝色的", "换一个大的", "好的") stay 0ms!
+_ZH_OPEN_TOPIC_PREP_RE = re.compile(r"(?:关于|针对|对于|围绕)[^，,。！？?!]{0,4}$")
+_ZH_OPEN_ATTRIBUTIVE_RE = re.compile(
+    r"(?:(?:关于|针对|对于|围绕|按照|根据)[^，,。！？?!]{1,14}|"
+    r"(?:相关|有关|方面|昨天|今天|明天|最近|最新|上周|本周|下周|去年|今年|明年|"
+    r"(?:近|最近|过去|未来)?\s*[\d一二两三四五六七八九十百]+\s*(?:天|周|月|年|小时|分钟)))的$"
+    r"|(?<![不无没])(?:相关|有关)$"
+)
 # English open syntactic endings: trailing determiners, prepositions, conjunctions, or strictly transitive verbs
 _EN_OPEN_END_RE = re.compile(
     r"(?:^|\s)(?:"
@@ -175,12 +186,14 @@ def is_incomplete_clause(text: str) -> bool:
         if _ZH_OPEN_LOCATIVE_RE.match(body) or _ZH_OPEN_BA_RE.match(body) or _ZH_OPEN_RECIPIENT_RE.match(body):
             return True
 
-    # 3. Open indefinite numeral-classifier / strictly transitive verb / quotative introducer
+    # 3. Open indefinite numeral-classifier / strictly transitive verb / quotative introducer / dangling attributive
     if (
         _ZH_OPEN_CLASSIFIER_RE.search(body)
         or _ZH_OPEN_TRANSITIVE_RE.search(body)
         or _ZH_OPEN_QUOTATIVE_RE.search(body)
         or _ZH_OPEN_HELPER_VERB_RE.search(body)
+        or _ZH_OPEN_TOPIC_PREP_RE.search(body)
+        or _ZH_OPEN_ATTRIBUTIVE_RE.search(body)
     ):
         return True
 

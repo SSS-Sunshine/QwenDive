@@ -109,8 +109,10 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
         "3) 搜索联系人时严格逐字核对同音字，只点击已有会话/联系人，除非明确要求否则绝不点击「加好友/群」。"
     ),
     "office_doc": (
-        "[WIN_SKILL:OFFICE] 文档/表格编辑优先使用 `Ctrl+S` 保存、`Ctrl+F` 查找、`Ctrl+Z` 撤销；"
-        "大段文字粘贴优先 `system_op(clipboard_paste, value=...)` 避免逐字输入漏字。"
+        "[WIN_SKILL:OFFICE] 通用办公套件（表格/文档/演示文稿）操作准则："
+        "1) **表格选区与公式**：选中多行/大范围单元格区域时，优先点左上角名称框或按 `hotkey:[\"ctrl\",\"g\"]`（定位）输入区域回车，切勿编造不存在的快捷键或把 `drag` 拖出屏幕边界；批量计算直接输入标准公式（如 `=AVERAGE(范围)` / `=SUM(范围)`）回车；"
+        "2) **跨文档类型新建**：在表格/文档中按 `Ctrl+N` 只会新建**同类型**文件（在表格里按 `Ctrl+N` 只会新建工作簿，绝不会新建幻灯片）；若要新建**其他类型**文档（如在表格中新建演示文稿/PPT或文字文档），必须点顶部新建/首页菜单选择对应组件，或直接 `open_app` 启动对应应用，严禁重复连按 `Ctrl+N`；"
+        "3) **快捷键与输入**：任何 `hotkey` 都必须带明确的 `keys` 数组（如 `[\"ctrl\",\"s\"]`）；大段文字优先 `system_op(clipboard_paste, value=...)`。"
     ),
     "visual_only": (
         "[WIN_SKILL:VISUAL_UI] 当前窗口无 UIA 控件树（如游戏/卡牌/Canvas/Qt/Electron）："
