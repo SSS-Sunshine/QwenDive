@@ -71,17 +71,44 @@ for _i, _arg in enumerate(sys.argv[1:], 1):
         os.environ["QWENDIVE_MAX_LANES"] = _arg.split("=", 1)[1]
 
 # Under pythonw.exe (e.g. UAC elevated launch), sys.stdout/stderr are None — redirect safely to ~/.qwendive/client.log
+_CLIENT_LOG_PATH = Path.home() / ".qwendive" / "client.log"
+
+
+def _append_client_log(line: str) -> None:
+    try:
+        _CLIENT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(_CLIENT_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"[{ts}] {line}\n")
+    except Exception:
+        pass
+
+
 if sys.stdout is None or sys.stderr is None:
     try:
-        _log_dir = Path.home() / ".qwendive"
-        _log_dir.mkdir(parents=True, exist_ok=True)
-        _log_f = open(_log_dir / "client.log", "a", encoding="utf-8", buffering=1)
+        _CLIENT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _log_f = open(_CLIENT_LOG_PATH, "a", encoding="utf-8", buffering=1)
         if sys.stdout is None:
             sys.stdout = _log_f
         if sys.stderr is None:
             sys.stderr = _log_f
     except Exception:
         pass
+
+_ORIG_EXCEPTHOOK = sys.excepthook
+
+
+def _qwendive_excepthook(exc_type, exc_value, exc_tb):
+    import traceback
+
+    _append_client_log("UNCAUGHT EXCEPTION:\n" + "".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
+    try:
+        _ORIG_EXCEPTHOOK(exc_type, exc_value, exc_tb)
+    except Exception:
+        pass
+
+
+sys.excepthook = _qwendive_excepthook
 
 from gestures import GESTURES, MAX_BATCH_MS, MAX_COORD, Gestures, duration_ms
 from edge_audio import EdgeTranscript, LocalSenseVoiceEngine, LocalSileroVAD
@@ -468,7 +495,50 @@ def _inject(count: int, inputs: Any) -> None:
 
 if IS_WIN:
     _k32_err = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32_err.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    _k32_err.OpenProcess.restype = wt.HANDLE
+    _k32_err.CloseHandle.argtypes = [wt.HANDLE]
+    _k32_err.CloseHandle.restype = wt.BOOL
+
     _adv32_err = ctypes.WinDLL("advapi32", use_last_error=True)
+    _adv32_err.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+    _adv32_err.OpenProcessToken.restype = wt.BOOL
+    _adv32_err.GetTokenInformation.argtypes = [wt.HANDLE, wt.DWORD, wt.LPVOID, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+    _adv32_err.GetTokenInformation.restype = wt.BOOL
+
+
+def build_admin_relaunch_command(
+    *,
+    script_path: Path | str,
+    py_executable: Path | str,
+    server_wss: str,
+    token: str,
+    models_dir: str = "",
+    max_lanes: int = 8,
+    wake: bool = True,
+) -> tuple[str, list[str], str]:
+    """Build UAC-safe elevated relaunch `(exe, arg_list, workdir)`.
+
+    Prefers the packaged native `QwenDive.exe` launcher when installed so the elevated
+    process keeps `-s` user-site isolation and clean `PYTHONPATH`/`PYTHONHOME`/`CONDA_*`
+    sanitization (preventing silent `pythonw.exe` crashes on developer machines!).
+    """
+    sp = Path(script_path).resolve()
+    app_root = sp.parent.parent
+    launcher_exe = app_root / "QwenDive.exe"
+    tail: list[str] = ["--server", server_wss, "--token", token]
+    if wake:
+        tail.append("--wake")
+    if models_dir:
+        tail += ["--models-dir", models_dir]
+    if max_lanes > 0:
+        tail += ["--max-lanes", str(max_lanes)]
+    if launcher_exe.is_file():
+        return str(launcher_exe), tail, str(app_root)
+    py_exe = Path(py_executable)
+    pyw = py_exe.with_name("pythonw.exe")
+    exe = str(pyw if pyw.exists() else py_exe)
+    return exe, ["-s", str(sp), *tail], str(app_root)
 
 
 def is_client_admin() -> bool:
@@ -4173,22 +4243,25 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         """Relaunch QwenDive elevated via official Windows UAC prompt so UIPI allows controlling admin apps."""
         def _do_launch():
             try:
-                script = str(Path(__file__).resolve())
-                py_exe = Path(sys.executable)
-                pyw = py_exe.with_name("pythonw.exe")
-                exe = str(pyw if pyw.exists() else py_exe)
-                cmd_parts = [script, "--server", self.worker.server_wss, "--token", self.worker.token, "--wake"]
-                models_dir = os.environ.get("QWENDIVE_MODELS_DIR", "")
-                if models_dir:
-                    cmd_parts += ["--models-dir", models_dir]
-                cmd_parts += ["--max-lanes", str(self.worker.max_lanes)]
+                exe, cmd_parts, workdir = build_admin_relaunch_command(
+                    script_path=Path(__file__).resolve(),
+                    py_executable=sys.executable,
+                    server_wss=self.worker.server_wss,
+                    token=self.worker.token,
+                    models_dir=os.environ.get("QWENDIVE_MODELS_DIR", ""),
+                    max_lanes=self.worker.max_lanes,
+                    wake=True,
+                )
                 params = subprocess.list2cmdline(cmd_parts)
-                rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, str(Path.cwd()), 1)
+                _append_client_log(f"UAC relaunch requested: exe={exe} workdir={workdir}")
+                rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, workdir, 1)
+                _append_client_log(f"UAC ShellExecuteW rc={rc}")
                 if rc > 32:
                     self.quit_app()
                 else:
                     self.console.append_log("⚠️ 已取消管理员权限提权（普通权限无法点击管理员运行的窗口）。")
             except Exception as e:
+                _append_client_log(f"UAC relaunch exception: {e}")
                 self.console.append_log(f"⚠️ 提权重启失败：{e}")
 
         # Let the context/tray menu finish closing before showing Windows UAC secure desktop
@@ -4273,18 +4346,23 @@ def main() -> None:
     if args.max_lanes > 0:
         os.environ["QWENDIVE_MAX_LANES"] = str(args.max_lanes)
     if args.admin and IS_WIN and not is_client_admin():
-        cmd_parts = [str(Path(__file__).resolve()), "--server", args.server, "--token", args.token]
-        if args.wake:
-            cmd_parts.append("--wake")
-        if os.environ.get("QWENDIVE_MODELS_DIR"):
-            cmd_parts += ["--models-dir", os.environ["QWENDIVE_MODELS_DIR"]]
-        if os.environ.get("QWENDIVE_MAX_LANES"):
-            cmd_parts += ["--max-lanes", os.environ["QWENDIVE_MAX_LANES"]]
+        exe, cmd_parts, workdir = build_admin_relaunch_command(
+            script_path=Path(__file__).resolve(),
+            py_executable=sys.executable,
+            server_wss=args.server,
+            token=args.token,
+            models_dir=os.environ.get("QWENDIVE_MODELS_DIR", ""),
+            max_lanes=int(os.environ.get("QWENDIVE_MAX_LANES", "8") or "8"),
+            wake=bool(args.wake),
+        )
         rc = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", sys.executable, subprocess.list2cmdline(cmd_parts), str(Path.cwd()), 1
+            None, "runas", exe, subprocess.list2cmdline(cmd_parts), workdir, 1
         )
         if rc > 32:
             sys.exit(0)
+    _append_client_log(
+        f"QwenDive v{APP_VERSION} starting: is_admin={is_client_admin()} exe={sys.executable} cwd={Path.cwd()}"
+    )
 
     if hasattr(QtCore.Qt, "HighDpiScaleFactorRoundingPolicy"):
         QtWidgets.QApplication.setHighDpiScaleFactorRoundingPolicy(

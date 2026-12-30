@@ -58,6 +58,49 @@ class UIPIInputTests(unittest.TestCase):
         # Verify hover settle + >16.6ms (60Hz frame) press hold
         self.assertTrue(any(s >= 0.04 for s in sleeps), f"Expected >=40ms hold, got {sleeps}")
 
+    def test_uac_relaunch_prefers_packaged_launcher_and_sets_64bit_handle_types(self):
+        import ctypes.wintypes as wt
+        import tempfile
+        from pathlib import Path
+        from client import qwendive_app as app
+
+        # 64-bit Win32 handle prototypes must NOT default to 32-bit c_int
+        self.assertEqual(app._k32_err.OpenProcess.restype, wt.HANDLE)
+        self.assertEqual(app._k32_err.CloseHandle.argtypes, [wt.HANDLE])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            client_dir = root / "client"
+            client_dir.mkdir()
+            script = client_dir / "qwendive_app.py"
+            script.write_text("# stub\n", encoding="utf-8")
+
+            # Source checkout (no QwenDive.exe) -> uses -s isolation + app_root workdir
+            exe_src, args_src, cwd_src = app.build_admin_relaunch_command(
+                script_path=script,
+                py_executable=r"C:\Python311\python.exe",
+                server_wss="wss://example.com:8151/ws/skydive-native",
+                token="tok",
+                max_lanes=8,
+            )
+            self.assertEqual(args_src[0], "-s")
+            self.assertEqual(Path(cwd_src), root.resolve())
+            self.assertIn("--wake", args_src)
+
+            # Packaged beta install (QwenDive.exe present) -> elevates QwenDive.exe directly
+            launcher = root / "QwenDive.exe"
+            launcher.write_bytes(b"MZ")
+            exe_pkg, args_pkg, cwd_pkg = app.build_admin_relaunch_command(
+                script_path=script,
+                py_executable=root / "runtime" / "pythonw.exe",
+                server_wss="wss://example.com:8151/ws/skydive-native",
+                token="tok",
+                max_lanes=8,
+            )
+            self.assertEqual(Path(exe_pkg), launcher.resolve())
+            self.assertNotIn("-s", args_pkg)
+            self.assertEqual(Path(cwd_pkg), root.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()
