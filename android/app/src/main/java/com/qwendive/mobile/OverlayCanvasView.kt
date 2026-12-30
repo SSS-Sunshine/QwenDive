@@ -55,22 +55,26 @@ class OverlayCanvasView(context: Context) : View(context) {
     }
 
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = UiTokens.FONT_FAMILY
         color = Color.parseColor("#F5F5F5")
         textSize = 36f
         isFakeBoldText = true
     }
 
     private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = UiTokens.FONT_FAMILY
         color = Color.parseColor("#D4D4D8")
         textSize = 30f
     }
 
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = UiTokens.FONT_FAMILY
         textSize = 42f
         isFakeBoldText = true
     }
 
     private val labelOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = UiTokens.FONT_FAMILY
         color = Color.parseColor("#D9080C16")
         textSize = 42f
         isFakeBoldText = true

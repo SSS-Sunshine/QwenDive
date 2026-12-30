@@ -132,7 +132,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         lblTitle = TextView(this).apply {
-            textSize = 15.5f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_TITLE
             setTextColor(Color.parseColor("#F5F5F5"))
             paint.isFakeBoldText = true
             setPadding(0, 0, dp(8), 0)
@@ -140,7 +141,8 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(lblTitle)
 
         pillState = TextView(this).apply {
-            textSize = 11f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
             setTextColor(Color.parseColor("#9A9AA0"))
             paint.isFakeBoldText = true
             background = makePillDrawable("#202022", "#2C2C30", 10)
@@ -152,7 +154,8 @@ class MainActivity : AppCompatActivity() {
         ).apply { marginEnd = dp(6) })
 
         pillPerms = TextView(this).apply {
-            textSize = 11f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
             setTextColor(Color.parseColor("#9A9AA0"))
             paint.isFakeBoldText = true
             background = makePillDrawable("#202022", "#2C2C30", 10)
@@ -164,7 +167,8 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
         btnLang = Button(this).apply {
-            textSize = 11.5f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
             isAllCaps = false
             setTextColor(Color.parseColor("#D4D4D8"))
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
@@ -186,8 +190,9 @@ class MainActivity : AppCompatActivity() {
         ).apply { marginEnd = dp(6) })
 
         btnToggleSetup = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             text = "⚙"
-            textSize = 13f
+            textSize = UiTokens.SIZE_BODY
             isAllCaps = false
             setTextColor(Color.parseColor("#ECECEC"))
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
@@ -219,7 +224,8 @@ class MainActivity : AppCompatActivity() {
         setupPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         lblSubtitle = TextView(this).apply {
-            textSize = 12f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(dp(2), 0, dp(2), dp(8))
         }
@@ -241,12 +247,14 @@ class MainActivity : AppCompatActivity() {
         connCard.addView(edToken)
 
         chkTls = CheckBox(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#D4D4D8"))
-            textSize = 12.5f
+            textSize = UiTokens.SIZE_UI
         }
         chkTts = CheckBox(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#D4D4D8"))
-            textSize = 12.5f
+            textSize = UiTokens.SIZE_UI
         }
         connCard.addView(chkTls)
         connCard.addView(chkTts)
@@ -256,15 +264,17 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(6), 0, 0)
         }
         btnVerify = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             isAllCaps = false
-            textSize = 12.5f
+            textSize = UiTokens.SIZE_UI
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
             setTextColor(Color.parseColor("#ECECEC"))
             setOnClickListener { verifyInvite() }
         }
         btnSave = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             isAllCaps = false
-            textSize = 12.5f
+            textSize = UiTokens.SIZE_UI
             setBackgroundResource(R.drawable.bg_btn_primary_white)
             setTextColor(Color.parseColor("#141414"))
             paint.isFakeBoldText = true
@@ -275,7 +285,8 @@ class MainActivity : AppCompatActivity() {
         connCard.addView(btnRow)
 
         lblVerifyResult = TextView(this).apply {
-            textSize = 12f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
             setTextColor(Color.parseColor("#9A9AA0"))
             setPadding(0, dp(6), 0, 0)
         }
@@ -308,7 +319,8 @@ class MainActivity : AppCompatActivity() {
 
         // Codex Conversation / Activity Stream Section
         lblLogTitle = TextView(this).apply {
-            textSize = 11.5f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
             setTextColor(Color.parseColor("#6E6E73"))
             paint.isFakeBoldText = true
             setPadding(dp(4), dp(14), dp(4), dp(6))
@@ -331,7 +343,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(4), dp(16), dp(6))
         }
         lblStatusChip = TextView(this).apply {
-            textSize = 11.5f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
             setTextColor(Color.parseColor("#A1A1AA"))
             background = makePillDrawable("#1C1C1F", "#2E2E33", 14)
             setPadding(dp(14), dp(5), dp(14), dp(5))
@@ -351,10 +364,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         edQuickCmd = EditText(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#F5F5F5"))
             setHintTextColor(Color.parseColor("#7A7A82"))
             background = null
-            textSize = 14f
+            textSize = UiTokens.SIZE_BODY
             maxLines = 3
             imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(dp(2), dp(2), dp(2), dp(6))
@@ -380,7 +394,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnSafetyChip = TextView(this).apply {
-            textSize = 12f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
             setTextColor(Color.parseColor("#E59838"))
             paint.isFakeBoldText = true
             setPadding(dp(6), dp(6), dp(10), dp(6))
@@ -393,7 +408,8 @@ class MainActivity : AppCompatActivity() {
         compBar.addView(btnSafetyChip)
 
         btnGuideChip = TextView(this).apply {
-            textSize = 12f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
             setTextColor(Color.parseColor("#9A9AA0"))
             setPadding(dp(6), dp(6), dp(10), dp(6))
             setOnClickListener {
@@ -407,8 +423,9 @@ class MainActivity : AppCompatActivity() {
         compBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
         btnWakeCta = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             text = "▶"
-            textSize = 14f
+            textSize = UiTokens.SIZE_BODY
             isAllCaps = false
             setBackgroundResource(R.drawable.bg_btn_primary_white)
             setTextColor(Color.parseColor("#141414"))
@@ -468,24 +485,27 @@ class MainActivity : AppCompatActivity() {
     ).apply { topMargin = dp(topDp) }
 
     private fun makeSectionTitle(): TextView = TextView(this).apply {
-        textSize = 13.5f
+        typeface = UiTokens.FONT_FAMILY
+        textSize = UiTokens.SIZE_BODY
         setTextColor(Color.parseColor("#ECECEC"))
         paint.isFakeBoldText = true
         setPadding(0, 0, 0, dp(6))
     }
 
     private fun makeFieldLabel(): TextView = TextView(this).apply {
-        textSize = 11.5f
+        typeface = UiTokens.FONT_FAMILY
+        textSize = UiTokens.SIZE_CAPTION
         setTextColor(Color.parseColor("#8E8E93"))
         setPadding(0, dp(6), 0, dp(3))
     }
 
     private fun makeEditText(): EditText = EditText(this).apply {
+        typeface = UiTokens.FONT_FAMILY
         setTextColor(Color.parseColor("#F5F5F5"))
         setHintTextColor(Color.parseColor("#6E6E73"))
         setBackgroundResource(R.drawable.bg_input_dark)
         setPadding(dp(10), dp(8), dp(10), dp(8))
-        textSize = 13f
+        textSize = UiTokens.SIZE_UI
     }
 
     private fun makePermRow(onClick: () -> Unit): Triple<LinearLayout, TextView, Button> {
@@ -495,12 +515,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(4), 0, dp(4))
         }
         val lbl = TextView(this).apply {
-            textSize = 12.5f
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
             setTextColor(Color.parseColor("#D4D4D8"))
         }
         val btn = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             isAllCaps = false
-            textSize = 11.5f
+            textSize = UiTokens.SIZE_CAPTION
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
             setTextColor(Color.parseColor("#ECECEC"))
             minimumHeight = 0
@@ -655,8 +677,9 @@ class MainActivity : AppCompatActivity() {
         val items = SessionLogBus.snapshot().takeLast(20)
         if (items.isEmpty()) {
             feedContainer.addView(TextView(this).apply {
+                typeface = UiTokens.FONT_FAMILY
                 text = "▸ Ready."
-                textSize = 12f
+                textSize = UiTokens.SIZE_UI
                 setTextColor(Color.parseColor("#6E6E73"))
                 setPadding(dp(4), dp(4), dp(4), dp(4))
             })
@@ -672,8 +695,9 @@ class MainActivity : AppCompatActivity() {
                     setPadding(dp(44), dp(4), 0, dp(4))
                 }
                 val bubble = TextView(this).apply {
+                    typeface = UiTokens.FONT_FAMILY
                     text = clean
-                    textSize = 13f
+                    textSize = UiTokens.SIZE_BODY
                     setTextColor(Color.parseColor("#F3F4F6"))
                     setBackgroundResource(R.drawable.bg_user_bubble)
                     setPadding(dp(14), dp(8), dp(14), dp(8))
@@ -682,8 +706,9 @@ class MainActivity : AppCompatActivity() {
                 feedContainer.addView(row)
             } else {
                 val tv = TextView(this).apply {
+                    typeface = UiTokens.FONT_FAMILY
                     text = "▸ $line"
-                    textSize = 12f
+                    textSize = UiTokens.SIZE_UI
                     setTextColor(Color.parseColor("#8E8E93"))
                     setPadding(dp(4), dp(3), dp(4), dp(3))
                 }

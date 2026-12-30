@@ -11,9 +11,11 @@ from PyQt5 import QtWidgets as Qt
 if __package__:
     from .feedback import FeedbackStore, KEEP_DAYS, MAX_EVENTS, REASONS
     from .settings_ui import install_no_wheel_selection_guard
+    from .ui_theme import FONT_UI, UI_FONT_FAMILY
 else:
     from feedback import FeedbackStore, KEEP_DAYS, MAX_EVENTS, REASONS
     from settings_ui import install_no_wheel_selection_guard
+    from ui_theme import FONT_UI, UI_FONT_FAMILY
 
 
 class FeedbackDialog(Qt.QDialog):
@@ -23,6 +25,7 @@ class FeedbackDialog(Qt.QDialog):
         self.setWindowTitle("QwenDive · 本机反馈记录")
         self.resize(770, 620)
         self.setStyleSheet(
+            f"QDialog, QWidget {{ font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; }}"
             "QDialog { background: #141414; color: #ECECEC; }"
             "QLabel, QCheckBox { color: #ECECEC; }"
             "QTreeWidget, QPlainTextEdit, QComboBox { background: #1C1C1E; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 7px; }"

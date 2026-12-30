@@ -24,6 +24,7 @@ if __package__:
     )
     from .settings_ui import SettingsDialog
     from .i18n import subscribe_lang, toggle_lang, tr, unsubscribe_lang
+    from .ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY
 else:
     from env_config import (
         DEFAULT_ENV_PATH,
@@ -35,25 +36,26 @@ else:
     )
     from settings_ui import SettingsDialog
     from i18n import subscribe_lang, toggle_lang, tr, unsubscribe_lang
+    from ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY
 
-_FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else ("PingFang SC" if sys.platform == "darwin" else "Noto Sans CJK SC")
+_FONT_FAMILY = UI_FONT_FAMILY
 
 _ONBOARD_QSS = f"""
 QDialog, QWidget {{
     font-family: "{_FONT_FAMILY}";
-    font-size: 12px;
+    font-size: {FONT_UI}px;
 }}
 QDialog {{
     background: #141414;
     color: #ECECEC;
 }}
 QLabel#HeroTitle {{
-    font-size: 16px;
+    font-size: {FONT_TITLE}px;
     font-weight: 700;
     color: #F5F5F5;
 }}
 QLabel#SubText {{
-    font-size: 11.5px;
+    font-size: {FONT_CAPTION}px;
     color: #8E8E93;
 }}
 QLineEdit {{
@@ -62,7 +64,7 @@ QLineEdit {{
     border: 1.5px solid #303036;
     border-radius: 10px;
     padding: 9px 12px;
-    font-size: 13.5px;
+    font-size: {FONT_BODY}px;
 }}
 QLineEdit:focus {{
     border-color: #6B6B73;
@@ -73,6 +75,7 @@ QPushButton {{
     border: 1px solid #303035;
     border-radius: 8px;
     padding: 8px 14px;
+    font-size: {FONT_UI}px;
     font-weight: 600;
 }}
 QPushButton:hover {{
@@ -83,7 +86,7 @@ QPushButton#StartBtn {{
     border: none;
     color: #141414;
     padding: 9px 20px;
-    font-size: 13.5px;
+    font-size: {FONT_BODY}px;
     font-weight: 700;
 }}
 QPushButton#StartBtn:hover {{
@@ -212,7 +215,7 @@ class BetaInviteDialog(QtWidgets.QDialog):
         self.btn_lang = QtWidgets.QPushButton(tr("lang.toggle"))
         self.btn_lang.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_lang.setToolTip(tr("lang.toggle_tip"))
-        self.btn_lang.setStyleSheet("padding: 4px 10px; font-size: 11.5px; border-radius: 7px;")
+        self.btn_lang.setStyleSheet(f"padding: 4px 10px; font-size: {FONT_CAPTION}px; border-radius: 7px;")
         self.btn_lang.clicked.connect(lambda: toggle_lang(persist=True, env_path=self.env_path))
         hdr_row.addWidget(self.title_lbl, 1)
         hdr_row.addWidget(self.btn_lang, 0)
@@ -301,13 +304,13 @@ class BetaInviteDialog(QtWidgets.QDialog):
     def _on_activate(self) -> None:
         code = sanitize_env_value(self.ed_code.text())
         if not code:
-            self.status_lbl.setStyleSheet("font-size: 12.5px; color: #FCA5A5; font-weight: 600;")
+            self.status_lbl.setStyleSheet(f"font-size: {FONT_UI}px; color: #FCA5A5; font-weight: 600;")
             self.status_lbl.setText("❌ 请先粘贴管理员发给你的体验码。")
             return
         if self._verify_thread is not None and self._verify_thread.isRunning():
             return
         self.btn_start.setEnabled(False)
-        self.status_lbl.setStyleSheet("font-size: 12.5px; color: #38BDF8;")
+        self.status_lbl.setStyleSheet(f"font-size: {FONT_UI}px; color: #ECECEC;")
         self.status_lbl.setText("⏳ 正在核验体验码，请稍候…")
         self._verify_thread = _VerifyThread(self.server_url, code, self)
         self._verify_thread.done.connect(lambda res, c=code: self._on_verify_done(c, res))
@@ -316,7 +319,7 @@ class BetaInviteDialog(QtWidgets.QDialog):
     def _on_verify_done(self, code: str, res: dict[str, Any]) -> None:
         self.btn_start.setEnabled(True)
         if not res.get("ok"):
-            self.status_lbl.setStyleSheet("font-size: 12.5px; color: #FCA5A5; font-weight: 600;")
+            self.status_lbl.setStyleSheet(f"font-size: {FONT_UI}px; color: #FCA5A5; font-weight: 600;")
             self.status_lbl.setText(f"❌ {res.get('message') or '体验码验证失败，请核对后重试。'}")
             return
 
@@ -329,7 +332,7 @@ class BetaInviteDialog(QtWidgets.QDialog):
         try:
             save_env_file(vals, env_path=self.env_path)
         except OSError as exc:
-            self.status_lbl.setStyleSheet("font-size: 12.5px; color: #FCA5A5; font-weight: 600;")
+            self.status_lbl.setStyleSheet(f"font-size: {FONT_UI}px; color: #FCA5A5; font-weight: 600;")
             self.status_lbl.setText(f"❌ 验证通过但写入 .env 失败：{exc}")
             return
 
@@ -348,6 +351,6 @@ class BetaInviteDialog(QtWidgets.QDialog):
             extra += f" · 今日剩余 {rem} 次"
         elif exp > 0 and isinstance(rem, int) and rem < 0:
             extra += " · 不限量"
-        self.status_lbl.setStyleSheet("font-size: 12.5px; color: #6EE7B7; font-weight: 700;")
+        self.status_lbl.setStyleSheet(f"font-size: {FONT_UI}px; color: #6EE7B7; font-weight: 700;")
         self.status_lbl.setText(f"✅ {res.get('message', '激活成功！')}{extra}")
         QtCore.QTimer.singleShot(450, self.accept)

@@ -30,6 +30,7 @@ if __package__:
         validate_settings,
     )
     from .i18n import get_lang, subscribe_lang, toggle_lang, tr, unsubscribe_lang
+    from .ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY, apply_win11_dark_frame
 else:
     from env_config import (
         DEFAULT_ENV_PATH,
@@ -47,13 +48,14 @@ else:
         validate_settings,
     )
     from i18n import get_lang, subscribe_lang, toggle_lang, tr, unsubscribe_lang
+    from ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY, apply_win11_dark_frame
 
-_FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else ("PingFang SC" if sys.platform == "darwin" else "Noto Sans CJK SC")
+_FONT_FAMILY = UI_FONT_FAMILY
 
 _DIALOG_QSS = f"""
 QDialog, QWidget {{
     font-family: "{_FONT_FAMILY}";
-    font-size: 12px;
+    font-size: {FONT_UI}px;
 }}
 QDialog {{
     background: #141414;
@@ -84,18 +86,19 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
 }}
 QLabel {{
     color: #ECECEC;
+    font-size: {FONT_UI}px;
 }}
 QLabel#TitleLbl {{
-    font-size: 15px;
+    font-size: {FONT_TITLE}px;
     font-weight: 700;
     color: #F5F5F5;
 }}
 QLabel#SubLbl {{
-    font-size: 11px;
+    font-size: {FONT_CAPTION}px;
     color: #8E8E93;
 }}
 QLabel#HintLbl {{
-    font-size: 10.5px;
+    font-size: {FONT_CAPTION}px;
     color: #7A7A82;
 }}
 QTabWidget::pane {{
@@ -111,9 +114,10 @@ QTabBar::tab {{
     border-bottom: none;
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;
-    padding: 6px 18px;
-    min-width: 152px;
+    padding: 6px 20px;
+    min-width: 168px;
     margin-right: 4px;
+    font-size: {FONT_UI}px;
     font-weight: 600;
 }}
 QTabBar::tab:selected {{
@@ -126,6 +130,7 @@ QGroupBox {{
     border-radius: 10px;
     margin-top: 8px;
     padding: 10px 11px 9px 11px;
+    font-size: {FONT_UI}px;
     font-weight: 700;
     color: #D4D4D8;
     background: #1C1C1E;
@@ -142,6 +147,7 @@ QLineEdit, QComboBox, QSpinBox {{
     border-radius: 7px;
     padding: 4px 8px;
     min-height: 19px;
+    font-size: {FONT_UI}px;
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
     border-color: #6B6B73;
@@ -151,10 +157,12 @@ QComboBox QAbstractItemView {{
     color: #F5F5F5;
     selection-background-color: #263B70;
     border: 1px solid #303036;
+    font-size: {FONT_UI}px;
 }}
 QCheckBox {{
     spacing: 7px;
     color: #ECECEC;
+    font-size: {FONT_UI}px;
     font-weight: 600;
 }}
 QCheckBox::indicator {{
@@ -174,6 +182,7 @@ QPushButton {{
     border: 1px solid #303035;
     border-radius: 8px;
     padding: 5px 11px;
+    font-size: {FONT_UI}px;
     font-weight: 600;
 }}
 QPushButton:hover {{
@@ -189,6 +198,7 @@ QPushButton#PrimaryBtn {{
     border: none;
     color: #141414;
     padding: 5px 16px;
+    font-size: {FONT_UI}px;
     font-weight: 700;
 }}
 QPushButton#PrimaryBtn:hover {{
@@ -201,6 +211,7 @@ QPushButton#PresetBtn {{
     padding: 6px 8px;
     text-align: left;
     color: #D4D4D8;
+    font-size: {FONT_UI}px;
 }}
 QPushButton#PresetBtn:checked {{
     background: #24262E;

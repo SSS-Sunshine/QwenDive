@@ -195,6 +195,17 @@ class OverlayAndRestoreDefaultsGuiTests(unittest.TestCase):
         con.close()
         qapp.processEvents()
 
+    def test_unified_typography_zero_fractional_px_across_desktop_ui(self) -> None:
+        import re
+        from client import ui_theme
+
+        self.assertEqual((ui_theme.FONT_TITLE, ui_theme.FONT_BODY, ui_theme.FONT_UI, ui_theme.FONT_CAPTION), (15, 13, 12, 11))
+        root = Path(__file__).resolve().parents[1] / "client"
+        for name in ("ui_theme.py", "qwendive_app.py", "settings_ui.py", "beta_onboarding.py", "feedback_ui.py"):
+            src = (root / name).read_text(encoding="utf-8")
+            bad = re.findall(r"(?:font-size\s*:\s*\d+\.\d+px|font\s*:[^;\"']*\d+\.\d+px)", src)
+            self.assertEqual(bad, [], f"Qt5 QSS drops fractional font sizes in {name}: {bad}")
+
     def test_settings_restore_defaults_preserves_remote_beta_and_resets_parameters(self) -> None:
         from PyQt5 import QtWidgets
         from client.settings_ui import SettingsDialog

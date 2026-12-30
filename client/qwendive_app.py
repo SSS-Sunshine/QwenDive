@@ -121,11 +121,29 @@ from env_config import GATEWAY_ONLY_KEYS, needs_invite_onboarding, save_env_file
 if __package__:
     from .beta_onboarding import BetaInviteDialog
     from .settings_ui import SettingsDialog
+    from .ui_theme import (
+        FONT_BODY,
+        FONT_CAPTION,
+        FONT_TITLE,
+        FONT_UI,
+        UI_FONT_FAMILY,
+        apply_app_font,
+        apply_win11_dark_frame as _apply_win11_dark_frame,
+    )
     from .version import APP_VERSION
     from .i18n import get_lang, subscribe_lang, toggle_lang, tr
 else:
     from beta_onboarding import BetaInviteDialog
     from settings_ui import SettingsDialog
+    from ui_theme import (
+        FONT_BODY,
+        FONT_CAPTION,
+        FONT_TITLE,
+        FONT_UI,
+        UI_FONT_FAMILY,
+        apply_app_font,
+        apply_win11_dark_frame as _apply_win11_dark_frame,
+    )
     from version import APP_VERSION
     from i18n import get_lang, subscribe_lang, toggle_lang, tr
 from auto_updater import AutoUpdateMonitor, apply_downloaded_update
@@ -1924,7 +1942,7 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                 self._draw_glow_path(p, lp, col, sw_px, fill=False, alpha_f=alpha_f)
                 # Place floating label cleanly beside arrow tail (Skydive "你 ──→" style!)
                 if lbl:
-                    font = QtGui.QFont("Microsoft YaHei UI", 14, QtGui.QFont.Bold)
+                    font = QtGui.QFont(UI_FONT_FAMILY, 14, QtGui.QFont.Bold)
                     p.setFont(font)
                     fm = QtGui.QFontMetrics(font)
                     tw = fm.horizontalAdvance(lbl)
@@ -1966,7 +1984,7 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                 self._draw_glow_path(p, xp, col, max(3.5, sw_px), fill=False, alpha_f=alpha_f)
             elif kind == "text":
                 txt_disp = lbl or "✦"
-                font = QtGui.QFont("Microsoft YaHei UI", 14, QtGui.QFont.Bold)
+                font = QtGui.QFont(UI_FONT_FAMILY, 14, QtGui.QFont.Bold)
                 p.setFont(font)
                 fm = QtGui.QFontMetrics(font)
                 tw = fm.horizontalAdvance(txt_disp) + 22
@@ -1991,7 +2009,7 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                     self._draw_glow_path(p, pp, col, sw_px, fill=want_fill and bool(it.get("closed")), alpha_f=alpha_f)
 
             if lbl and not label_handled:
-                font = QtGui.QFont("Microsoft YaHei UI", 9, QtGui.QFont.DemiBold)
+                font = QtGui.QFont(UI_FONT_FAMILY, 9, QtGui.QFont.DemiBold)
                 p.setFont(font)
                 fm = QtGui.QFontMetrics(font)
                 tw = fm.horizontalAdvance(lbl) + 18
@@ -2022,8 +2040,8 @@ class QwenDiveOverlay(QtWidgets.QWidget):
                 self._draw_hand_circle(p, cx, cy, rx, ry, alpha_f=alpha_f, seed=0.6)
 
             # Measure wrapped multi-line Chinese+English card height cleanly using QFontMetrics
-            title_font = QtGui.QFont("Microsoft YaHei UI", 10, QtGui.QFont.Bold)
-            body_font = QtGui.QFont("Microsoft YaHei UI", 10)
+            title_font = QtGui.QFont(UI_FONT_FAMILY, 10, QtGui.QFont.Bold)
+            body_font = QtGui.QFont(UI_FONT_FAMILY, 10)
             card_w = min(380, max(250, int(w * 0.26)))
             pad = 15
             wrap_flags = QtCore.Qt.TextWordWrap | QtCore.Qt.TextWrapAnywhere
@@ -3537,24 +3555,6 @@ def make_qwendive_tray_icon(active: bool = False) -> QtGui.QIcon:
     return QtGui.QIcon(pm)
 
 
-def _apply_win11_dark_frame(hwnd: int, *, rounded: bool = True) -> None:
-    """Enable seamless Win11 immersive dark title bar / rounded frameless corners (safe no-op elsewhere)."""
-    if not IS_WIN or not hwnd:
-        return
-    try:
-        dwmapi = ctypes.windll.dwmapi
-        val_dark = ctypes.c_int(1)
-        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(val_dark), ctypes.sizeof(val_dark))
-        # Caption color #181818 in COLORREF (0x00BBGGRR)
-        cap_col = ctypes.c_int(0x00181818)
-        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(cap_col), ctypes.sizeof(cap_col))
-        if rounded:
-            corner = ctypes.c_int(2)  # DWMWCP_ROUND
-            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(corner), ctypes.sizeof(corner))
-    except Exception:
-        pass
-
-
 class _CodexTranscriptView(QtWidgets.QTextBrowser):
     """Codex-styled conversation & telemetry stream with QPlainTextEdit API compatibility."""
 
@@ -3565,7 +3565,7 @@ class _CodexTranscriptView(QtWidgets.QTextBrowser):
         self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(16)
         self.setStyleSheet(
-            "QTextBrowser { background: #141414; color: #ECECEC; border: none; selection-background-color: #263B70; }"
+            f"QTextBrowser {{ background: #141414; color: #ECECEC; border: none; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_BODY}px; selection-background-color: #263B70; }}"
             "QScrollBar:vertical { background: #141414; width: 7px; border-radius: 3px; }"
             "QScrollBar::handle:vertical { background: #2E2E2E; border-radius: 3px; min-height: 28px; }"
             "QScrollBar::handle:vertical:hover { background: #444444; }"
@@ -3601,28 +3601,28 @@ class _CodexTranscriptView(QtWidgets.QTextBrowser):
     def _append_styled_block(self, body: str, ts_str: str) -> None:
         role, content = self._classify(body)
         esc = html.escape(content).replace("\n", "<br/>")
-        ff = "'Segoe UI', 'Microsoft YaHei UI', sans-serif" if IS_WIN else ("'PingFang SC', -apple-system, sans-serif" if IS_MAC else "'Noto Sans CJK SC', sans-serif")
+        ff = f"'{UI_FONT_FAMILY}'"
         if role == "user":
             block = (
                 f"<table width='100%' cellspacing='0' cellpadding='0' style='margin: 8px 0 8px 0; font-family:{ff};'>"
                 "<tr><td width='24%'></td>"
                 "<td align='right'>"
                 "<table cellspacing='0' cellpadding='0' style='background:#263B70; border:1px solid #355091;'>"
-                f"<tr><td style='padding:9px 14px; color:#F3F4F6; font-family:{ff}; font-size:12.5px; line-height:1.48;'>{esc}</td></tr>"
+                f"<tr><td style='padding:9px 14px; color:#F3F4F6; font-family:{ff}; font-size:{FONT_BODY}px; line-height:1.5;'>{esc}</td></tr>"
                 "</table>"
                 "</td></tr></table>"
             )
         elif role == "assistant":
             block = (
                 f"<table width='100%' cellspacing='0' cellpadding='0' style='margin: 10px 0 6px 0; font-family:{ff};'>"
-                f"<tr><td style='color:#ECECEC; font-family:{ff}; font-size:12.5px; line-height:1.58; padding-right:12px;'>{esc}</td>"
-                f"<td align='right' valign='top' width='56' style='color:#6E6E73; font-family:{ff}; font-size:10.5px; white-space:nowrap;'>{html.escape(ts_str)}</td></tr>"
+                f"<tr><td style='color:#ECECEC; font-family:{ff}; font-size:{FONT_BODY}px; line-height:1.55; padding-right:12px;'>{esc}</td>"
+                f"<td align='right' valign='top' width='56' style='color:#6E6E73; font-family:{ff}; font-size:{FONT_CAPTION}px; white-space:nowrap;'>{html.escape(ts_str)}</td></tr>"
                 "</table>"
             )
         else:
             block = (
-                f"<div style='margin: 3px 0; color:#8E8E93; font-family:{ff}; font-size:11.5px; line-height:1.45;'>"
-                f"<span style='color:#5C5C62;'>▸ {html.escape(ts_str)}</span>&nbsp;&nbsp;{esc}"
+                f"<div style='margin: 3px 0; color:#8E8E93; font-family:{ff}; font-size:{FONT_UI}px; line-height:1.45;'>"
+                f"<span style='color:#5C5C62; font-size:{FONT_CAPTION}px;'>▸ {html.escape(ts_str)}</span>&nbsp;&nbsp;{esc}"
                 "</div>"
             )
         cursor = self.textCursor()
@@ -3785,8 +3785,6 @@ class _CodexTopStatusBar(QtWidgets.QFrame):
         super().mouseDoubleClickEvent(ev)
 
 
-_CODEX_FONT = '"Segoe UI", "Microsoft YaHei UI", sans-serif' if IS_WIN else ('"PingFang SC", sans-serif' if IS_MAC else '"Noto Sans CJK SC", sans-serif')
-
 _CODEX_CONSOLE_QSS = f"""
 QWidget#CodexWindow,
 QWidget#CodexWindow QWidget,
@@ -3795,7 +3793,7 @@ QWidget#CodexWindow QPushButton,
 QWidget#CodexWindow QLineEdit,
 QWidget#CodexWindow QTextBrowser,
 QWidget#CodexWindow QCheckBox {{
-    font-family: {_CODEX_FONT};
+    font-family: "{UI_FONT_FAMILY}";
 }}
 QWidget#CodexWindow {{
     background: #141414;
@@ -3812,7 +3810,7 @@ QFrame#CodexTopBar {{
 }}
 QLabel#TopBrandLbl {{
     color: #F3F4F6;
-    font-size: 13px;
+    font-size: {FONT_BODY}px;
     font-weight: 700;
     padding: 0 2px;
     background: transparent;
@@ -3823,7 +3821,7 @@ QLabel#TopMutedChip {{
     border: 1px solid #2C2C30;
     border-radius: 10px;
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: {FONT_CAPTION}px;
     font-weight: 600;
 }}
 QLabel#TopStateChip {{
@@ -3832,7 +3830,7 @@ QLabel#TopStateChip {{
     border: 1px solid #2C2C30;
     border-radius: 10px;
     padding: 2px 9px;
-    font-size: 11px;
+    font-size: {FONT_CAPTION}px;
     font-weight: 700;
 }}
 QPushButton#TopAdminOkChip {{
@@ -3841,7 +3839,7 @@ QPushButton#TopAdminOkChip {{
     border: 1px solid rgba(34, 197, 94, 65);
     border-radius: 10px;
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: {FONT_CAPTION}px;
     font-weight: 600;
 }}
 QPushButton#TopAdminWarnChip {{
@@ -3850,7 +3848,7 @@ QPushButton#TopAdminWarnChip {{
     border: 1px solid rgba(245, 158, 11, 75);
     border-radius: 10px;
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: {FONT_CAPTION}px;
     font-weight: 600;
 }}
 QPushButton#TopAdminWarnChip:hover {{
@@ -3862,7 +3860,7 @@ QPushButton#TopUpdateChip {{
     border: 1px solid rgba(16, 185, 129, 110);
     border-radius: 10px;
     padding: 2px 9px;
-    font-size: 11px;
+    font-size: {FONT_CAPTION}px;
     font-weight: 700;
 }}
 QPushButton#TopUpdateChip:hover {{
@@ -3874,7 +3872,7 @@ QPushButton#TopLangBtn {{
     border: 1px solid #2E2E32;
     border-radius: 8px;
     padding: 2px 9px;
-    font-size: 11px;
+    font-size: {FONT_CAPTION}px;
     font-weight: 600;
 }}
 QPushButton#TopLangBtn:hover {{
@@ -3887,7 +3885,7 @@ QPushButton#TopIconBtn {{
     color: #9A9AA0;
     border: none;
     border-radius: 6px;
-    font-size: 13px;
+    font-size: {FONT_BODY}px;
 }}
 QPushButton#TopIconBtn:hover {{
     background: #262628;
@@ -3898,7 +3896,7 @@ QPushButton#WinCtrlBtn {{
     color: #A1A1AA;
     border: none;
     border-radius: 5px;
-    font-size: 12px;
+    font-size: {FONT_UI}px;
 }}
 QPushButton#WinCtrlBtn:hover {{
     background: #2A2A2D;
@@ -3909,7 +3907,7 @@ QPushButton#WinCloseBtn {{
     color: #A1A1AA;
     border: none;
     border-radius: 5px;
-    font-size: 12px;
+    font-size: {FONT_UI}px;
 }}
 QPushButton#WinCloseBtn:hover {{
     background: #C42B1C;
@@ -3922,7 +3920,7 @@ QFrame#CodexSidebar {{
 }}
 QLabel#SideSectionLbl {{
     color: #6E6E73;
-    font-size: 10.5px;
+    font-size: {FONT_CAPTION}px;
     font-weight: 700;
     padding: 8px 10px 3px 10px;
     background: transparent;
@@ -3934,7 +3932,7 @@ QPushButton#SideNavBtn {{
     border-radius: 8px;
     padding: 7px 10px;
     text-align: left;
-    font-size: 12px;
+    font-size: {FONT_UI}px;
     font-weight: 500;
 }}
 QPushButton#SideNavBtn:hover {{
@@ -3948,7 +3946,7 @@ QPushButton#SidePrimaryBtn {{
     border-radius: 9px;
     padding: 7px 11px;
     text-align: left;
-    font-size: 12px;
+    font-size: {FONT_UI}px;
     font-weight: 700;
 }}
 QPushButton#SidePrimaryBtn:hover {{
@@ -3961,7 +3959,7 @@ QPushButton#SideActiveBtn {{
     border-radius: 9px;
     padding: 7px 11px;
     text-align: left;
-    font-size: 12px;
+    font-size: {FONT_UI}px;
     font-weight: 600;
 }}
 QPushButton#SideActiveBtn:hover {{
@@ -3972,10 +3970,10 @@ QPushButton#SideDangerBtn {{
     color: #A1A1AA;
     border: none;
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 7px 10px;
     text-align: left;
-    font-size: 11.5px;
-    font-weight: 600;
+    font-size: {FONT_UI}px;
+    font-weight: 500;
 }}
 QPushButton#SideDangerBtn:hover {{
     background: rgba(239, 68, 68, 34);
@@ -4001,7 +3999,7 @@ QLineEdit#ComposerInput {{
     color: #ECECEC;
     border: none;
     padding: 4px 4px;
-    font-size: 13px;
+    font-size: {FONT_BODY}px;
 }}
 QPushButton#ComposerGhostBtn {{
     background: transparent;
@@ -4009,7 +4007,7 @@ QPushButton#ComposerGhostBtn {{
     border: none;
     border-radius: 8px;
     padding: 4px 8px;
-    font-size: 12px;
+    font-size: {FONT_UI}px;
     font-weight: 600;
 }}
 QPushButton#ComposerGhostBtn:hover {{
@@ -4022,7 +4020,7 @@ QPushButton#SafetyChipBtn {{
     border: none;
     border-radius: 8px;
     padding: 4px 8px;
-    font-size: 12px;
+    font-size: {FONT_UI}px;
     font-weight: 600;
 }}
 QPushButton#SafetyChipBtn:hover {{
@@ -4033,7 +4031,7 @@ QPushButton#ComposerCircleBtn {{
     color: #141414;
     border: none;
     border-radius: 15px;
-    font-size: 13px;
+    font-size: {FONT_BODY}px;
     font-weight: 800;
 }}
 QPushButton#ComposerCircleBtn:hover {{
@@ -4041,7 +4039,7 @@ QPushButton#ComposerCircleBtn:hover {{
 }}
 QCheckBox {{
     color: #A1A1AA;
-    font-size: 11px;
+    font-size: {FONT_CAPTION}px;
     spacing: 6px;
 }}
 """
@@ -4119,7 +4117,9 @@ class QwenDiveConsole(QtWidgets.QWidget):
         side_lay.setSpacing(4)
 
         self.hdr_lbl = QtWidgets.QLabel(tr("console.header"))
-        self.hdr_lbl.setStyleSheet("color:#F3F4F6; font-size:12.5px; font-weight:700; padding: 2px 6px 6px 6px; background:transparent;")
+        self.hdr_lbl.setStyleSheet(
+            f"color:#F3F4F6; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_BODY}px; font-weight:700; padding: 2px 6px 6px 6px; background:transparent;"
+        )
         self.hdr_lbl.setWordWrap(True)
         side_lay.addWidget(self.hdr_lbl)
 
@@ -4172,7 +4172,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.sub_info = QtWidgets.QLabel("SenseVoice-int8 · CAM++ · UIA · Memory")
         self.sub_info.setWordWrap(True)
         self.sub_info.setStyleSheet(
-            "color:#8E8E93; font-size:11px; line-height:1.4; background:#141416; "
+            f"color:#8E8E93; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; background:#141416; "
             "border:1px solid #242428; border-radius:8px; padding:7px 8px;"
         )
         side_lay.addWidget(self.sub_info)
@@ -4221,9 +4221,13 @@ class QwenDiveConsole(QtWidgets.QWidget):
         sh_lay.setContentsMargins(18, 0, 14, 0)
         sh_lay.setSpacing(8)
         self._session_title = QtWidgets.QLabel(tr("console.bar_session"))
-        self._session_title.setStyleSheet("color:#ECECEC; font-size:13px; font-weight:600; background:transparent;")
+        self._session_title.setStyleSheet(
+            f"color:#ECECEC; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_BODY}px; font-weight:600; background:transparent;"
+        )
         self.badge = QtWidgets.QLabel(tr("console.badge_standby"))
-        self.badge.setStyleSheet("color:#8E8E93; font-size:11.5px; font-weight:500; background:transparent;")
+        self.badge.setStyleSheet(
+            f"color:#8E8E93; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:500; background:transparent;"
+        )
         self.btn_clear_log = QtWidgets.QPushButton(tr("console.btn_clear_log"))
         self.btn_clear_log.setObjectName("ComposerGhostBtn")
         self.btn_clear_log.setCursor(QtCore.Qt.PointingHandCursor)
@@ -4247,7 +4251,9 @@ class QwenDiveConsole(QtWidgets.QWidget):
         sp_lay = QtWidgets.QHBoxLayout(self._status_pill_frame)
         sp_lay.setContentsMargins(14, 4, 14, 4)
         self._status_pill_lbl = QtWidgets.QLabel(tr("console.status_pill_standby"))
-        self._status_pill_lbl.setStyleSheet("color:#B0B0B6; font-size:11.5px; font-weight:500; background:transparent;")
+        self._status_pill_lbl.setStyleSheet(
+            f"color:#B0B0B6; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:500; background:transparent;"
+        )
         sp_lay.addWidget(self._status_pill_lbl)
         pill_wrap.addWidget(self._status_pill_frame)
         pill_wrap.addStretch(1)
@@ -4290,7 +4296,9 @@ class QwenDiveConsole(QtWidgets.QWidget):
         comp_bar.addStretch(1)
 
         self._comp_meta = QtWidgets.QLabel("⚡ QwenDive · 0/8")
-        self._comp_meta.setStyleSheet("color:#8E8E93; font-size:11.5px; font-weight:500; background:transparent; padding-right:4px;")
+        self._comp_meta.setStyleSheet(
+            f"color:#8E8E93; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:500; background:transparent; padding-right:4px;"
+        )
         comp_bar.addWidget(self._comp_meta)
 
         self.btn_comp_cta = QtWidgets.QPushButton("▶")
@@ -4348,19 +4356,19 @@ class QwenDiveConsole(QtWidgets.QWidget):
         if has_txt:
             self.btn_comp_cta.setText("↑")
             self.btn_comp_cta.setStyleSheet(
-                "QPushButton { background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-size:14px; font-weight:800; }"
+                f"QPushButton {{ background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_BODY}px; font-weight:800; }}"
                 "QPushButton:hover { background:#FFFFFF; }"
             )
         elif self._active_ui:
             self.btn_comp_cta.setText("■")
             self.btn_comp_cta.setStyleSheet(
-                "QPushButton { background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-size:11px; font-weight:800; }"
+                f"QPushButton {{ background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:800; }}"
                 "QPushButton:hover { background:#FFFFFF; }"
             )
         else:
             self.btn_comp_cta.setText("▶")
             self.btn_comp_cta.setStyleSheet(
-                "QPushButton { background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-size:11px; font-weight:800; }"
+                f"QPushButton {{ background:#F5F5F5; color:#141414; border:none; border-radius:15px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:800; }}"
                 "QPushButton:hover { background:#FFFFFF; }"
             )
 
@@ -4439,26 +4447,34 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._active_ui = bool(active)
         if active:
             self.badge.setText(tr("console.badge_active"))
-            self.badge.setStyleSheet("color:#4ADE80; font-size:11.5px; font-weight:600; background:transparent;")
+            self.badge.setStyleSheet(
+                f"color:#4ADE80; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:600; background:transparent;"
+            )
             self.top_bar.pill_state.setText(f"● {tr('console.bar_active')}")
             self.top_bar.pill_state.setStyleSheet(
-                "background:rgba(34,197,94,28); color:#4ADE80; border:1px solid rgba(34,197,94,80); "
-                "border-radius:10px; padding:2px 9px; font-size:11px; font-weight:700;"
+                f"background:rgba(34,197,94,28); color:#4ADE80; border:1px solid rgba(34,197,94,80); "
+                f"border-radius:10px; padding:2px 9px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:700;"
             )
             self._status_pill_lbl.setText(tr("console.status_pill_active"))
-            self._status_pill_lbl.setStyleSheet("color:#E4E4E7; font-size:11.5px; font-weight:600; background:transparent;")
+            self._status_pill_lbl.setStyleSheet(
+                f"color:#E4E4E7; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:600; background:transparent;"
+            )
             self.btn_toggle.setText(tr("console.btn_sleep"))
             self.btn_toggle.setObjectName("SideActiveBtn")
         else:
             self.badge.setText(tr("console.badge_standby"))
-            self.badge.setStyleSheet("color:#8E8E93; font-size:11.5px; font-weight:500; background:transparent;")
+            self.badge.setStyleSheet(
+                f"color:#8E8E93; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:500; background:transparent;"
+            )
             self.top_bar.pill_state.setText(f"● {tr('console.bar_standby')}")
             self.top_bar.pill_state.setStyleSheet(
-                "background:#202022; color:#9A9AA0; border:1px solid #2C2C30; "
-                "border-radius:10px; padding:2px 9px; font-size:11px; font-weight:700;"
+                f"background:#202022; color:#9A9AA0; border:1px solid #2C2C30; "
+                f"border-radius:10px; padding:2px 9px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:700;"
             )
             self._status_pill_lbl.setText(tr("console.status_pill_standby"))
-            self._status_pill_lbl.setStyleSheet("color:#9A9AA0; font-size:11.5px; font-weight:500; background:transparent;")
+            self._status_pill_lbl.setStyleSheet(
+                f"color:#9A9AA0; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:500; background:transparent;"
+            )
             self.btn_toggle.setText(tr("console.btn_wake"))
             self.btn_toggle.setObjectName("SidePrimaryBtn")
         self.btn_toggle.style().unpolish(self.btn_toggle)
@@ -4496,11 +4512,11 @@ class UpdateReadyBanner(QtWidgets.QFrame):
         self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
         self.setStyleSheet(
             "QFrame { background: rgba(24, 24, 26, 248); border: 1px solid #3A3A40; border-radius: 14px; }"
-            "QLabel { color: #ECECEC; font: 600 12.5px 'Microsoft YaHei UI'; border: none; background: transparent; }"
-            "QPushButton#UpdBtn { background: #F5F5F5; color: #141414; border: none; border-radius: 8px; padding: 5px 12px; font: 700 12px 'Microsoft YaHei UI'; }"
+            f"QLabel {{ color: #ECECEC; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_BODY}px; font-weight: 600; border: none; background: transparent; }}"
+            f"QPushButton#UpdBtn {{ background: #F5F5F5; color: #141414; border: none; border-radius: 8px; padding: 5px 12px; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; font-weight: 700; }}"
             "QPushButton#UpdBtn:hover { background: #FFFFFF; }"
             "QPushButton#UpdBtn:disabled { background: #3F3F46; color: #A1A1AA; }"
-            "QPushButton#LaterBtn { background: #262629; color: #D4D4D8; border: 1px solid #34343A; border-radius: 8px; padding: 5px 9px; font: 600 11.5px 'Microsoft YaHei UI'; }"
+            f"QPushButton#LaterBtn {{ background: #262629; color: #D4D4D8; border: 1px solid #34343A; border-radius: 8px; padding: 5px 9px; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; font-weight: 600; }}"
             "QPushButton#LaterBtn:hover { background: #323237; }"
         )
         lay = QtWidgets.QHBoxLayout(self)
@@ -4607,7 +4623,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
         self.status_lbl = QtWidgets.QLabel(tr("head.listening"))
         self.status_lbl.setStyleSheet(
-            "color: #F8FAFC; font: 600 12.5px 'Microsoft YaHei UI'; border: none; background: transparent;"
+            f"color: #F8FAFC; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_BODY}px; font-weight: 600; border: none; background: transparent;"
         )
         self.status_lbl.setMaximumWidth(260)
         pl.addWidget(self.status_lbl)
@@ -4620,18 +4636,24 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.approval_bar = QtWidgets.QFrame()
         self.approval_bar.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
         self.approval_bar.setStyleSheet(
-            "QFrame { background: rgba(14, 14, 20, 240); border: 1px solid rgba(245, 158, 11, 190); border-radius: 14px; }"
+            "QFrame { background: rgba(24, 24, 26, 244); border: 1px solid rgba(229, 152, 56, 190); border-radius: 14px; }"
         )
         al = QtWidgets.QHBoxLayout(self.approval_bar)
         al.setContentsMargins(12, 4, 8, 4)
         al.setSpacing(8)
         self.approval_lbl = QtWidgets.QLabel(tr("head.approval_title"))
-        self.approval_lbl.setStyleSheet("color: #FDE68A; font: 600 12px 'Microsoft YaHei UI'; border: none;")
+        self.approval_lbl.setStyleSheet(
+            f"color: #FDE68A; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; font-weight: 600; border: none;"
+        )
         self.btn_approve = QtWidgets.QPushButton(tr("head.approve"))
-        self.btn_approve.setStyleSheet("background:#22C55E; color:#052E16; font:bold 11.5px 'Microsoft YaHei UI'; border-radius:9px; padding:3px 10px; border:none;")
+        self.btn_approve.setStyleSheet(
+            f"background:#F5F5F5; color:#141414; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:700; border-radius:9px; padding:3px 10px; border:none;"
+        )
         self.btn_approve.clicked.connect(lambda: self._decide(True))
         self.btn_reject = QtWidgets.QPushButton(tr("head.reject"))
-        self.btn_reject.setStyleSheet("background:#334155; color:#F8FAFC; font:bold 11.5px 'Microsoft YaHei UI'; border-radius:9px; padding:3px 10px; border:none;")
+        self.btn_reject.setStyleSheet(
+            f"background:#2C2C30; color:#ECECEC; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:600; border-radius:9px; padding:3px 10px; border:none;"
+        )
         self.btn_reject.clicked.connect(lambda: self._decide(False))
         al.addWidget(self.approval_lbl)
         al.addWidget(self.btn_approve)
@@ -4642,16 +4664,20 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.update_bar = QtWidgets.QFrame()
         self.update_bar.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
         self.update_bar.setStyleSheet(
-            "QFrame { background: rgba(6, 40, 30, 240); border: 1px solid rgba(16, 185, 129, 210); border-radius: 13px; }"
+            "QFrame { background: rgba(24, 24, 26, 244); border: 1px solid rgba(52, 211, 153, 180); border-radius: 13px; }"
         )
         ul = QtWidgets.QHBoxLayout(self.update_bar)
         ul.setContentsMargins(10, 3, 7, 3)
         ul.setSpacing(7)
         self.update_bar_lbl = QtWidgets.QLabel(tr("upd.ready_short"))
-        self.update_bar_lbl.setStyleSheet("color: #A7F3D0; font: 600 11.5px 'Microsoft YaHei UI'; border: none;")
+        self.update_bar_lbl.setStyleSheet(
+            f"color: #A7F3D0; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; font-weight: 600; border: none;"
+        )
         self.btn_head_update = QtWidgets.QPushButton(tr("upd.btn_head"))
         self.btn_head_update.setCursor(QtCore.Qt.PointingHandCursor)
-        self.btn_head_update.setStyleSheet("background:#10B981; color:#052E16; font:bold 11px 'Microsoft YaHei UI'; border-radius:8px; padding:2px 9px; border:none;")
+        self.btn_head_update.setStyleSheet(
+            f"background:#F5F5F5; color:#141414; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:700; border-radius:8px; padding:2px 9px; border:none;"
+        )
         self.btn_head_update.clicked.connect(self._apply_pending_update)
         ul.addWidget(self.update_bar_lbl)
         ul.addWidget(self.btn_head_update)
@@ -4813,7 +4839,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.tray.setToolTip(tr("tray.tip_standby"))
         tmenu = QtWidgets.QMenu()
         tmenu.setStyleSheet(
-            "QMenu { background: #18181A; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 10px; padding: 5px; font: 12px 'Microsoft YaHei UI'; }"
+            f"QMenu {{ background: #18181A; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 10px; padding: 5px; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; }}"
             "QMenu::item { padding: 6px 14px; border-radius: 6px; }"
             "QMenu::item:selected { background: #26262B; }"
             "QMenu::separator { height: 1px; background: #2A2A2F; margin: 4px 8px; }"
@@ -5262,7 +5288,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
     def _show_context_menu(self, gpos: QtCore.QPoint):
         menu = QtWidgets.QMenu(self)
         menu.setStyleSheet(
-            "QMenu { background: #18181A; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 10px; padding: 5px; font: 12px 'Microsoft YaHei UI'; }"
+            f"QMenu {{ background: #18181A; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 10px; padding: 5px; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; }}"
             "QMenu::item { padding: 6px 14px; border-radius: 6px; }"
             "QMenu::item:selected { background: #26262B; }"
             "QMenu::separator { height: 1px; background: #2A2A2F; margin: 4px 8px; }"
@@ -5469,6 +5495,7 @@ def main() -> None:
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling, True)
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps, True)
     app = QtWidgets.QApplication(sys.argv)
+    apply_app_font(app)
     app.setWindowIcon(make_qwendive_tray_icon(active=False))
     app.setQuitOnLastWindowClosed(False)
 

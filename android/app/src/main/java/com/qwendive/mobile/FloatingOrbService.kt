@@ -142,17 +142,19 @@ class FloatingOrbService : Service(), GatewayEventSink {
         }
 
         lblStatus = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             text = "● ${I18n.tr(this@FloatingOrbService, "pill.standby")}"
             setTextColor(Color.parseColor("#ECECEC"))
-            textSize = 13f
+            textSize = UiTokens.SIZE_UI
             maxLines = 1
             setPadding(4, 0, 14, 0)
         }
         topRow.addView(lblStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         btnMic = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             text = "🎤"
-            textSize = 13f
+            textSize = UiTokens.SIZE_UI
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
             setTextColor(Color.parseColor("#ECECEC"))
             setPadding(0, 0, 0, 0)
@@ -161,8 +163,9 @@ class FloatingOrbService : Service(), GatewayEventSink {
         topRow.addView(btnMic, LinearLayout.LayoutParams(96, 84).apply { marginEnd = 8 })
 
         val btnTypeToggle = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             text = "⌨"
-            textSize = 14f
+            textSize = UiTokens.SIZE_BODY
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
             setTextColor(Color.parseColor("#ECECEC"))
             setPadding(0, 0, 0, 0)
@@ -175,8 +178,9 @@ class FloatingOrbService : Service(), GatewayEventSink {
         topRow.addView(btnTypeToggle, LinearLayout.LayoutParams(96, 84).apply { marginEnd = 8 })
 
         btnStop = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             text = "■"
-            textSize = 12f
+            textSize = UiTokens.SIZE_UI
             setBackgroundResource(R.drawable.bg_btn_primary_white)
             setTextColor(Color.parseColor("#141414"))
             setPadding(0, 0, 0, 0)
@@ -195,15 +199,18 @@ class FloatingOrbService : Service(), GatewayEventSink {
             setPadding(0, 12, 0, 0)
         }
         edQuickCmd = EditText(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             hint = I18n.tr(this@FloatingOrbService, "hint.quick_cmd")
             setTextColor(Color.parseColor("#F5F5F5"))
             setHintTextColor(Color.parseColor("#8E8E93"))
             setBackgroundResource(R.drawable.bg_input_dark)
             setPadding(24, 14, 24, 14)
-            textSize = 13f
+            textSize = UiTokens.SIZE_BODY
         }
         val btnSend = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             text = "↑"
+            textSize = UiTokens.SIZE_BODY
             setBackgroundResource(R.drawable.bg_btn_primary_white)
             setTextColor(Color.parseColor("#141414"))
             setOnClickListener {
@@ -228,10 +235,13 @@ class FloatingOrbService : Service(), GatewayEventSink {
             setPadding(0, 12, 0, 0)
         }
         lblApproval = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#E59838"))
-            textSize = 12f
+            textSize = UiTokens.SIZE_UI
         }
         val btnAppOk = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
             text = I18n.tr(this@FloatingOrbService, "pill.approve")
             setBackgroundResource(R.drawable.bg_btn_primary_white)
             setTextColor(Color.parseColor("#141414"))
@@ -241,6 +251,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
             }
         }
         val btnAppNo = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
             text = I18n.tr(this@FloatingOrbService, "pill.reject")
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
             setTextColor(Color.parseColor("#ECECEC"))
@@ -261,11 +273,14 @@ class FloatingOrbService : Service(), GatewayEventSink {
             setPadding(0, 12, 0, 0)
         }
         lblTakeover = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#ECECEC"))
-            textSize = 12.5f
+            textSize = UiTokens.SIZE_UI
         }
         val toBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val btnResume = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
             text = I18n.tr(this@FloatingOrbService, "pill.resume")
             setBackgroundResource(R.drawable.bg_btn_primary_white)
             setTextColor(Color.parseColor("#141414"))
@@ -275,6 +290,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
             }
         }
         val btnCancelTo = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_UI
             text = I18n.tr(this@FloatingOrbService, "pill.cancel")
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
             setTextColor(Color.parseColor("#ECECEC"))
