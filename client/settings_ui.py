@@ -47,31 +47,51 @@ _FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else ("PingFang S
 _DIALOG_QSS = f"""
 QDialog, QWidget {{
     font-family: "{_FONT_FAMILY}";
-    font-size: 13px;
+    font-size: 12px;
 }}
 QDialog {{
     background: #0B0F19;
     color: #E2E8F0;
 }}
+QScrollArea {{
+    background: transparent;
+    border: none;
+}}
+QScrollBar:vertical {{
+    background: #0B1220;
+    width: 8px;
+    border-radius: 4px;
+}}
+QScrollBar::handle:vertical {{
+    background: #334155;
+    border-radius: 4px;
+    min-height: 24px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: #475569;
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
 QLabel {{
     color: #E2E8F0;
 }}
 QLabel#TitleLbl {{
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
     color: #38BDF8;
 }}
 QLabel#SubLbl {{
-    font-size: 11.5px;
+    font-size: 11px;
     color: #94A3B8;
 }}
 QLabel#HintLbl {{
-    font-size: 11px;
+    font-size: 10.5px;
     color: #64748B;
 }}
 QTabWidget::pane {{
     border: 1px solid #1E293B;
-    border-radius: 10px;
+    border-radius: 9px;
     background: #111827;
     top: -1px;
 }}
@@ -80,9 +100,9 @@ QTabBar::tab {{
     color: #94A3B8;
     border: 1px solid #1E293B;
     border-bottom: none;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
-    padding: 7px 16px;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    padding: 5px 13px;
     margin-right: 4px;
     font-weight: 600;
 }}
@@ -94,23 +114,23 @@ QTabBar::tab:selected {{
 QGroupBox {{
     border: 1px solid #1E293B;
     border-radius: 8px;
-    margin-top: 10px;
-    padding: 12px 12px 10px 12px;
+    margin-top: 8px;
+    padding: 9px 10px 8px 10px;
     font-weight: 700;
     color: #CBD5E1;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin;
     left: 10px;
-    padding: 0 6px;
+    padding: 0 5px;
 }}
 QLineEdit, QComboBox, QSpinBox {{
     background: #0B1220;
     color: #F8FAFC;
     border: 1px solid #334155;
-    border-radius: 7px;
-    padding: 6px 9px;
-    min-height: 20px;
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-height: 18px;
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
     border-color: #38BDF8;
@@ -122,13 +142,13 @@ QComboBox QAbstractItemView {{
     border: 1px solid #334155;
 }}
 QCheckBox {{
-    spacing: 8px;
+    spacing: 7px;
     color: #E2E8F0;
     font-weight: 600;
 }}
 QCheckBox::indicator {{
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
     border-radius: 4px;
     border: 1px solid #475569;
     background: #0B1220;
@@ -141,8 +161,8 @@ QPushButton {{
     background: #1E293B;
     color: #F8FAFC;
     border: 1px solid #334155;
-    border-radius: 8px;
-    padding: 7px 13px;
+    border-radius: 7px;
+    padding: 5px 11px;
     font-weight: 600;
 }}
 QPushButton:hover {{
@@ -156,7 +176,7 @@ QPushButton#PrimaryBtn {{
     background: #0284C7;
     border: none;
     color: #FFFFFF;
-    padding: 7px 18px;
+    padding: 5px 16px;
 }}
 QPushButton#PrimaryBtn:hover {{
     background: #0369A1;
@@ -164,8 +184,8 @@ QPushButton#PrimaryBtn:hover {{
 QPushButton#PresetBtn {{
     background: #0F172A;
     border: 1px solid #334155;
-    border-radius: 9px;
-    padding: 8px 10px;
+    border-radius: 8px;
+    padding: 6px 8px;
     text-align: left;
 }}
 QPushButton#PresetBtn:checked {{
@@ -213,12 +233,38 @@ class SettingsDialog(QtWidgets.QDialog):
         self.changed_keys: set[str] = set()
 
         self.setWindowTitle("QwenDive (千跃) · 可视化配置中心")
-        self.resize(780, 660)
-        self.setMinimumWidth(720)
+        self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowMaximizeButtonHint)
+        self.setSizeGripEnabled(True)
         self.setStyleSheet(_DIALOG_QSS)
 
         self._build_ui()
+        self._fit_to_screen()
         self.load_from_disk()
+
+    def _fit_to_screen(self) -> None:
+        """Clamp initial & minimum size to screen availableGeometry so footer buttons NEVER hide below taskbar."""
+        screen = QtWidgets.QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = min(730, max(500, int(avail.width() * 0.88)))
+            target_h = min(610, max(380, int(avail.height() * 0.86)))
+            self.setMinimumSize(min(500, target_w), min(360, target_h))
+            self.resize(target_w, target_h)
+            x = avail.x() + max(0, (avail.width() - target_w) // 2)
+            y = avail.y() + max(0, (avail.height() - target_h) // 2)
+            self.move(x, y)
+        else:
+            self.setMinimumSize(500, 380)
+            self.resize(720, 600)
+
+    def _wrap_scroll(self, content: QtWidgets.QWidget) -> QtWidgets.QScrollArea:
+        sc = QtWidgets.QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+        sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        sc.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        sc.setWidget(content)
+        return sc
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -254,10 +300,10 @@ class SettingsDialog(QtWidgets.QDialog):
         hdr.addLayout(title_col, 1)
         root.addLayout(hdr)
 
-        # Tabs
+        # Tabs (each wrapped in QScrollArea so dialog freely resizes on 125%/150%/175%/200% Windows scaling!)
         self.tabs = QtWidgets.QTabWidget()
-        self.tabs.addTab(self._build_connection_tab(), "🔌 连接与模型（常用）")
-        self.tabs.addTab(self._build_behavior_tab(), "⚡ 推理与高级参数")
+        self.tabs.addTab(self._wrap_scroll(self._build_connection_tab()), "🔌 连接与模型（常用）")
+        self.tabs.addTab(self._wrap_scroll(self._build_behavior_tab()), "⚡ 推理与高级参数")
         root.addWidget(self.tabs, 1)
 
         # Diagnostic / validation / probe banner
@@ -703,7 +749,17 @@ class SettingsDialog(QtWidgets.QDialog):
 
 
 def main() -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            pass
+    if hasattr(QtCore.Qt, "HighDpiScaleFactorRoundingPolicy"):
+        QtWidgets.QApplication.setHighDpiScaleFactorRoundingPolicy(
+            QtCore.Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling, True)
+    QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps, True)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     dlg = SettingsDialog()
     dlg.exec_()

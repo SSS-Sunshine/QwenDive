@@ -84,7 +84,7 @@ class _InviteRecord:
     created_at: float = 0.0
     expires_at: float = 0.0
     max_sessions: int = 2
-    max_lanes: int = 4
+    max_lanes: int = 8
     rpm_limit: int = 30
     daily_quota: int = 300
     note: str = ""
@@ -119,7 +119,7 @@ class _InviteRecord:
             created_at=float(d.get("created_at") or 0.0),
             expires_at=float(d.get("expires_at") or 0.0),
             max_sessions=max(1, min(16, int(d.get("max_sessions", 2)))),
-            max_lanes=max(1, min(8, int(d.get("max_lanes", 4)))),
+            max_lanes=max(1, min(8, int(d.get("max_lanes", 8)))),
             rpm_limit=max(0, min(600, int(d.get("rpm_limit", 30)))),
             daily_quota=max(0, min(100000, int(d.get("daily_quota", 300)))),
             note=str(d.get("note") or "")[:120],

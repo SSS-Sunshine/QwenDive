@@ -1,6 +1,7 @@
 <h1 align="center"><img src="assets/hero.svg" width="100%" alt="QwenDive · 千跃"></h1>
 
 <p align="center">
+  <a href="https://github.com/SSS-Sunshine/QwenDive/releases"><img src="https://img.shields.io/github/downloads/SSS-Sunshine/QwenDive/total?style=flat-square&label=Downloads&color=0284C7" height="24" alt="Total Downloads"></a>
   <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8"><img src="assets/model-weights.svg" height="24" alt="Hugging Face · Qwen4-35B-A3B-FP8"></a>
   <a href="https://www.bilibili.com/video/BV19vSJz9ERh"><img src="assets/bilibili.svg" height="24" alt="Bilibili Demo"></a>
   <img src="assets/lang-en-active.svg" height="24" alt="English">
@@ -25,10 +26,10 @@
 
 ## Free Beta Trial & Community Group (Zero-Setup Installers)
 
-Want to try **QwenDive** without installing Python or renting a GPU? Download the pre-packaged installer from [**GitHub Releases (`v0.5.0`)**](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) (bundles an isolated Python 3.11 runtime, on-device SenseVoice/Silero ONNX models, and FFmpeg) and paste any **public rotating trial code** below on first launch — or click **⚙️ Advanced Settings** to use your own Alibaba Cloud DashScope / OpenAI-compatible API key.
+Want to try **QwenDive** without installing Python or renting a GPU? Download the pre-packaged installer from [**GitHub Releases (Latest)**](https://github.com/SSS-Sunshine/QwenDive/releases/latest) (bundles an isolated Python 3.11 runtime, on-device SenseVoice/Silero ONNX models, FFmpeg, 8-thread fast install & built-in auto-updater) and paste any **public rotating trial code** below on first launch — or click **⚙️ Advanced Settings** to use your own Alibaba Cloud DashScope / OpenAI-compatible API key.
 
-- **Windows 10/11 (x64)**: Download `QwenDive-Beta-Setup-Win64.exe` (single-file wizard, no admin UAC required) or portable `QwenDive-Beta-Win64.zip` (unzip & run `QwenDive.exe`).
-- **Ubuntu (x64, X11)**: Download `qwendive-beta_0.5.0_amd64.deb` (`sudo apt install ./qwendive-beta_0.5.0_amd64.deb`).
+- **Windows 10/11 (x64)**: Download `QwenDive-Beta-Setup-v*-Win64.exe` (8-thread turbo single-file wizard, no admin UAC required, auto-updates on future releases).
+- **Ubuntu (x64, X11)**: Download `qwendive-beta_*_amd64.deb` (`sudo apt install ./qwendive-beta_*_amd64.deb`).
 - **macOS 14+ (Apple Silicon)**: See the Releases page and [macOS guide](macos/qt/README.md) (standalone `.dmg` builder in `scripts/build_beta_macos.sh`).
 
 ### 🎫 Public Rotating Trial Codes (Valid until `2027-01-13`, Unlimited Usage)

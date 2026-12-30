@@ -1,6 +1,7 @@
 <h1 align="center"><img src="assets/hero.svg" width="100%" alt="QwenDive · 千跃"></h1>
 
 <p align="center">
+  <a href="https://github.com/SSS-Sunshine/QwenDive/releases"><img src="https://img.shields.io/github/downloads/SSS-Sunshine/QwenDive/total?style=flat-square&label=%E6%80%BB%E4%B8%8B%E8%BD%BD%E9%87%8F&color=0284C7" height="24" alt="总下载量"></a>
   <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8"><img src="assets/model-weights.svg" height="24" alt="Hugging Face · Qwen4-35B-A3B-FP8"></a>
   <a href="https://www.bilibili.com/video/BV19vSJz9ERh"><img src="assets/bilibili.svg" height="24" alt="哔哩哔哩测试视频"></a>
   <a href="README.md"><img src="assets/lang-en.svg" height="24" alt="English"></a>
@@ -25,9 +26,9 @@
 
 ## 免费试用与开源交流群（下载即用）
 
-想零配置直接体验 **QwenDive (千跃)**？前往 [**GitHub Releases (`v0.5.0`)**](https://github.com/SSS-Sunshine/QwenDive/releases/tag/v0.5.0) 下载对应系统安装包（免装 Python、内置端侧语音识别模型与 FFmpeg），首次打开粘贴下方任意一个**公开定期体验码**即可直连官方托管的 `Qwen4-35B-A3B` 体验服（也可以点击弹窗左下角「⚙️ 高级配置」切换为你自己的阿里百炼 API Key 或本地服务器）。
+想零配置直接体验 **QwenDive (千跃)**？前往 [**GitHub Releases (最新版)**](https://github.com/SSS-Sunshine/QwenDive/releases/latest) 下载对应系统安装包（免装 Python、内置端侧语音识别模型、FFmpeg、8 线程极速安装与每分钟自动更新检测），首次打开粘贴下方任意一个**公开定期体验码**即可直连官方托管的 `Qwen4-35B-A3B` 体验服（也可以点击弹窗左下角「⚙️ 高级配置」切换为你自己的阿里百炼 API Key 或本地服务器）。
 
-- **Windows 10/11 (x64)**：下载 `QwenDive-Beta-Setup-Win64.exe` 双击一路下一步安装（免管理员权限），或下载便携版 `QwenDive-Beta-Win64.zip` 解压双击 `QwenDive.exe`。
+- **Windows 10/11 (x64)**：下载 `QwenDive-Beta-Setup-v*-Win64.exe` 双击一路下一步安装（8 线程极速安装，免管理员权限，后续自动更新）。
 - **Ubuntu (x64, X11)**：下载 `qwendive-beta_0.5.0_amd64.deb` 执行 `sudo apt install ./qwendive-beta_0.5.0_amd64.deb`。
 - **macOS 14+ (Apple Silicon)**：详见 Releases 页面与 [macOS 客户端说明](macos/qt/README_zh.md)（支持通过 `scripts/build_beta_macos.sh` 构建独立 `.dmg`）。
 

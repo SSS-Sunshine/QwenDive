@@ -842,7 +842,7 @@ def build_beta_package(
     ffmpeg_path: str = "",
     include_models: bool = True,
     include_ffmpeg: bool = True,
-    max_lanes: int = 4,
+    max_lanes: int = 8,
     py_ver: str = DEFAULT_PY_VER,
     pip_index_url: str = "",
     fmt: str = "exe",
@@ -881,9 +881,11 @@ def build_beta_package(
         print("[Warn] 未在本机找到 ffmpeg.exe，将构建不含 ffmpeg 的精简包（体验者首次可安装 Gyan.FFmpeg）。", flush=True)
 
     suffix = f"-{label}" if label else ""
-    folder_name = f"QwenDive-Beta-Win64{suffix}"
+    ver_tag = f"v{app_version.lstrip('vV')}" if app_version else ""
+    ver_part = f"-{ver_tag}" if ver_tag else ""
+    folder_name = f"QwenDive-Beta{ver_part}-Win64{suffix}"
     out_zip = output_zip or (ROOT / "dist" / f"{folder_name}.zip")
-    out_exe = output_exe or (ROOT / "dist" / f"QwenDive-Beta-Setup-Win64{suffix}.exe")
+    out_exe = output_exe or (ROOT / "dist" / f"QwenDive-Beta-Setup{ver_part}-Win64{suffix}.exe")
     icon_path = ROOT / "assets" / "qwendive.ico"
     if not icon_path.is_file():
         icon_path = None
@@ -943,7 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ffmpeg-path", default="", help="Explicit path to ffmpeg.exe to bundle")
     ap.add_argument("--no-models", action="store_true", help="Skip bundling ONNX edge models")
     ap.add_argument("--no-ffmpeg", action="store_true", help="Skip bundling ffmpeg.exe")
-    ap.add_argument("--max-lanes", type=int, default=4, help="Default max parallel lanes in packaged .env (default 4)")
+    ap.add_argument("--max-lanes", type=int, default=8, help="Default max parallel lanes in packaged .env (default 8)")
     ap.add_argument("--python-version", default=DEFAULT_PY_VER, help=f"Embeddable Python version (default {DEFAULT_PY_VER})")
     ap.add_argument("--pip-index-url", default="", help="Optional PyPI mirror URL (e.g. Tsinghua/Aliyun)")
     ap.add_argument("--output", default="", help="Explicit output ZIP path")

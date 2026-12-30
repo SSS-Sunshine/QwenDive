@@ -39,19 +39,19 @@ _FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else ("PingFang S
 _ONBOARD_QSS = f"""
 QDialog, QWidget {{
     font-family: "{_FONT_FAMILY}";
-    font-size: 13px;
+    font-size: 12px;
 }}
 QDialog {{
     background: #0B0F19;
     color: #E2E8F0;
 }}
 QLabel#HeroTitle {{
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 700;
     color: #38BDF8;
 }}
 QLabel#SubText {{
-    font-size: 12px;
+    font-size: 11.5px;
     color: #94A3B8;
 }}
 QLineEdit {{
@@ -141,10 +141,20 @@ class BetaInviteDialog(QtWidgets.QDialog):
         self._verify_thread: _VerifyThread | None = None
 
         self.setWindowTitle("QwenDive (千跃) · 尝鲜体验激活")
-        self.resize(540, 360)
-        self.setMinimumWidth(500)
+        self.setSizeGripEnabled(True)
         self.setStyleSheet(_ONBOARD_QSS)
         self._build_ui()
+        screen = QtWidgets.QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            tw = min(520, max(420, int(avail.width() * 0.86)))
+            th = min(350, max(280, int(avail.height() * 0.82)))
+            self.setMinimumSize(min(420, tw), min(280, th))
+            self.resize(tw, th)
+            self.move(avail.x() + max(0, (avail.width() - tw) // 2), avail.y() + max(0, (avail.height() - th) // 2))
+        else:
+            self.setMinimumSize(420, 290)
+            self.resize(520, 350)
         self._check_server_health()
 
     def showEvent(self, event) -> None:
