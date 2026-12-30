@@ -310,5 +310,52 @@ class DeveloperMediaAndAutoUpdaterTests(unittest.TestCase):
                 gw._telemetry._conn = old_conn
 
 
+class ContinuousLongHorizonTests(unittest.IsolatedAsyncioTestCase):
+    async def test_continuous_gameplay_runs_past_10_steps_without_stopping(self) -> None:
+        from unittest.mock import AsyncMock
+
+        gw = importlib.import_module("server.gateway")
+        self.assertTrue(gw.is_continuous_goal("你自己开一把玩一下，随便怎么玩都行"))
+        self.assertTrue(gw.is_continuous_goal("一直玩下去不用停"))
+        self.assertEqual(gw.resolve_turn_max_steps("一直玩下去不用停"), 0)
+        self.assertGreaterEqual(gw.resolve_turn_max_steps("打开记事本写一段话"), 40)
+
+        sess = gw.NativeSkydiveSession(AsyncMock(), None, None)
+        sess.turn_id = 1
+        step_counter = {"n": 0}
+
+        async def _fake_frame(**kw):
+            return f"frame-{step_counter['n']}", {"foreground_title": "SlayTheSpire2.exe", "uia": []}
+
+        sess.request_fresh_frame = _fake_frame
+        sess.execute_batch_on_client = AsyncMock(return_value={"ok": True, "win_ctx": {"foreground_title": "SlayTheSpire2.exe", "uia": []}})
+        sess.speak = AsyncMock()
+
+        async def _fake_plan(**kwargs):
+            step_counter["n"] += 1
+            n = step_counter["n"]
+            # Verify prompt no longer cramps model with `/10`
+            self.assertEqual(kwargs["addressee_ctx"]["max_steps"], 0)
+            self.assertTrue(kwargs["addressee_ctx"]["continuous_mode"])
+            return (
+                {
+                    "addressed": True,
+                    "done": n >= 15,
+                    "sensitive": False,
+                    "speak": "这一局打完了" if n >= 15 else "",
+                    "actions": [{"act": "drag", "x": 300 + n, "y": 850, "x2": 700, "y2": 500, "duration_ms": 380}],
+                },
+                5.0,
+                "plan",
+            )
+
+        with patch.object(gw, "_plan_skydive_windows_batch", side_effect=_fake_plan):
+            await sess.run_turn(1, "一直玩下去不用停", force_addressed=True)
+
+        self.assertEqual(step_counter["n"], 15)
+        self.assertEqual(sess.execute_batch_on_client.await_count, 15)
+        sess.speak.assert_awaited_once_with(1, "这一局打完了")
+
+
 if __name__ == "__main__":
     unittest.main()

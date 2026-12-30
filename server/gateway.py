@@ -154,8 +154,10 @@ SELF_VERIFY_ENABLED = os.environ.get("QWENDIVE_SELF_VERIFY", "1") == "1"
 REASONING_EFFORT = resolve_reasoning_effort_config("none")
 COMPLEX_REASONING_EFFORT = resolve_complex_reasoning_effort("low")
 THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
+DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
+CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.4.0")
+app = FastAPI(title="QwenDive-Gateway", version="5.6.1")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -447,6 +449,25 @@ COMPOUND_GOAL_HINTS = (
 
 def _is_compound_goal(text: str) -> bool:
     return any(k in text for k in COMPOUND_GOAL_HINTS)
+
+
+_CONTINUOUS_GOAL_RE = re.compile(
+    r"一直玩|继续玩|随便玩|玩几关|玩一下|开一把|开一局|打一把|打完这[局把关]|不用停|不要停|别停|"
+    r"自己玩|自行玩|自动玩|自动刷|持续执行|一直执行|keep\s+playing|don'?t\s+stop|play\s+autonomously",
+    re.I,
+)
+
+
+def is_continuous_goal(text: str) -> bool:
+    """True when the user asks QwenDive to run/play continuously until done or manually stopped."""
+    return bool(_CONTINUOUS_GOAL_RE.search(text or ""))
+
+
+def resolve_turn_max_steps(user_text: str) -> int:
+    """Return max steps for this turn (0 = unlimited, guarded by visual stagnation breaker + user stop)."""
+    if is_continuous_goal(user_text):
+        return CONTINUOUS_MAX_STEPS
+    return DEFAULT_MAX_STEPS
 
 PLAN_MODE_KEYWORDS = (
     "后台", "整理", "分析", "查日志", "跑测试", "pytest", "git", "脚本", "代码", "文件", "目录", "排查",
@@ -852,14 +873,24 @@ async def _plan_skydive_windows_batch(
     else:
         sys_prompt = SKYDIVE_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_SYSTEM_CONTROL
     step_num = int(actx.get("step", 1))
+    max_steps = int(actx.get("max_steps", DEFAULT_MAX_STEPS))
+    continuous_mode = bool(actx.get("continuous_mode", False))
+    step_label = f"{step_num}/UNLIMITED" if max_steps <= 0 else f"{step_num}/{max_steps}"
     stuck_hint = str(actx.get("stuck_hint", ""))
     ledger_plan = actx.get("goal_plan") or []
     ledger_done = actx.get("goal_completed") or []
     live_steer = actx.get("live_steering") or []
     shared_ctx_block = str(actx.get("shared_context") or "").strip()
     win_skill = build_windows_skill_hint(win_ctx, user_text)
+    cont_hint = (
+        "CONTINUOUS_AUTONOMOUS_MODE: 用户希望你持续自主游玩/执行，无固定步数上限；"
+        "请放开手脚连贯推进每一回合（每批可合并 2~4 个流畅动作），仅在整局结束或用户叫停时设 done=true。\n"
+        if continuous_mode
+        else ""
+    )
     user_prompt = (
-        f"STEP:{step_num}/10 MODE:{track} SCREEN:{sw}x{sh} FG:{fg} UIPI_BLOCKED:{str(bool(win_ctx.get('uipi_blocked'))).lower()} CALL_APP:{str(call_app).lower()} USER_DREW_INK:{str(drew_ink).lower()}\n"
+        f"STEP:{step_label} MODE:{track} SCREEN:{sw}x{sh} FG:{fg} UIPI_BLOCKED:{str(bool(win_ctx.get('uipi_blocked'))).lower()} CALL_APP:{str(call_app).lower()} USER_DREW_INK:{str(drew_ink).lower()}\n"
+        f"{cont_hint}"
         f"WINS:{json.dumps(open_wins, ensure_ascii=False)}\n"
         f"UIA_CONTROLS:{uia_str}\n"
         f"DESKTOP_SCOPE:{actx.get('desktop_scope','none')}\n"
@@ -997,10 +1028,12 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.0",
+            "version": "5.6.1",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
+            "default_max_steps": DEFAULT_MAX_STEPS,
+            "continuous_max_steps": CONTINUOUS_MAX_STEPS,
             "telemetry_enabled": _telemetry.enabled,
             "telemetry_save_media": bool(_telemetry.enabled and _telemetry.save_media),
             "reasoning_effort": REASONING_EFFORT,
@@ -1605,7 +1638,7 @@ class NativeSkydiveSession:
         lane_id: str = "A0",
         override_ctx: dict[str, Any] | None = None,
     ) -> None:
-        """Autonomous long-horizon loop (up to 12 steps) with post-action fresh-frame sync, UIA, callouts & stuck recovery."""
+        """Autonomous long-horizon loop (progress-aware, unlimited in continuous mode; guarded by stagnation breaker & user stop)."""
         self.history = []
         self.current_utt_id = utt_id
         app, tail = parse_launch_goal(user_text)
@@ -1631,12 +1664,19 @@ class NativeSkydiveSession:
         recoverable_retries = 0
         prev_frame_fp = b""
         stagnant_steps = 0
+        continuous_mode = is_continuous_goal(user_text)
+        max_steps = resolve_turn_max_steps(user_text)
+        stagnant_limit = 6 if continuous_mode else 5
         if force_addressed:
             await self.send_json({"type": "state", "state": "acting", "caption": f"正在处理：{user_text}"})
 
-        for step in range(1, 11):
+        step = 0
+        finished_normally = False
+        while max_steps == 0 or step < max_steps:
+            step += 1
             if turn_id != self.turn_id:
                 return
+            self.last_activity_ts = time.perf_counter()
             t_f0 = time.perf_counter()
             text_only_mode = os.environ.get("QWENDIVE_TEXT_ONLY_MODEL", "0") == "1"
             if step == 1 and app and force_addressed and not override_frame_b64 and not self.annotate_only:
@@ -1663,7 +1703,7 @@ class NativeSkydiveSession:
             cur_frame_fp = _frame_fingerprint(frame_b64) if frame_b64 else b""
             if step >= 2 and cur_frame_fp and prev_frame_fp and _frames_stagnant(prev_frame_fp, cur_frame_fp):
                 stagnant_steps += 1
-                if stagnant_steps >= 5:
+                if stagnant_steps >= stagnant_limit:
                     self._log_telemetry(
                         "step_limit_stop",
                         turn_id=turn_id,
@@ -1679,7 +1719,7 @@ class NativeSkydiveSession:
                     await self.send_json({"type": "quality_event", "outcome": "unverified"})
                     await self.speak(turn_id, "连续几步画面没有变化，我先停一下，你可以直接告诉我改点哪里或怎么拖动。")
                     return
-                if stagnant_steps >= 2 and not stuck_hint:
+                if stagnant_steps >= (3 if continuous_mode else 2) and not stuck_hint:
                     stuck_hint = (
                         f"STUCK_NO_VISUAL_CHANGE: 连续 {stagnant_steps} 步画面几乎无变化！"
                         "如果当前是卡牌/滑块/画布/游戏且单击无效，请立即改用 drag(x,y,x2,y2,duration_ms:380) 拖动操作，"
@@ -1704,6 +1744,8 @@ class NativeSkydiveSession:
                 scoped = bool(parse_request(task).current_view or launched or self.desktop.current() or search_fields(ctx))
             actx = {
                 "step": step,
+                "max_steps": max_steps,
+                "continuous_mode": continuous_mode,
                 "stuck_hint": stuck_hint,
                 "live_steering": correction,
                 "desktop_scope": self.desktop.hint(scoped),
@@ -2023,6 +2065,8 @@ class NativeSkydiveSession:
                 self.history.append(
                     f"Step {step} ({progress_txt or track}): {[a.get('label') or a.get('act') for a in exec_actions]} -> ok={res.get('ok')} fg={new_fg[:24]} ({res.get('detail', '')})"
                 )
+                if len(self.history) > 24:
+                    self.history = self.history[-20:]
                 self.shared_ctx.record_assistant(
                     lane_id,
                     "actuator",
@@ -2048,7 +2092,7 @@ class NativeSkydiveSession:
                     if (
                         (res.get("recoverable") or res.get("miss_kind") == "click_text_not_found")
                         and recoverable_retries < 2
-                        and step < 9
+                        and (max_steps == 0 or step < max_steps - 1)
                     ):
                         recoverable_retries += 1
                         done = False
@@ -2075,7 +2119,7 @@ class NativeSkydiveSession:
                 # on file-save goals (or whenever Save did not pop up a Save-As dialog on a named save goal!).
                 hit_high_risk = any(is_high_risk_transition_action(a) for a in exec_actions)
                 hit_save_trigger = any(is_save_trigger_action(a) for a in exec_actions)
-                if hit_high_risk and step < 10:
+                if hit_high_risk and (max_steps == 0 or step < max_steps):
                     if hit_save_trigger and expected_artifact and not _FILE_DIALOG_TITLE_RE.search(new_fg):
                         done = False
                         speak_txt = ""
@@ -2134,7 +2178,7 @@ class NativeSkydiveSession:
                             )
                             if not speak_txt:
                                 speak_txt = f"已保存并确认 {expected_artifact['filename']} 已落盘。"
-                        elif artifact_verify_retries < 2 and step < 9:
+                        elif artifact_verify_retries < 2 and (max_steps == 0 or step < max_steps - 1):
                             artifact_verify_retries += 1
                             done = False
                             speak_txt = ""
@@ -2195,7 +2239,7 @@ class NativeSkydiveSession:
                         )
                         if v_ok:
                             verified_this_turn = True
-                        elif self_verify_retries < 1 and step < 9:
+                        elif self_verify_retries < 1 and (max_steps == 0 or step < max_steps - 1):
                             self_verify_retries += 1
                             done = False
                             speak_txt = ""
@@ -2233,13 +2277,15 @@ class NativeSkydiveSession:
                     self.last_ai_said = speak_txt
                     await self.speak(turn_id, speak_txt)
                     replied = True
+                finished_normally = True
                 break
             # Snappier cadence for dynamic / game / zero-UIA visual interactions
             await asyncio.sleep(0.08 if (len(ctx.get("uia") or []) == 0 and stagnant_steps == 0) else 0.16)
-        else:
-            self._log_telemetry("step_limit_stop", turn_id=turn_id, step=10, track="plan", asr_text=user_text, done=False, exec_ok=False, exec_error="超过最大步数暂停")
+
+        if not finished_normally:
+            self._log_telemetry("step_limit_stop", turn_id=turn_id, step=step, track="plan", asr_text=user_text, done=False, exec_ok=False, exec_error=f"达到上限 {max_steps} 步暂停")
             await self.send_json({"type": "quality_event", "outcome": "unverified"})
-            await self.speak(turn_id, "步骤有点多，我先停一下，你可以直接告诉我接下来做什么。")
+            await self.speak(turn_id, f"已连续执行 {step} 步，我先停一下，你可以说「继续」让我接着做。")
             return
 
         if turn_id == self.turn_id and not replied:
@@ -3066,7 +3112,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.6.0",
+            "version": "5.6.1",
             "active_sessions": len(_native_sessions),
             "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,

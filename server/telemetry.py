@@ -65,6 +65,12 @@ _VALID_SHORT_CMDS = {
 }
 
 
+_CONTINUOUS_PLAY_RE = re.compile(
+    r"一直玩|继续玩|随便玩|玩几关|开一把|开一局|不用停|不要停|别停|自己玩|自动玩|keep\s+playing",
+    re.I,
+)
+
+
 def detect_pain_points(ev: dict[str, Any]) -> tuple[list[str], int, str]:
     """Run real-time rule-based pain-point detection (<0.1 ms) on a single telemetry event."""
     tags: list[str] = []
@@ -117,8 +123,8 @@ def detect_pain_points(ev: dict[str, Any]) -> tuple[list[str], int, str]:
         tags.append("self_verify_fail")
         reasons.append(f"自检未通过: {sv_msg[:80]}" if sv_msg else "视觉自检未确认生效")
 
-    # 5. Multi-step spin loop or zero-UIA blind clicking
-    if etype == "turn_step":
+    # 5. Multi-step spin loop or zero-UIA blind clicking (skip false alarms on intentional continuous play)
+    if etype == "turn_step" and not _CONTINUOUS_PLAY_RE.search(text):
         if step >= 5 and done is False:
             tags.append("step_spin_loop")
             reasons.append(f"单轮已连续空转第 {step} 步仍未完成")
