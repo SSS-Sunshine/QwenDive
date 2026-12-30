@@ -46,3 +46,9 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Android / Gradle build artifacts
+.gradle/
+local.properties
+*.apk
+*.aab
