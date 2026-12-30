@@ -27,6 +27,7 @@ if __package__:
         save_env_file,
         validate_settings,
     )
+    from .i18n import get_lang, subscribe_lang, toggle_lang, tr, unsubscribe_lang
 else:
     from env_config import (
         DEFAULT_ENV_PATH,
@@ -41,6 +42,7 @@ else:
         save_env_file,
         validate_settings,
     )
+    from i18n import get_lang, subscribe_lang, toggle_lang, tr, unsubscribe_lang
 
 _FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else ("PingFang SC" if sys.platform == "darwin" else "Noto Sans CJK SC")
 
@@ -241,6 +243,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setStyleSheet(_DIALOG_QSS)
 
         self._build_ui()
+        subscribe_lang(self._on_lang_changed)
+        self.apply_language()
         self._fit_to_screen()
         self.load_from_disk()
 
@@ -280,9 +284,56 @@ class SettingsDialog(QtWidgets.QDialog):
                 pass
 
     def closeEvent(self, event) -> None:
+        unsubscribe_lang(self._on_lang_changed)
         if self._probe_thread is not None and self._probe_thread.isRunning():
             self._probe_thread.wait(800)
         super().closeEvent(event)
+
+    def _on_lang_changed(self, _lang: str) -> None:
+        self.apply_language()
+
+    def apply_language(self) -> None:
+        self.setWindowTitle(tr("set.win_title"))
+        self._title_lbl.setText(tr("set.title"))
+        self._sub_lbl.setText(tr("set.sub", path=self.env_path))
+        self.btn_lang.setText(tr("lang.toggle"))
+        self.btn_lang.setToolTip(tr("lang.toggle_tip"))
+        self.tabs.setTabText(0, tr("set.tab_conn"))
+        self.tabs.setTabText(1, tr("set.tab_adv"))
+        self.btn_probe.setText(tr("set.btn_probe"))
+        self.btn_reload.setText(tr("set.btn_reload"))
+        self.btn_cancel.setText(tr("set.btn_cancel"))
+        self.btn_save.setText(tr("set.btn_save"))
+        self._preset_box.setTitle(tr("set.grp_preset"))
+        self._preset_buttons["dashscope"].setText(tr("set.preset_dash"))
+        self._preset_buttons["openai"].setText(tr("set.preset_openai"))
+        self._preset_buttons["remote_gpu"].setText(tr("set.preset_remote"))
+        self._gw_box.setTitle(tr("set.grp_gw"))
+        self._lbl_server.setText(tr("set.lbl_server"))
+        self._lbl_token.setText(tr("set.lbl_token"))
+        self._btn_gen_tok.setText(tr("set.btn_gen_tok"))
+        self._llm_box.setTitle(tr("set.grp_llm"))
+        self._lbl_vlm_url.setText(tr("set.lbl_vlm_url"))
+        self._lbl_model.setText(tr("set.lbl_model"))
+        self._lbl_api_key.setText(tr("set.lbl_api_key"))
+        self._lbl_api_style.setText(tr("set.lbl_api_style"))
+        self._think_box.setTitle(tr("set.grp_think"))
+        self._lbl_effort.setText(tr("set.lbl_effort"))
+        self._lbl_complex.setText(tr("set.lbl_complex"))
+        self._lbl_think_tok.setText(tr("set.lbl_think_tok"))
+        self.chk_self_verify.setText(tr("set.chk_sv"))
+        self._perf_box.setTitle(tr("set.grp_perf"))
+        self._lbl_lanes.setText(tr("set.lbl_lanes"))
+        self.sp_max_lanes.setSuffix(tr("set.lanes_suffix"))
+        self.chk_cpu_gateway.setText(tr("set.chk_cpu_gw"))
+        self._lbl_mdir.setText(tr("set.lbl_mdir"))
+        self._btn_browse.setText(tr("set.btn_browse"))
+        self._btn_clear_mdir.setText(tr("set.btn_default"))
+        self._dev_box.setTitle(tr("set.grp_dev"))
+        self.chk_dev_mode.setText(tr("set.chk_dev"))
+        self.chk_dev_media.setText(tr("set.chk_media"))
+        self.chk_show_intro.setText(tr("set.chk_intro"))
+        self.chk_auto_update.setText(tr("set.chk_upd"))
 
     def _build_ui(self) -> None:
         root = QtWidgets.QVBoxLayout(self)
@@ -293,16 +344,19 @@ class SettingsDialog(QtWidgets.QDialog):
         hdr = QtWidgets.QHBoxLayout()
         title_col = QtWidgets.QVBoxLayout()
         title_col.setSpacing(2)
-        title = QtWidgets.QLabel("⚙️ QwenDive 可视化配置中心")
-        title.setObjectName("TitleLbl")
-        sub = QtWidgets.QLabel(
-            f"配置文件：{self.env_path}（保存前自动校验格式，保留原有注释与其他自定义项）"
-        )
-        sub.setObjectName("SubLbl")
-        sub.setWordWrap(True)
-        title_col.addWidget(title)
-        title_col.addWidget(sub)
+        self._title_lbl = QtWidgets.QLabel(tr("set.title"))
+        self._title_lbl.setObjectName("TitleLbl")
+        self._sub_lbl = QtWidgets.QLabel(tr("set.sub", path=self.env_path))
+        self._sub_lbl.setObjectName("SubLbl")
+        self._sub_lbl.setWordWrap(True)
+        title_col.addWidget(self._title_lbl)
+        title_col.addWidget(self._sub_lbl)
         hdr.addLayout(title_col, 1)
+        self.btn_lang = QtWidgets.QPushButton(tr("lang.toggle"))
+        self.btn_lang.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_lang.setToolTip(tr("lang.toggle_tip"))
+        self.btn_lang.clicked.connect(lambda: toggle_lang(persist=True, env_path=self.env_path))
+        hdr.addWidget(self.btn_lang, 0, QtCore.Qt.AlignTop)
         root.addLayout(hdr)
 
         # Tabs (each wrapped in QScrollArea so dialog freely resizes on 125%/150%/175%/200% Windows scaling!)
@@ -356,8 +410,8 @@ class SettingsDialog(QtWidgets.QDialog):
         lay.setSpacing(10)
 
         # Preset switcher
-        preset_box = QtWidgets.QGroupBox("1. 一键选择使用模式（自动填充推荐模板）")
-        p_lay = QtWidgets.QHBoxLayout(preset_box)
+        self._preset_box = QtWidgets.QGroupBox("1. 一键选择使用模式（自动填充推荐模板）")
+        p_lay = QtWidgets.QHBoxLayout(self._preset_box)
         p_lay.setSpacing(8)
         self._preset_group = QtWidgets.QButtonGroup(self)
         self._preset_group.setExclusive(True)
@@ -376,17 +430,18 @@ class SettingsDialog(QtWidgets.QDialog):
             self._preset_group.addButton(btn)
             self._preset_buttons[key] = btn
             p_lay.addWidget(btn, 1)
-        lay.addWidget(preset_box)
+        lay.addWidget(self._preset_box)
 
         # Gateway settings
-        gw_box = QtWidgets.QGroupBox("2. 客户端与网关连接")
-        gw_form = QtWidgets.QFormLayout(gw_box)
+        self._gw_box = QtWidgets.QGroupBox("2. 客户端与网关连接")
+        gw_form = QtWidgets.QFormLayout(self._gw_box)
         gw_form.setSpacing(8)
         gw_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
 
         self.ed_server = QtWidgets.QLineEdit()
         self.ed_server.setPlaceholderText("例如：ws://127.0.0.1:8151/ws/skydive-native")
-        gw_form.addRow("网关地址：", self.ed_server)
+        self._lbl_server = QtWidgets.QLabel("网关地址：")
+        gw_form.addRow(self._lbl_server, self.ed_server)
 
         srv_hint = QtWidgets.QLabel("本机零显卡模式填 ws://127.0.0.1:8151/ws/skydive-native；连远端服务器填 wss://IP:8151/ws/skydive-native")
         srv_hint.setObjectName("HintLbl")
@@ -405,29 +460,32 @@ class SettingsDialog(QtWidgets.QDialog):
         self.btn_show_token.toggled.connect(
             lambda on: self.ed_token.setEchoMode(QtWidgets.QLineEdit.Normal if on else QtWidgets.QLineEdit.Password)
         )
-        btn_gen_tok = QtWidgets.QPushButton("🎲 随机生成")
-        btn_gen_tok.setToolTip("生成强随机共享密钥")
-        btn_gen_tok.clicked.connect(self._generate_token)
+        self._btn_gen_tok = QtWidgets.QPushButton("🎲 随机生成")
+        self._btn_gen_tok.setToolTip("生成强随机共享密钥")
+        self._btn_gen_tok.clicked.connect(self._generate_token)
         tok_row.addWidget(self.ed_token, 1)
         tok_row.addWidget(self.btn_show_token)
-        tok_row.addWidget(btn_gen_tok)
-        gw_form.addRow("共享密钥：", tok_row)
-        lay.addWidget(gw_box)
+        tok_row.addWidget(self._btn_gen_tok)
+        self._lbl_token = QtWidgets.QLabel("共享密钥：")
+        gw_form.addRow(self._lbl_token, tok_row)
+        lay.addWidget(self._gw_box)
 
         # LLM Backend settings
-        llm_box = QtWidgets.QGroupBox("3. 视觉大模型后端（本地 vLLM 或云端 API）")
-        llm_form = QtWidgets.QFormLayout(llm_box)
+        self._llm_box = QtWidgets.QGroupBox("3. 视觉大模型后端（本地 vLLM 或云端 API）")
+        llm_form = QtWidgets.QFormLayout(self._llm_box)
         llm_form.setSpacing(8)
         llm_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
 
         self.ed_vlm_url = QtWidgets.QLineEdit()
         self.ed_vlm_url.setPlaceholderText("例如：https://dashscope.aliyuncs.com/compatible-mode/v1")
-        llm_form.addRow("模型接口 URL：", self.ed_vlm_url)
+        self._lbl_vlm_url = QtWidgets.QLabel("模型接口 URL：")
+        llm_form.addRow(self._lbl_vlm_url, self.ed_vlm_url)
 
         self.cb_model = QtWidgets.QComboBox()
         self.cb_model.setEditable(True)
         self.cb_model.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
-        llm_form.addRow("模型名称：", self.cb_model)
+        self._lbl_model = QtWidgets.QLabel("模型名称：")
+        llm_form.addRow(self._lbl_model, self.cb_model)
 
         key_row = QtWidgets.QHBoxLayout()
         key_row.setSpacing(6)
@@ -443,7 +501,8 @@ class SettingsDialog(QtWidgets.QDialog):
         )
         key_row.addWidget(self.ed_api_key, 1)
         key_row.addWidget(self.btn_show_key)
-        llm_form.addRow("云端 API Key：", key_row)
+        self._lbl_api_key = QtWidgets.QLabel("云端 API Key：")
+        llm_form.addRow(self._lbl_api_key, key_row)
 
         self.cb_api_style = QtWidgets.QComboBox()
         for code, label in (
@@ -453,8 +512,9 @@ class SettingsDialog(QtWidgets.QDialog):
             ("openai", "openai — 通用 OpenAI 兼容接口"),
         ):
             self.cb_api_style.addItem(label, code)
-        llm_form.addRow("API 协议方言：", self.cb_api_style)
-        lay.addWidget(llm_box)
+        self._lbl_api_style = QtWidgets.QLabel("API 协议方言：")
+        llm_form.addRow(self._lbl_api_style, self.cb_api_style)
+        lay.addWidget(self._llm_box)
         lay.addStretch(1)
         return page
 
@@ -465,8 +525,8 @@ class SettingsDialog(QtWidgets.QDialog):
         lay.setSpacing(10)
 
         # Reasoning & Reliability
-        think_box = QtWidgets.QGroupBox("1. 规划思考档位与可靠性（v0.3.1）")
-        tf = QtWidgets.QFormLayout(think_box)
+        self._think_box = QtWidgets.QGroupBox("1. 规划思考档位与可靠性")
+        tf = QtWidgets.QFormLayout(self._think_box)
         tf.setSpacing(9)
         tf.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
 
@@ -480,7 +540,8 @@ class SettingsDialog(QtWidgets.QDialog):
         ):
             self.cb_effort.addItem(label, code)
         self.cb_effort.currentIndexChanged.connect(self._sync_thinking_controls)
-        tf.addRow("推理思考档位：", self.cb_effort)
+        self._lbl_effort = QtWidgets.QLabel("推理思考档位：")
+        tf.addRow(self._lbl_effort, self.cb_effort)
 
         self.cb_complex_effort = QtWidgets.QComboBox()
         for code, label in (
@@ -489,29 +550,32 @@ class SettingsDialog(QtWidgets.QDialog):
             ("high", "high — 深度思考"),
         ):
             self.cb_complex_effort.addItem(label, code)
-        tf.addRow("auto 升档目标：", self.cb_complex_effort)
+        self._lbl_complex = QtWidgets.QLabel("auto 升档目标：")
+        tf.addRow(self._lbl_complex, self.cb_complex_effort)
 
         self.sp_thinking_tokens = QtWidgets.QSpinBox()
         self.sp_thinking_tokens.setRange(600, 4096)
         self.sp_thinking_tokens.setSingleStep(100)
         self.sp_thinking_tokens.setSuffix(" tokens")
-        tf.addRow("思考输出上限：", self.sp_thinking_tokens)
+        self._lbl_think_tok = QtWidgets.QLabel("思考输出上限：")
+        tf.addRow(self._lbl_think_tok, self.sp_thinking_tokens)
 
         self.chk_self_verify = QtWidgets.QCheckBox("开启操作后视觉自我验证（点偏或未生效时自动纠偏 1 次）")
         self.chk_self_verify.setToolTip("对应 QWENDIVE_SELF_VERIFY=1")
         tf.addRow(self.chk_self_verify)
-        lay.addWidget(think_box)
+        lay.addWidget(self._think_box)
 
         # Performance & Paths
-        perf_box = QtWidgets.QGroupBox("2. 并发性能与端侧语音模型目录")
-        pf = QtWidgets.QFormLayout(perf_box)
+        self._perf_box = QtWidgets.QGroupBox("2. 并发性能与端侧语音模型目录")
+        pf = QtWidgets.QFormLayout(self._perf_box)
         pf.setSpacing(9)
         pf.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
 
         self.sp_max_lanes = QtWidgets.QSpinBox()
         self.sp_max_lanes.setRange(1, 8)
         self.sp_max_lanes.setSuffix(" 路并行")
-        pf.addRow("最大并发通道：", self.sp_max_lanes)
+        self._lbl_lanes = QtWidgets.QLabel("最大并发通道：")
+        pf.addRow(self._lbl_lanes, self.sp_max_lanes)
 
         self.chk_cpu_gateway = QtWidgets.QCheckBox("0 显存 CPU 网关模式（语音识别与声纹全部留在端侧 CPU，推荐开启）")
         self.chk_cpu_gateway.setToolTip("对应 QWENDIVE_CPU_GATEWAY=1")
@@ -521,24 +585,25 @@ class SettingsDialog(QtWidgets.QDialog):
         mdir_row.setSpacing(6)
         self.ed_models_dir = QtWidgets.QLineEdit()
         self.ed_models_dir.setPlaceholderText("留空使用默认 ./client/models")
-        btn_browse = QtWidgets.QPushButton("📂 浏览…")
-        btn_browse.clicked.connect(self._browse_models_dir)
-        btn_clear_mdir = QtWidgets.QPushButton("默认")
-        btn_clear_mdir.clicked.connect(lambda: self.ed_models_dir.clear())
+        self._btn_browse = QtWidgets.QPushButton("📂 浏览…")
+        self._btn_browse.clicked.connect(self._browse_models_dir)
+        self._btn_clear_mdir = QtWidgets.QPushButton("默认")
+        self._btn_clear_mdir.clicked.connect(lambda: self.ed_models_dir.clear())
         mdir_row.addWidget(self.ed_models_dir, 1)
-        mdir_row.addWidget(btn_browse)
-        mdir_row.addWidget(btn_clear_mdir)
-        pf.addRow("端侧模型目录：", mdir_row)
+        mdir_row.addWidget(self._btn_browse)
+        mdir_row.addWidget(self._btn_clear_mdir)
+        self._lbl_mdir = QtWidgets.QLabel("端侧模型目录：")
+        pf.addRow(self._lbl_mdir, mdir_row)
 
         mdir_hint = QtWidgets.QLabel("存放本地 SenseVoice-int8 / Silero VAD / CAM++ ONNX 权重，未自定义时请留空。")
         mdir_hint.setObjectName("HintLbl")
         mdir_hint.setWordWrap(True)
         pf.addRow("", mdir_hint)
-        lay.addWidget(perf_box)
+        lay.addWidget(self._perf_box)
 
         # Developer Options, Screen Intro Toggle & Auto-Updater
-        dev_box = QtWidgets.QGroupBox("3. 开发者诊断、界面弹窗与自动更新")
-        df = QtWidgets.QVBoxLayout(dev_box)
+        self._dev_box = QtWidgets.QGroupBox("3. 开发者诊断、界面弹窗与自动更新")
+        df = QtWidgets.QVBoxLayout(self._dev_box)
         df.setSpacing(7)
 
         self.chk_dev_mode = QtWidgets.QCheckBox("开启开发者选项（默认开启，允许收集体验诊断信息）")
@@ -558,7 +623,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.chk_auto_update.setToolTip("对应 QWENDIVE_AUTO_UPDATE=1")
         df.addWidget(self.chk_auto_update)
 
-        lay.addWidget(dev_box)
+        lay.addWidget(self._dev_box)
         lay.addStretch(1)
         return page
 
@@ -692,6 +757,7 @@ class SettingsDialog(QtWidgets.QDialog):
             "QWENDIVE_DEV_CAPTURE_MEDIA": "1" if (self.chk_dev_mode.isChecked() and self.chk_dev_media.isChecked()) else "0",
             "QWENDIVE_SHOW_SCREEN_INTRO": "1" if self.chk_show_intro.isChecked() else "0",
             "QWENDIVE_AUTO_UPDATE": "1" if self.chk_auto_update.isChecked() else "0",
+            "QWENDIVE_LANG": get_lang(self.env_path),
         }
 
     def _run_probe(self) -> None:

@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("--user", required=True, help="Tester display label / username (e.g. alice)")
     p_create.add_argument("--user-id", default="", help="Optional stable user_id slug")
     p_create.add_argument("--days", type=float, default=7.0, help="Valid days (0 = never expires)")
-    p_create.add_argument("--max-sessions", type=int, default=2, help="Max concurrent client sessions")
+    p_create.add_argument("--max-sessions", type=int, default=8, help="Max concurrent client sessions (default 8)")
     p_create.add_argument("--max-lanes", type=int, default=8, help="Max parallel VLM lanes (1..8)")
     p_create.add_argument("--rpm", type=int, default=30, help="Max VLM requests per minute (0 = unlimited)")
     p_create.add_argument("--daily-quota", type=int, default=300, help="Max VLM requests per day (0 = unlimited)")
@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     p_batch.add_argument("--count", type=int, default=5, help="Number of invite codes to create")
     p_batch.add_argument("--start", type=int, default=1, help="Starting index")
     p_batch.add_argument("--days", type=float, default=7.0, help="Valid days (0 = never expires)")
-    p_batch.add_argument("--max-sessions", type=int, default=2)
+    p_batch.add_argument("--max-sessions", type=int, default=8)
     p_batch.add_argument("--max-lanes", type=int, default=8)
     p_batch.add_argument("--rpm", type=int, default=30)
     p_batch.add_argument("--daily-quota", type=int, default=300)
@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_unlim = sub.add_parser("unlimited", help="Set existing invite code(s) to unlimited quota/RPM/expiry")
     p_unlim.add_argument("targets", nargs="+", help="One or more labels, user_ids, or exact codes")
-    p_unlim.add_argument("--max-sessions", type=int, default=4, help="Concurrent devices allowed (default 4)")
+    p_unlim.add_argument("--max-sessions", type=int, default=8, help="Concurrent devices allowed (default 8)")
 
     args = ap.parse_args(argv)
     ac = AccessController(invite_file=Path(args.file))

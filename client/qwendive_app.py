@@ -93,6 +93,7 @@ from env_config import GATEWAY_ONLY_KEYS, needs_invite_onboarding, save_env_file
 from beta_onboarding import BetaInviteDialog
 from settings_ui import SettingsDialog
 from version import APP_VERSION
+from i18n import get_lang, subscribe_lang, toggle_lang, tr
 from auto_updater import AutoUpdateMonitor, apply_downloaded_update
 from stop_intent import is_stop_intent
 from memory_store import LocalMemoryStore
@@ -3029,9 +3030,12 @@ def make_qwendive_tray_icon(active: bool = False) -> QtGui.QIcon:
 class QwenDiveConsole(QtWidgets.QWidget):
     def __init__(self, on_toggle_active, on_enroll_vp, on_toggle_draw, on_recenter, on_quit, on_open_settings=None):
         super().__init__()
-        self.setWindowTitle("QwenDive (千跃) · 后台控制台")
+        self._active_ui = False
+        self._voice_reply_on = False
+        self._draw_hk = "⌥D" if IS_MAC else "Alt+D"
+        self.setWindowTitle(tr("console.win_title"))
         self.setWindowIcon(make_qwendive_tray_icon(False))
-        self.resize(520, 350)
+        self.resize(560, 360)
         self.setStyleSheet(
             "QWidget { background: #0B0F19; color: #E2E8F0; font-family: 'Microsoft YaHei UI'; }"
             "QPlainTextEdit { background: #111827; color: #CBD5E1; border: 1px solid #1E293B; border-radius: 8px; padding: 6px; font: 12px 'Consolas'; }"
@@ -3043,16 +3047,26 @@ class QwenDiveConsole(QtWidgets.QWidget):
         lay.setSpacing(8)
 
         top = QtWidgets.QHBoxLayout()
-        hdr = QtWidgets.QLabel("QwenDive (千跃) · 桌面助手")
-        hdr.setStyleSheet("font: 700 13.5px 'Microsoft YaHei UI'; color: #38BDF8;")
-        self.badge = QtWidgets.QLabel("● 待机中 (已关麦/已关屏)")
+        top.setSpacing(8)
+        self.hdr_lbl = QtWidgets.QLabel(tr("console.header"))
+        self.hdr_lbl.setStyleSheet("font: 700 13.5px 'Microsoft YaHei UI'; color: #38BDF8;")
+        self.badge = QtWidgets.QLabel(tr("console.badge_standby"))
         self.badge.setStyleSheet("font: 600 11.5px 'Microsoft YaHei UI'; color: #94A3B8;")
-        top.addWidget(hdr)
+        self.btn_lang = QtWidgets.QPushButton(tr("lang.toggle"))
+        self.btn_lang.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_lang.setToolTip(tr("lang.toggle_tip"))
+        self.btn_lang.setStyleSheet(
+            "QPushButton { background: #0F172A; color: #38BDF8; border: 1px solid #1E3A5F; border-radius: 7px; padding: 3px 9px; font: 700 11px 'Microsoft YaHei UI'; }"
+            "QPushButton:hover { background: #1E293B; border-color: #38BDF8; }"
+        )
+        self.btn_lang.clicked.connect(lambda: toggle_lang(persist=True))
+        top.addWidget(self.hdr_lbl)
         top.addStretch(1)
         top.addWidget(self.badge)
+        top.addWidget(self.btn_lang)
         lay.addLayout(top)
 
-        self.sub_info = QtWidgets.QLabel("端侧引擎：SenseVoice-int8 · CAM++ 声纹锁 · UIA 控件树 · 本地 SQLite 记忆")
+        self.sub_info = QtWidgets.QLabel("SenseVoice-int8 · CAM++ · UIA · SQLite Memory")
         self.sub_info.setStyleSheet("font: 11px 'Microsoft YaHei UI'; color: #64748B;")
         lay.addWidget(self.sub_info)
 
@@ -3062,57 +3076,82 @@ class QwenDiveConsole(QtWidgets.QWidget):
 
         if IS_MAC:
             self.command_box = QtWidgets.QLineEdit()
-            self.command_box.setPlaceholderText("唤醒后输入指令，按回车发送。可随时输入“停一下”或“不对，换成右边”。")
+            self.command_box.setPlaceholderText(tr("console.mac_placeholder"))
             self.command_box.setStyleSheet("QLineEdit { padding:9px; border:1px solid #334155; border-radius:8px; }")
             lay.addWidget(self.command_box)
             options = QtWidgets.QHBoxLayout()
-            self.text_only = QtWidgets.QCheckBox("仅文字输入（关麦）")
-            self.guide = QtWidgets.QCheckBox("仅画圈指路")
-            self.strict = QtWidgets.QCheckBox("每步确认")
+            self.text_only = QtWidgets.QCheckBox(tr("console.mac_text_only"))
+            self.guide = QtWidgets.QCheckBox(tr("console.mac_guide"))
+            self.strict = QtWidgets.QCheckBox(tr("console.mac_strict"))
             for option in (self.text_only, self.guide, self.strict):
                 options.addWidget(option)
             lay.addLayout(options)
 
         row = QtWidgets.QHBoxLayout()
-        self.btn_toggle = QtWidgets.QPushButton("🎙️ 唤醒 QwenDive")
+        self.btn_toggle = QtWidgets.QPushButton(tr("console.btn_wake"))
         self.btn_toggle.setStyleSheet("background:#0284C7; color:#FFFFFF; border:none; border-radius:8px; padding:6px 13px; font:600 12px 'Microsoft YaHei UI';")
         self.btn_toggle.clicked.connect(on_toggle_active)
 
-        self.btn_vp = QtWidgets.QPushButton("🔇 语音回复:关(默认)")
+        self.btn_vp = QtWidgets.QPushButton(tr("console.btn_tts_off"))
         self.btn_vp.clicked.connect(on_enroll_vp)
 
-        btn_draw = QtWidgets.QPushButton("✏️ 屏幕画笔 (⌥D)" if IS_MAC else "✏️ 屏幕画笔 (Alt+D)")
-        btn_draw.clicked.connect(on_toggle_draw)
+        self.btn_draw = QtWidgets.QPushButton(tr("console.btn_draw", hk=self._draw_hk))
+        self.btn_draw.clicked.connect(on_toggle_draw)
 
-        btn_center = QtWidgets.QPushButton("🎯 居中")
-        btn_center.clicked.connect(on_recenter)
+        self.btn_center = QtWidgets.QPushButton(tr("console.btn_center"))
+        self.btn_center.clicked.connect(on_recenter)
 
-        row_btns = [self.btn_toggle, self.btn_vp, btn_draw, btn_center]
+        row_btns = [self.btn_toggle, self.btn_vp, self.btn_draw, self.btn_center]
+        self.btn_settings: QtWidgets.QPushButton | None = None
         if on_open_settings is not None:
-            btn_settings = QtWidgets.QPushButton("⚙️ 配置")
-            btn_settings.setToolTip("打开可视化配置中心（无需手动编辑 .env）")
-            btn_settings.clicked.connect(on_open_settings)
-            row_btns.append(btn_settings)
+            self.btn_settings = QtWidgets.QPushButton(tr("console.btn_settings"))
+            self.btn_settings.setToolTip(tr("console.btn_settings_tip"))
+            self.btn_settings.clicked.connect(on_open_settings)
+            row_btns.append(self.btn_settings)
 
-        btn_quit = QtWidgets.QPushButton("✕ 退出")
-        btn_quit.setStyleSheet("background:#DC2626; color:#FFFFFF; border:none; border-radius:8px; padding:6px 12px; font:600 12px 'Microsoft YaHei UI';")
-        btn_quit.clicked.connect(on_quit)
-        row_btns.append(btn_quit)
+        self.btn_quit = QtWidgets.QPushButton(tr("console.btn_quit"))
+        self.btn_quit.setStyleSheet("background:#DC2626; color:#FFFFFF; border:none; border-radius:8px; padding:6px 12px; font:600 12px 'Microsoft YaHei UI';")
+        self.btn_quit.clicked.connect(on_quit)
+        row_btns.append(self.btn_quit)
 
         for b in row_btns:
             row.addWidget(b)
         lay.addLayout(row)
 
+    def apply_language(self) -> None:
+        self.setWindowTitle(tr("console.win_title"))
+        self.hdr_lbl.setText(tr("console.header"))
+        self.btn_lang.setText(tr("lang.toggle"))
+        self.btn_lang.setToolTip(tr("lang.toggle_tip"))
+        self.set_active_ui(self._active_ui)
+        self.btn_vp.setText(tr("console.btn_tts_on") if self._voice_reply_on else tr("console.btn_tts_off"))
+        self.btn_draw.setText(tr("console.btn_draw", hk=self._draw_hk))
+        self.btn_center.setText(tr("console.btn_center"))
+        if self.btn_settings is not None:
+            self.btn_settings.setText(tr("console.btn_settings"))
+            self.btn_settings.setToolTip(tr("console.btn_settings_tip"))
+        self.btn_quit.setText(tr("console.btn_quit"))
+        if IS_MAC:
+            self.command_box.setPlaceholderText(tr("console.mac_placeholder"))
+            self.text_only.setText(tr("console.mac_text_only"))
+            self.guide.setText(tr("console.mac_guide"))
+            self.strict.setText(tr("console.mac_strict"))
+
+    def set_voice_reply_ui(self, enabled: bool) -> None:
+        self._voice_reply_on = bool(enabled)
+        self.btn_vp.setText(tr("console.btn_tts_on") if self._voice_reply_on else tr("console.btn_tts_off"))
+
     def set_active_ui(self, active: bool):
+        self._active_ui = bool(active)
         if active:
-            self.badge.setText("● 已唤醒 (本地语音+2卡大脑)")
+            self.badge.setText(tr("console.badge_active"))
             self.badge.setStyleSheet("font: 600 11.5px 'Microsoft YaHei UI'; color: #34D399;")
-            self.btn_toggle.setText("💤 休眠关麦")
+            self.btn_toggle.setText(tr("console.btn_sleep"))
             self.btn_toggle.setStyleSheet("background:#475569; color:#FFFFFF; border:none; border-radius:8px; padding:6px 13px; font:600 12px 'Microsoft YaHei UI';")
         else:
-            self.badge.setText("● 待机中 (已关麦/已关屏)")
+            self.badge.setText(tr("console.badge_standby"))
             self.badge.setStyleSheet("font: 600 11.5px 'Microsoft YaHei UI'; color: #94A3B8;")
-            self.btn_toggle.setText("🎙️ 唤醒 QwenDive")
+            self.btn_toggle.setText(tr("console.btn_wake"))
             self.btn_toggle.setStyleSheet("background:#0284C7; color:#FFFFFF; border:none; border-radius:8px; padding:6px 13px; font:600 12px 'Microsoft YaHei UI';")
 
     def showEvent(self, ev):
@@ -3133,7 +3172,9 @@ class UpdateReadyBanner(QtWidgets.QFrame):
     def __init__(self, on_apply_update, parent=None):
         super().__init__(parent)
         self._on_apply = on_apply_update
-        self.setWindowTitle("QwenDive 更新就绪")
+        self._ver = ""
+        self._launching = False
+        self.setWindowTitle(tr("upd.win_title"))
         self.setWindowFlags(
             QtCore.Qt.FramelessWindowHint
             | QtCore.Qt.WindowStaysOnTopHint
@@ -3145,18 +3186,19 @@ class UpdateReadyBanner(QtWidgets.QFrame):
             "QLabel { color: #F8FAFC; font: 600 12.5px 'Microsoft YaHei UI'; border: none; background: transparent; }"
             "QPushButton#UpdBtn { background: #10B981; color: #052E16; border: none; border-radius: 8px; padding: 5px 12px; font: 700 12px 'Microsoft YaHei UI'; }"
             "QPushButton#UpdBtn:hover { background: #34D399; }"
+            "QPushButton#UpdBtn:disabled { background: #065F46; color: #A7F3D0; }"
             "QPushButton#LaterBtn { background: #1E293B; color: #CBD5E1; border: 1px solid #334155; border-radius: 8px; padding: 5px 9px; font: 600 11.5px 'Microsoft YaHei UI'; }"
             "QPushButton#LaterBtn:hover { background: #334155; }"
         )
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(14, 9, 10, 9)
         lay.setSpacing(10)
-        self.lbl = QtWidgets.QLabel("✨ 新版本已自动下载")
-        self.btn_go = QtWidgets.QPushButton("⬆️ 立即更新")
+        self.lbl = QtWidgets.QLabel(tr("upd.ready_short"))
+        self.btn_go = QtWidgets.QPushButton(tr("upd.btn_now"))
         self.btn_go.setObjectName("UpdBtn")
         self.btn_go.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_go.clicked.connect(self._on_apply)
-        self.btn_later = QtWidgets.QPushButton("稍后")
+        self.btn_later = QtWidgets.QPushButton(tr("upd.btn_later"))
         self.btn_later.setObjectName("LaterBtn")
         self.btn_later.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_later.clicked.connect(self.hide)
@@ -3164,8 +3206,32 @@ class UpdateReadyBanner(QtWidgets.QFrame):
         lay.addWidget(self.btn_go)
         lay.addWidget(self.btn_later)
 
+    def apply_language(self) -> None:
+        self.setWindowTitle(tr("upd.win_title"))
+        if self._ver:
+            self.lbl.setText(tr("upd.banner_ver", ver=self._ver))
+        else:
+            self.lbl.setText(tr("upd.ready_short"))
+        self.btn_go.setText(tr("upd.btn_launching") if self._launching else tr("upd.btn_now"))
+        self.btn_later.setText(tr("upd.btn_later"))
+        if self.isVisible():
+            self.adjustSize()
+
+    def set_launching(self, launching: bool) -> None:
+        self._launching = bool(launching)
+        self.btn_go.setEnabled(not launching)
+        self.btn_later.setEnabled(not launching)
+        self.btn_go.setText(tr("upd.btn_launching") if launching else tr("upd.btn_now"))
+        self.adjustSize()
+
     def show_version(self, version: str) -> None:
-        self.lbl.setText(f"✨ QwenDive v{version} 已自动下载完成")
+        self._ver = version
+        self._launching = False
+        self.btn_go.setEnabled(True)
+        self.btn_later.setEnabled(True)
+        self.btn_go.setText(tr("upd.btn_now"))
+        self.btn_later.setText(tr("upd.btn_later"))
+        self.lbl.setText(tr("upd.banner_ver", ver=version))
         self.adjustSize()
         geo = QtWidgets.QApplication.primaryScreen().availableGeometry()
         self.move(geo.right() - self.width() - 18, geo.bottom() - self.height() - 18)
@@ -3180,6 +3246,7 @@ class UpdateReadyBanner(QtWidgets.QFrame):
 # ---- Zero-Drift 1:1 Skydive Minimal Head-Unit for QwenDive (千跃) ----
 class QwenDiveHeadUnit(QtWidgets.QWidget):
     FIXED_WIDTH = 340
+    sig_update_launched = QtCore.pyqtSignal(bool, str)
 
     def __init__(self, worker: QwenDiveWorker, overlay: QwenDiveOverlay):
         super().__init__()
@@ -3245,17 +3312,17 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         al = QtWidgets.QHBoxLayout(self.approval_bar)
         al.setContentsMargins(12, 4, 8, 4)
         al.setSpacing(8)
-        self.approval_lbl = QtWidgets.QLabel("确认执行？")
+        self.approval_lbl = QtWidgets.QLabel(tr("head.approval_title"))
         self.approval_lbl.setStyleSheet("color: #FDE68A; font: 600 12px 'Microsoft YaHei UI'; border: none;")
-        b_ok = QtWidgets.QPushButton("批准")
-        b_ok.setStyleSheet("background:#22C55E; color:#052E16; font:bold 11.5px 'Microsoft YaHei UI'; border-radius:9px; padding:3px 10px; border:none;")
-        b_ok.clicked.connect(lambda: self._decide(True))
-        b_no = QtWidgets.QPushButton("拒绝")
-        b_no.setStyleSheet("background:#334155; color:#F8FAFC; font:bold 11.5px 'Microsoft YaHei UI'; border-radius:9px; padding:3px 10px; border:none;")
-        b_no.clicked.connect(lambda: self._decide(False))
+        self.btn_approve = QtWidgets.QPushButton(tr("head.approve"))
+        self.btn_approve.setStyleSheet("background:#22C55E; color:#052E16; font:bold 11.5px 'Microsoft YaHei UI'; border-radius:9px; padding:3px 10px; border:none;")
+        self.btn_approve.clicked.connect(lambda: self._decide(True))
+        self.btn_reject = QtWidgets.QPushButton(tr("head.reject"))
+        self.btn_reject.setStyleSheet("background:#334155; color:#F8FAFC; font:bold 11.5px 'Microsoft YaHei UI'; border-radius:9px; padding:3px 10px; border:none;")
+        self.btn_reject.clicked.connect(lambda: self._decide(False))
         al.addWidget(self.approval_lbl)
-        al.addWidget(b_ok)
-        al.addWidget(b_no)
+        al.addWidget(self.btn_approve)
+        al.addWidget(self.btn_reject)
         self.approval_bar.hide()
         root.addWidget(self.approval_bar, 0, QtCore.Qt.AlignHCenter)
 
@@ -3267,9 +3334,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         ul = QtWidgets.QHBoxLayout(self.update_bar)
         ul.setContentsMargins(10, 3, 7, 3)
         ul.setSpacing(7)
-        self.update_bar_lbl = QtWidgets.QLabel("新版本已就绪")
+        self.update_bar_lbl = QtWidgets.QLabel(tr("upd.ready_short"))
         self.update_bar_lbl.setStyleSheet("color: #A7F3D0; font: 600 11.5px 'Microsoft YaHei UI'; border: none;")
-        self.btn_head_update = QtWidgets.QPushButton("⬆️ 点击更新")
+        self.btn_head_update = QtWidgets.QPushButton(tr("upd.btn_head"))
         self.btn_head_update.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_head_update.setStyleSheet("background:#10B981; color:#052E16; font:bold 11px 'Microsoft YaHei UI'; border-radius:8px; padding:2px 9px; border:none;")
         self.btn_head_update.clicked.connect(self._apply_pending_update)
@@ -3280,7 +3347,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
         self._pending_update_ver = ""
         self._pending_update_path = ""
+        self._applying_update = False
         self.update_banner = UpdateReadyBanner(self._apply_pending_update)
+        self.sig_update_launched.connect(self._on_update_launched)
 
         self.console = QwenDiveConsole(
             self.toggle_session,
@@ -3315,8 +3384,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         overlay.sig_user_drew.connect(self._on_user_drew)
 
         self._position_top_center()
+        subscribe_lang(self._on_lang_changed)
+        self._apply_language()
         self._refresh_sub_info()
-        self.console.append_log("QwenDive (千跃) 已在右下角待机（默认静音回复 · 自适应声纹免录入 · 操作中可以继续说话）。")
+        self.console.append_log(tr("console.init_log", max=self.worker.max_lanes))
         if IS_MAC:
             self.console.command_box.textChanged.connect(lambda text: setattr(worker, "drafting", bool(text)))
             self.console.command_box.returnPressed.connect(self._submit)
@@ -3344,65 +3415,124 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def _refresh_sub_info(self):
         vp_str = self.worker.edge_asr.voiceprint.status_label
-        tts_str = "语音播报:开" if self.worker.voice_reply_enabled else "静音"
-        mic_str = "耳机模式" if self.worker.duplex_always_listen else "防回声"
+        tts_str = tr("console.tts_on") if self.worker.voice_reply_enabled else tr("console.tts_off")
+        mic_str = tr("console.mic_headset") if self.worker.duplex_always_listen else tr("console.mic_speaker")
         self.console.sub_info.setText(
-            f"自动并发:{self.worker.active_lanes_count}/{self.worker.max_lanes}路 · {tts_str} · {mic_str} · 声纹:{vp_str} · 记忆:{self.worker.memory.count()}条"
+            tr(
+                "console.sub_info",
+                active=self.worker.active_lanes_count,
+                max=self.worker.max_lanes,
+                tts=tts_str,
+                mic=mic_str,
+                vp=vp_str,
+                mem=self.worker.memory.count(),
+            )
         )
+
+    def _on_lang_changed(self, _lang: str) -> None:
+        self._apply_language()
+
+    def _apply_language(self) -> None:
+        hk = "⌥D" if IS_MAC else "Alt+D"
+        self.console.apply_language()
+        self.update_banner.apply_language()
+        self.approval_lbl.setText(tr("head.approval_title"))
+        self.btn_approve.setText(tr("head.approve"))
+        self.btn_reject.setText(tr("head.reject"))
+        if self.orb.state == "listening" and self.status_lbl.text() in ("聆听中", "Listening"):
+            self.status_lbl.setText(tr("head.listening"))
+            self.pill.adjustSize()
+        if self._pending_update_ver:
+            self.update_bar_lbl.setText(tr("upd.ready_ver", ver=self._pending_update_ver))
+            self._tray_update_act.setText(tr("upd.tray_act", ver=self._pending_update_ver))
+        else:
+            self.update_bar_lbl.setText(tr("upd.ready_short"))
+        self.btn_head_update.setText(tr("upd.btn_launching") if self._applying_update else tr("upd.btn_head"))
+        self.tray.setToolTip(tr("tray.tip_active") if self.worker.is_active else tr("tray.tip_standby"))
+        self._tray_wake_act.setText(tr("tray.sleep") if self.worker.is_active else tr("tray.wake"))
+        self._tray_draw_act.setText(tr("tray.draw", hk=hk))
+        self._tray_recenter_act.setText(tr("tray.recenter"))
+        self._tray_console_act.setText(tr("tray.console"))
+        self._tray_settings_act.setText(tr("tray.settings"))
+        self._tray_feedback_act.setText(tr("tray.feedback"))
+        self._tray_tts_act.setText(tr("tray.tts_on") if self.worker.voice_reply_enabled else tr("tray.tts_off"))
+        self._tray_duplex_act.setText(tr("tray.duplex_on") if self.worker.duplex_always_listen else tr("tray.duplex_off"))
+        self._tray_lanes_act.setText(tr("tray.lanes", n=self.worker.max_lanes))
+        lkey = {"smart": "tray.listen_smart", "wake": "tray.listen_wake", "always": "tray.listen_always"}.get(
+            self.worker.listen_mode, "tray.listen_smart"
+        )
+        self._tray_listen_act.setText(tr(lkey))
+        self._tray_vp_act.setText(tr("tray.vp", status=self.worker.edge_asr.voiceprint.status_label))
+        self._tray_vp_reset_act.setText(tr("tray.vp_reset"))
+        self._tray_ann_act.setText(tr("tray.ann_on") if self.worker.annotate_only else tr("tray.ann_off"))
+        self._sync_dev_intro_labels()
+        if getattr(self, "_tray_admin_act", None) is not None:
+            self._tray_admin_act.setText(tr("tray.admin_on") if is_client_admin() else tr("tray.admin_relaunch"))
+        self._tray_quit_act.setText(tr("tray.quit"))
+        self._refresh_sub_info()
 
     def _setup_tray(self):
         self.tray = QtWidgets.QSystemTrayIcon(self._icon_standby, self)
-        self.tray.setToolTip("QwenDive (千跃) · 待机中 (默认不说话 · 左键点击唤醒)")
+        self.tray.setToolTip(tr("tray.tip_standby"))
         tmenu = QtWidgets.QMenu()
         tmenu.setStyleSheet(
             "QMenu { background: #11131A; color: #F1F5F9; border: 1px solid #334155; border-radius: 8px; padding: 4px; font: 12px 'Microsoft YaHei UI'; }"
             "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
             "QMenu::item:selected { background: #1E293B; }"
         )
-        self._tray_update_act = tmenu.addAction("⬆️ 立即更新到新版本")
+        self._tray_update_act = tmenu.addAction(tr("upd.btn_now"))
         self._tray_update_act.setVisible(False)
         self._tray_update_act.triggered.connect(self._apply_pending_update)
-        self._tray_wake_act = tmenu.addAction("🎙️ 唤醒 QwenDive (开启语音与画面)")
+        self._tray_wake_act = tmenu.addAction(tr("tray.wake"))
         self._tray_wake_act.triggered.connect(self.toggle_session)
-        tmenu.addAction("✏️ 屏幕画笔圈选 (⌥D)" if IS_MAC else "✏️ 屏幕画笔圈选 (Alt+D)").triggered.connect(self.toggle_draw_mode)
-        tmenu.addAction("🎯 悬浮球回顶部居中").triggered.connect(self.recenter_top)
-        tmenu.addAction("📊 打开后台控制台").triggered.connect(self._show_console)
-        tmenu.addAction("⚙️ 可视化配置中心 (.env)…").triggered.connect(self._show_settings)
-        tmenu.addAction("本机反馈记录…").triggered.connect(self._show_feedback)
+        self._tray_draw_act = tmenu.addAction(tr("tray.draw", hk="⌥D" if IS_MAC else "Alt+D"))
+        self._tray_draw_act.triggered.connect(self.toggle_draw_mode)
+        self._tray_recenter_act = tmenu.addAction(tr("tray.recenter"))
+        self._tray_recenter_act.triggered.connect(self.recenter_top)
+        self._tray_console_act = tmenu.addAction(tr("tray.console"))
+        self._tray_console_act.triggered.connect(self._show_console)
+        self._tray_settings_act = tmenu.addAction(tr("tray.settings"))
+        self._tray_settings_act.triggered.connect(self._show_settings)
+        self._tray_feedback_act = tmenu.addAction(tr("tray.feedback"))
+        self._tray_feedback_act.triggered.connect(self._show_feedback)
         tmenu.addSeparator()
-        self._tray_tts_act = tmenu.addAction("🔇 语音播报：已关闭(默认不说话 · 点此开启)")
+        self._tray_tts_act = tmenu.addAction(tr("tray.tts_off"))
         self._tray_tts_act.triggered.connect(self._toggle_voice_reply)
         self._tray_duplex_act = tmenu.addAction(
-            f"🎧 耳机模式：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
+            tr("tray.duplex_on") if self.worker.duplex_always_listen else tr("tray.duplex_off")
         )
         self._tray_duplex_act.triggered.connect(self._toggle_duplex_mic)
-        self._tray_lanes_act = tmenu.addAction(f"🔀 自动并发上限：{self.worker.max_lanes} 路 (自动按需扩容)")
+        self._tray_lanes_act = tmenu.addAction(tr("tray.lanes", n=self.worker.max_lanes))
         self._tray_lanes_act.triggered.connect(self._cycle_max_lanes)
-        self._tray_listen_act = tmenu.addAction("🧠 触发模式：智能辨别 (点此切换)")
+        self._tray_listen_act = tmenu.addAction(tr("tray.listen_smart"))
         self._tray_listen_act.triggered.connect(self._cycle_listen_mode)
-        self._tray_vp_act = tmenu.addAction(f"🔐 自适应声纹：{self.worker.edge_asr.voiceprint.status_label}")
+        self._tray_vp_act = tmenu.addAction(tr("tray.vp", status=self.worker.edge_asr.voiceprint.status_label))
         self._tray_vp_act.triggered.connect(self.worker.toggle_adaptive_voiceprint)
-        tmenu.addAction("🔄 重置自适应声纹").triggered.connect(self.worker.reset_adaptive_voiceprint)
-        self._tray_ann_act = tmenu.addAction("⭕ 仅画圈指路 (不碰鼠标)")
+        self._tray_vp_reset_act = tmenu.addAction(tr("tray.vp_reset"))
+        self._tray_vp_reset_act.triggered.connect(self.worker.reset_adaptive_voiceprint)
+        self._tray_ann_act = tmenu.addAction(tr("tray.ann_off"))
         self._tray_ann_act.triggered.connect(self._toggle_annotate)
         self._tray_intro_act = tmenu.addAction(
-            "💬 画面介绍弹窗：已开启(点此关闭)" if self.worker.show_screen_intro else "💬 画面介绍弹窗：已关闭(不主动弹大框 · 点此开启)"
+            tr("tray.intro_on") if self.worker.show_screen_intro else tr("tray.intro_off")
         )
         self._tray_intro_act.triggered.connect(self._toggle_screen_intro)
         self._tray_dev_act = tmenu.addAction(
-            "🧪 开发者选项(落盘原图原声)：已开启" if (self.worker.dev_mode and self.worker.dev_capture_media) else "🧪 开发者选项(落盘原图原声)：已关闭"
+            tr("tray.dev_on") if (self.worker.dev_mode and self.worker.dev_capture_media) else tr("tray.dev_off")
         )
         self._tray_dev_act.triggered.connect(self._toggle_dev_media)
+        self._tray_admin_act = None
         if IS_MAC:
             tmenu.addAction("申请屏幕录制权限…").triggered.connect(lambda: mac.native("requestScreen"))
             tmenu.addAction("申请辅助功能权限…").triggered.connect(lambda: mac.native("requestAX"))
         elif is_client_admin():
-            adm_act = tmenu.addAction("🛡️ 权限：管理员模式（可控制管理员窗口）")
-            adm_act.setEnabled(False)
+            self._tray_admin_act = tmenu.addAction(tr("tray.admin_on"))
+            self._tray_admin_act.setEnabled(False)
         else:
-            tmenu.addAction("🛡️ 以管理员身份重启（控制管理员/游戏平台窗口）").triggered.connect(self.relaunch_as_admin)
+            self._tray_admin_act = tmenu.addAction(tr("tray.admin_relaunch"))
+            self._tray_admin_act.triggered.connect(self.relaunch_as_admin)
         tmenu.addSeparator()
-        tmenu.addAction("✕ 退出 QwenDive").triggered.connect(self.quit_app)
+        self._tray_quit_act = tmenu.addAction(tr("tray.quit"))
+        self._tray_quit_act.triggered.connect(self.quit_app)
         self.tray.setContextMenu(tmenu)
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
@@ -3411,10 +3541,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.worker.voice_reply_enabled = not self.worker.voice_reply_enabled
         if not self.worker.voice_reply_enabled:
             self.worker.speaker.stop()
-        self._tray_tts_act.setText(
-            "🔊 语音播报：已开启 (点此切回静音)" if self.worker.voice_reply_enabled else "🔇 语音播报：已关闭(默认不说话 · 点此开启)"
-        )
-        self.console.btn_vp.setText("🔊 语音回复:开" if self.worker.voice_reply_enabled else "🔇 语音回复:关(默认)")
+        self._tray_tts_act.setText(tr("tray.tts_on") if self.worker.voice_reply_enabled else tr("tray.tts_off"))
+        self.console.set_voice_reply_ui(self.worker.voice_reply_enabled)
         self._refresh_sub_info()
         self.console.append_log("🔊 已开启 QwenDive 语音播报。" if self.worker.voice_reply_enabled else "🔇 已切回默认静音模式（QwenDive 不说话，仅文字+动作）。")
 
@@ -3605,11 +3733,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._on_caption("仅画圈指路" if self.worker.annotate_only else "聆听中")
 
     def _sync_dev_intro_labels(self):
-        self._tray_intro_act.setText(
-            "💬 画面介绍弹窗：已开启(点此关闭)" if self.worker.show_screen_intro else "💬 画面介绍弹窗：已关闭(不主动弹大框 · 点此开启)"
-        )
+        self._tray_intro_act.setText(tr("tray.intro_on") if self.worker.show_screen_intro else tr("tray.intro_off"))
         self._tray_dev_act.setText(
-            "🧪 开发者选项(落盘原图原声)：已开启" if (self.worker.dev_mode and self.worker.dev_capture_media) else "🧪 开发者选项(落盘原图原声)：已关闭"
+            tr("tray.dev_on") if (self.worker.dev_mode and self.worker.dev_capture_media) else tr("tray.dev_off")
         )
 
     def _toggle_screen_intro(self):
@@ -3643,16 +3769,22 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
     def _on_update_ready(self, version: str, notes: str, local_path: str):
         self._pending_update_ver = version
         self._pending_update_path = local_path
-        self._tray_update_act.setText(f"⬆️ 立即更新到 v{version}（已下载就绪）")
+        self._applying_update = False
+        self._tray_update_act.setText(tr("upd.tray_act", ver=version))
+        self._tray_update_act.setEnabled(True)
         self._tray_update_act.setVisible(True)
-        self.update_bar_lbl.setText(f"v{version} 已下载")
+        self.update_bar_lbl.setText(tr("upd.ready_ver", ver=version))
+        self.btn_head_update.setEnabled(True)
+        self.btn_head_update.setText(tr("upd.btn_head"))
         self.update_bar.show()
         self._sync_height_only()
         self.update_banner.show_version(version)
         try:
             self.tray.showMessage(
-                f"QwenDive 发现新版本 v{version}",
-                "新版本安装包已在后台自动下载完成，点击右下角「立即更新」按钮即可一键升级！",
+                f"QwenDive v{version}" if get_lang() == "en" else f"QwenDive 发现新版本 v{version}",
+                "Update downloaded in background. Click 'Update Now' to install."
+                if get_lang() == "en"
+                else "新版本安装包已在后台自动下载完成，点击右下角「立即更新」按钮即可一键升级！",
                 QtWidgets.QSystemTrayIcon.Information,
                 5000,
             )
@@ -3660,14 +3792,52 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             pass
 
     def _apply_pending_update(self):
-        if not self._pending_update_path:
+        if not self._pending_update_path or self._applying_update:
             return
-        ok, msg = apply_downloaded_update(Path(self._pending_update_path))
-        self.console.append_log(f"[自动更新] {msg}")
+        self._applying_update = True
+        # Instant non-blocking visual feedback (<5ms); spawn installer in background thread so
+        # Windows Defender / SmartScreen scanning the 350 MB Setup EXE NEVER freezes the Qt UI!
+        self.update_banner.set_launching(True)
+        self.btn_head_update.setEnabled(False)
+        self.btn_head_update.setText(tr("upd.btn_launching"))
+        self._tray_update_act.setEnabled(False)
+        self.console.append_log(f"[AutoUpdate] {tr('upd.launching_log')}")
+        QtWidgets.QApplication.processEvents()
+
+        target = Path(self._pending_update_path)
+
+        def _launch_bg() -> None:
+            try:
+                ok, msg = apply_downloaded_update(target)
+            except Exception as exc:
+                ok, msg = False, f"启动更新失败：{exc}"
+            self.sig_update_launched.emit(bool(ok), str(msg))
+
+        threading.Thread(target=_launch_bg, daemon=True, name="qwendive-launch-update").start()
+
+    def _on_update_launched(self, ok: bool, msg: str):
+        self.console.append_log(f"[AutoUpdate] {msg}")
         if ok:
-            self.update_banner.hide()
-            QtCore.QTimer.singleShot(150, self.quit_app)
+            # Release UI & file locks immediately without blocking main thread on audio/WS teardown
+            for w in (self.update_banner, self.update_bar, self.console, self.overlay, self):
+                try:
+                    w.hide()
+                except Exception:
+                    pass
+            try:
+                self.tray.hide()
+            except Exception:
+                pass
+            threading.Thread(target=self.worker.shutdown, daemon=True, name="qwendive-fast-shutdown").start()
+            QtCore.QTimer.singleShot(80, QtWidgets.QApplication.quit)
+            # Hard fallback so no lingering background thread holds DLL locks while Inno Setup upgrades
+            threading.Timer(0.65, lambda: os._exit(0)).start()
         else:
+            self._applying_update = False
+            self.update_banner.set_launching(False)
+            self.btn_head_update.setEnabled(True)
+            self.btn_head_update.setText(tr("upd.btn_head"))
+            self._tray_update_act.setEnabled(True)
             self._on_caption(msg[:22])
 
     def quit_app(self):

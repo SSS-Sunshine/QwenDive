@@ -59,6 +59,7 @@ MANAGED_KEYS: tuple[str, ...] = (
     "QWENDIVE_DEV_CAPTURE_MEDIA",
     "QWENDIVE_SHOW_SCREEN_INTRO",
     "QWENDIVE_AUTO_UPDATE",
+    "QWENDIVE_LANG",
 )
 
 # Keys whose modification requires restarting the gateway process to take full effect.
@@ -93,6 +94,7 @@ DEFAULT_VALUES: dict[str, str] = {
     "QWENDIVE_DEV_CAPTURE_MEDIA": "1",
     "QWENDIVE_SHOW_SCREEN_INTRO": "0",
     "QWENDIVE_AUTO_UPDATE": "1",
+    "QWENDIVE_LANG": "zh",
 }
 
 PRESETS: dict[str, dict[str, Any]] = {

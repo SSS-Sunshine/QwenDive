@@ -83,7 +83,7 @@ class _InviteRecord:
     enabled: bool = True
     created_at: float = 0.0
     expires_at: float = 0.0
-    max_sessions: int = 2
+    max_sessions: int = 8
     max_lanes: int = 8
     rpm_limit: int = 30
     daily_quota: int = 300
@@ -118,7 +118,7 @@ class _InviteRecord:
             enabled=bool(d.get("enabled", True)),
             created_at=float(d.get("created_at") or 0.0),
             expires_at=float(d.get("expires_at") or 0.0),
-            max_sessions=max(1, min(16, int(d.get("max_sessions", 2)))),
+            max_sessions=max(1, min(16, int(d.get("max_sessions", 8)))),
             max_lanes=max(1, min(8, int(d.get("max_lanes", 8)))),
             rpm_limit=max(0, min(600, int(d.get("rpm_limit", 30)))),
             daily_quota=max(0, min(100000, int(d.get("daily_quota", 300)))),
@@ -160,7 +160,7 @@ class AccessController:
         self.default_user_max_lanes = (
             max(1, min(8, int(default_user_max_lanes)))
             if default_user_max_lanes is not None
-            else _parse_int_env("QWENDIVE_USER_MAX_LANES", 4, lo=1, hi=8)
+            else _parse_int_env("QWENDIVE_USER_MAX_LANES", 8, lo=1, hi=8)
         )
         self._invites: list[_InviteRecord] = []
         self._invite_mtime: float = -1.0
@@ -389,7 +389,7 @@ class AccessController:
         label: str,
         user_id: str = "",
         days: float = 7.0,
-        max_sessions: int = 2,
+        max_sessions: int = 8,
         max_lanes: int | None = None,
         rpm_limit: int = 30,
         daily_quota: int = 300,

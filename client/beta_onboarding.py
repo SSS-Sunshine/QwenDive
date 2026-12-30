@@ -23,6 +23,7 @@ if __package__:
         verify_invite_code,
     )
     from .settings_ui import SettingsDialog
+    from .i18n import subscribe_lang, toggle_lang, tr, unsubscribe_lang
 else:
     from env_config import (
         DEFAULT_ENV_PATH,
@@ -33,6 +34,7 @@ else:
         verify_invite_code,
     )
     from settings_ui import SettingsDialog
+    from i18n import subscribe_lang, toggle_lang, tr, unsubscribe_lang
 
 _FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else ("PingFang SC" if sys.platform == "darwin" else "Noto Sans CJK SC")
 
@@ -140,10 +142,12 @@ class BetaInviteDialog(QtWidgets.QDialog):
         self._health_thread: _HealthCheckThread | None = None
         self._verify_thread: _VerifyThread | None = None
 
-        self.setWindowTitle("QwenDive (千跃) · 尝鲜体验激活")
+        self.setWindowTitle(tr("onboard.win_title"))
         self.setSizeGripEnabled(True)
         self.setStyleSheet(_ONBOARD_QSS)
         self._build_ui()
+        subscribe_lang(self._on_lang_changed)
+        self.apply_language()
         screen = QtWidgets.QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -166,23 +170,51 @@ class BetaInviteDialog(QtWidgets.QDialog):
                 pass
 
     def closeEvent(self, event) -> None:
+        unsubscribe_lang(self._on_lang_changed)
         for th in (self._health_thread, self._verify_thread):
             if th is not None and th.isRunning():
                 th.wait(600)
         super().closeEvent(event)
+
+    def _on_lang_changed(self, _lang: str) -> None:
+        self.apply_language()
+
+    def apply_language(self) -> None:
+        self.setWindowTitle(tr("onboard.win_title"))
+        self.title_lbl.setText(tr("onboard.title"))
+        self.sub_lbl.setText(tr("onboard.sub"))
+        self.btn_lang.setText(tr("lang.toggle"))
+        self.btn_lang.setToolTip(tr("lang.toggle_tip"))
+        self.code_lbl.setText(tr("onboard.code_lbl"))
+        self.ed_code.setPlaceholderText(tr("onboard.code_ph"))
+        self.tips_lbl.setText(tr("onboard.tips"))
+        self.btn_adv.setText(tr("onboard.btn_adv"))
+        self.btn_adv.setToolTip(tr("onboard.btn_adv_tip"))
+        self.btn_cancel.setText(tr("onboard.btn_cancel"))
+        self.btn_start.setText(tr("onboard.btn_start"))
 
     def _build_ui(self) -> None:
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
 
-        title = QtWidgets.QLabel("✨ 欢迎体验 QwenDive (千跃) 内测版")
-        title.setObjectName("HeroTitle")
-        sub = QtWidgets.QLabel("粘贴管理员发给你的专属体验码即可直接开始语音与屏幕协作，无需配置环境。")
-        sub.setObjectName("SubText")
-        sub.setWordWrap(True)
-        root.addWidget(title)
-        root.addWidget(sub)
+        hdr_row = QtWidgets.QHBoxLayout()
+        hdr_row.setSpacing(8)
+        self.title_lbl = QtWidgets.QLabel(tr("onboard.title"))
+        self.title_lbl.setObjectName("HeroTitle")
+        self.btn_lang = QtWidgets.QPushButton(tr("lang.toggle"))
+        self.btn_lang.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_lang.setToolTip(tr("lang.toggle_tip"))
+        self.btn_lang.setStyleSheet("padding: 4px 10px; font-size: 11.5px; border-radius: 7px;")
+        self.btn_lang.clicked.connect(lambda: toggle_lang(persist=True, env_path=self.env_path))
+        hdr_row.addWidget(self.title_lbl, 1)
+        hdr_row.addWidget(self.btn_lang, 0)
+        root.addLayout(hdr_row)
+
+        self.sub_lbl = QtWidgets.QLabel(tr("onboard.sub"))
+        self.sub_lbl.setObjectName("SubText")
+        self.sub_lbl.setWordWrap(True)
+        root.addWidget(self.sub_lbl)
 
         card = QtWidgets.QFrame()
         card.setObjectName("Card")
@@ -190,24 +222,24 @@ class BetaInviteDialog(QtWidgets.QDialog):
         c_lay.setContentsMargins(14, 14, 14, 14)
         c_lay.setSpacing(10)
 
-        self.srv_badge = QtWidgets.QLabel("正在检测体验服务器连通状态…")
+        self.srv_badge = QtWidgets.QLabel(tr("onboard.checking"))
         self.srv_badge.setStyleSheet("font-size: 12px; color: #94A3B8;")
         self.srv_badge.setWordWrap(True)
         c_lay.addWidget(self.srv_badge)
 
-        lbl = QtWidgets.QLabel("专属体验码（Invite Code）：")
-        lbl.setStyleSheet("font-weight: 700; color: #E2E8F0;")
-        c_lay.addWidget(lbl)
+        self.code_lbl = QtWidgets.QLabel(tr("onboard.code_lbl"))
+        self.code_lbl.setStyleSheet("font-weight: 700; color: #E2E8F0;")
+        c_lay.addWidget(self.code_lbl)
 
         self.ed_code = QtWidgets.QLineEdit()
-        self.ed_code.setPlaceholderText("例如：qd-beta-xxxxxxxxxxxx")
+        self.ed_code.setPlaceholderText(tr("onboard.code_ph"))
         self.ed_code.returnPressed.connect(self._on_activate)
         c_lay.addWidget(self.ed_code)
 
-        tips = QtWidgets.QLabel("• 默认托盘待机（不录音不录屏），点右下角云朵图标唤醒；默认静音回复，涉及敏感操作会先弹窗确认。")
-        tips.setObjectName("SubText")
-        tips.setWordWrap(True)
-        c_lay.addWidget(tips)
+        self.tips_lbl = QtWidgets.QLabel(tr("onboard.tips"))
+        self.tips_lbl.setObjectName("SubText")
+        self.tips_lbl.setWordWrap(True)
+        c_lay.addWidget(self.tips_lbl)
         root.addWidget(card)
 
         self.status_lbl = QtWidgets.QLabel("")
@@ -219,12 +251,12 @@ class BetaInviteDialog(QtWidgets.QDialog):
 
         footer = QtWidgets.QHBoxLayout()
         footer.setSpacing(8)
-        self.btn_adv = QtWidgets.QPushButton("⚙️ 高级配置")
-        self.btn_adv.setToolTip("自行配置阿里百炼 API Key 或更换服务器地址")
+        self.btn_adv = QtWidgets.QPushButton(tr("onboard.btn_adv"))
+        self.btn_adv.setToolTip(tr("onboard.btn_adv_tip"))
         self.btn_adv.clicked.connect(self._open_advanced)
-        self.btn_cancel = QtWidgets.QPushButton("稍后再说")
+        self.btn_cancel = QtWidgets.QPushButton(tr("onboard.btn_cancel"))
         self.btn_cancel.clicked.connect(self.reject)
-        self.btn_start = QtWidgets.QPushButton("🚀 验证并开始体验")
+        self.btn_start = QtWidgets.QPushButton(tr("onboard.btn_start"))
         self.btn_start.setObjectName("StartBtn")
         self.btn_start.clicked.connect(self._on_activate)
 

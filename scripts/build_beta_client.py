@@ -276,7 +276,7 @@ internal static class ParallelUnpacker {
         string zipPath = Path.GetFullPath(args[0]);
         string destRoot = Path.GetFullPath(args[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             + Path.DirectorySeparatorChar;
-        int threads = 8;
+        int threads = 16;
         int parsed;
         if (args.Length >= 3 && int.TryParse(args[2], out parsed) && parsed >= 1 && parsed <= 32) {
             threads = parsed;
@@ -332,12 +332,12 @@ internal static class ParallelUnpacker {
             );
 
             try {
-                // Dynamic work-stealing queue so fast threads never stall behind the 228 MB ONNX thread!
+                // Dynamic work-stealing queue across dedicated OS threads (avoids .NET ThreadPool 500ms/thread ramp-up!)
                 var queue = new ConcurrentQueue<Job>(jobs);
                 int workerCount = Math.Min(threads, Math.Max(1, jobs.Count));
-                var tasks = new Task[workerCount];
+                var workers = new Thread[workerCount];
                 for (int w = 0; w < workerCount; w++) {
-                    tasks[w] = Task.Run(() => {
+                    workers[w] = new Thread(() => {
                         var res = pool.Value;
                         var archive = res.Item2;
                         var buf = res.Item3;
@@ -369,8 +369,12 @@ internal static class ParallelUnpacker {
                             }
                         }
                     });
+                    workers[w].IsBackground = true;
+                    workers[w].Start();
                 }
-                Task.WaitAll(tasks);
+                for (int w = 0; w < workerCount; w++) {
+                    workers[w].Join();
+                }
             } finally {
                 foreach (var item in pool.Values) {
                     try { item.Item2.Dispose(); } catch { }
@@ -413,7 +417,7 @@ internal static class ParallelUnpacker {
             str(src_file),
         ]
         subprocess.run(cmd, check=True)
-        print(f"[Unpacker] Compiled 8-thread native Win64 extractor: {out_exe.name}", flush=True)
+        print(f"[Unpacker] Compiled 16-thread native Win64 extractor: {out_exe.name}", flush=True)
         return out_exe.is_file()
     except Exception as exc:
         print(f"[Warn] Parallel unpacker compilation failed ({exc}); falling back to Inno Setup extractor.", flush=True)
@@ -444,9 +448,9 @@ def _build_inno_setup_exe(
     icon_path: Path | None,
     has_native_exe: bool,
     bake_invite_code: bool,
-    install_threads: int = 8,
+    install_threads: int = 16,
 ) -> Path:
-    """Package stage_dir into a single-file Windows Setup Wizard `.exe` with 8-thread parallel installation."""
+    """Package stage_dir into a single-file Windows Setup Wizard `.exe` with 16-thread parallel installation."""
     out_exe.parent.mkdir(parents=True, exist_ok=True)
     main_entry = "QwenDive.exe" if has_native_exe else "启动QwenDive体验版.bat"
     cfg_entry = "QwenDive配置中心.exe" if has_native_exe else "修改配置或更换体验码.bat"
@@ -549,7 +553,7 @@ def _build_inno_setup_exe(
         )
         iss_file = tmp_iss_dir / "qwendive_beta.iss"
         iss_file.write_text(iss_text, encoding="utf-8-sig", newline="\r\n")
-        print(f"[InnoSetup] Compiling 8-thread turbo Windows installer -> {out_exe} ...", flush=True)
+        print(f"[InnoSetup] Compiling {install_threads}-thread turbo Windows installer -> {out_exe} ...", flush=True)
         subprocess.run([str(iscc_path), "/Q", str(iss_file)], check=True)
         if not out_exe.is_file():
             raise RuntimeError(f"Inno Setup finished but did not create {out_exe}")
@@ -846,8 +850,8 @@ def build_beta_package(
     py_ver: str = DEFAULT_PY_VER,
     pip_index_url: str = "",
     fmt: str = "exe",
-    app_version: str = "0.6.3",
-    install_threads: int = 8,
+    app_version: str = "0.6.4",
+    install_threads: int = 16,
     iscc_path: str = "",
     output_zip: Path | None = None,
     output_exe: Path | None = None,
@@ -938,8 +942,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--invite-code", default="", help="Optional per-tester invite code to pre-bake into .env")
     ap.add_argument("--label", default="", help="Optional suffix label for personalized package (e.g. alice)")
     ap.add_argument("--format", choices=("zip", "exe", "both"), default="exe", help="Output format: exe / zip / both (default exe)")
-    ap.add_argument("--version", default="0.6.3", help="Installer display version (default 0.6.3)")
-    ap.add_argument("--install-threads", type=int, default=8, help="Parallel decompression threads in Windows Setup EXE (default 8)")
+    ap.add_argument("--version", default="0.6.4", help="Installer display version (default 0.6.4)")
+    ap.add_argument("--install-threads", type=int, default=16, help="Parallel decompression threads in Windows Setup EXE (default 16)")
     ap.add_argument("--iscc-path", default="", help="Explicit path to Inno Setup ISCC.exe")
     ap.add_argument("--models-dir", default="", help="Directory containing pre-downloaded ONNX edge models")
     ap.add_argument("--ffmpeg-path", default="", help="Explicit path to ffmpeg.exe to bundle")

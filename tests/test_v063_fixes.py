@@ -50,8 +50,9 @@ class DualMonitorCaptureArgsTests(unittest.TestCase):
 
 
 class ClientVersionTelemetryTests(unittest.TestCase):
-    def test_app_version_is_063(self) -> None:
-        self.assertEqual(APP_VERSION, "0.6.3")
+    def test_app_version_at_least_063(self) -> None:
+        from client.version import parse_version
+        self.assertGreaterEqual(parse_version(APP_VERSION), (0, 6, 3))
 
     def test_telemetry_persists_and_aggregates_client_version(self) -> None:
         with tempfile.TemporaryDirectory() as td:
