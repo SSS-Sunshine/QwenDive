@@ -500,10 +500,27 @@ def _is_compound_goal(text: str) -> bool:
 
 
 _CONTINUOUS_GOAL_RE = re.compile(
-    r"一直玩|继续玩|随便玩|玩几关|玩一下|开一把|开一局|打一把|打完这[局把关]|不用停|不要停|别停|"
-    r"自己玩|自行玩|自动玩|自动刷|持续执行|一直执行|keep\s+playing|don'?t\s+stop|play\s+autonomously",
+    r"一直[^，,。！!？?\n]{0,10}?(?:玩|干|做|弄|搞|开|打|刷|跑|走|进行|执行|操作|操控|运营|管理|管)|"
+    r"一直[^，,。！!？?\n]{0,10}?(?:下去|别停|不要停|不用停)|"
+    r"继续(?:玩|干|做|弄|搞|刷|跑|操作|操控|执行|运营|管理)|"
+    r"持续(?:玩|干|做|弄|搞|跑|运营|管理|操作|操控|执行|进行)|"
+    r"自己(?:玩|干|做|弄|搞|来|看|安排|操作|操控|运营|管理)|自行|自动(?:玩|刷|跑|执行|操作|运营|管理)|"
+    r"随便玩|玩几关|玩一下|开一把|开一局|打一把|打完这[局把关]|"
+    r"不用停|不要停|别停|不停|不中断|别打断|不要问|别问|不用问|看着我|看着办|放心(?:去|地)|"
+    r"挂机|托管|全自动|连续(?:玩|做|跑|执行)|接着玩|接着干|"
+    r"keep\s+playing|keep\s+going|nonstop|don'?t\s+stop|never\s+stop|play\s+autonomously|run\s+continuously",
     re.I,
 )
+
+_CONTINUOUS_DONE_RE = re.compile(
+    r"(?:^|[，,。！!\s])(?:停|停一下|停下|停止|暂停|别动了|不用了|算了|结束|完成|搞定|做完了|好了|够了|可以了)(?:$|[，,。！!\s])|"
+    r"\b(?:stop|pause|enough|done|finished|quit|exit)\b",
+    re.I,
+)
+
+
+def is_continuous_exit(text: str) -> bool:
+    return bool(_CONTINUOUS_DONE_RE.search(text or ""))
 
 
 def is_continuous_goal(text: str) -> bool:
@@ -1159,8 +1176,9 @@ async def _plan_skydive_windows_batch(
     shared_ctx_block = str(actx.get("shared_context") or "").strip()
     win_skill = build_android_skill_hint(win_ctx, user_text) if is_android_client else build_windows_skill_hint(win_ctx, user_text)
     cont_hint = (
-        "CONTINUOUS_AUTONOMOUS_MODE: 用户希望你持续自主游玩/执行，无固定步数上限；"
-        "请放开手脚连贯推进每一回合（每批可合并 2~4 个流畅动作），仅在整局结束或用户叫停时设 done=true。\n"
+        "CONTINUOUS_AUTONOMOUS_MODE: 持续模式已开启，无固定步数上限，用户没有叫停就不要停；"
+        "每步保持 plan/completed/next_step 推进，每批可合并 2~4 个动作，"
+        "只有整局彻底结束或用户明确喊停时才设 done=true；中途阶段性完成不要结束，把下一步写进 next_step 继续做。\n"
         if continuous_mode
         else ""
     )
@@ -1642,6 +1660,7 @@ class NativeSkydiveSession:
         self.recent_overheard: list[str] = []
 
         self.turn_id: int = 0
+        self.continuous_mode: bool = False
         self.active_task: asyncio.Task | None = None
         self.turn_queue: list[dict[str, Any]] = []  # Chained actuator tasks
         self.live_steering: list[str] = []  # INSTANT mid-flight user corrections injected into step+1!
@@ -2022,6 +2041,8 @@ class NativeSkydiveSession:
 
     async def trigger_barge_in(self, reason: str) -> None:
         self._cancel_coalesce()
+        was_continuous = self.continuous_mode
+        self.continuous_mode = False
         self.turn_id += 1
         self._input_revision += 1
         self.turn_queue.clear()
@@ -2044,6 +2065,8 @@ class NativeSkydiveSession:
                 fut.set_result({"ok": False, "error": "aborted"})
         self.pending_exec.clear()
         await self.send_json({"type": "barge_in", "turn_id": self.turn_id, "reason": reason})
+        if was_continuous:
+            await self.send_json({"type": "continuous_mode", "on": False})
         await self.send_json({"type": "state", "state": "interrupted", "caption": "已停止"})
         await self.lanes.notify()
 
@@ -2101,15 +2124,22 @@ class NativeSkydiveSession:
         recoverable_retries = 0
         prev_frame_fp = b""
         stagnant_steps = 0
-        continuous_mode = is_continuous_goal(user_text)
-        max_steps = resolve_turn_max_steps(user_text)
-        stagnant_limit = 6 if continuous_mode else 5
+        if is_continuous_goal(user_text) and not is_continuous_exit(user_text):
+            if not self.continuous_mode:
+                self.continuous_mode = True
+                await self.send_json({"type": "continuous_mode", "on": True})
+        if is_continuous_exit(user_text):
+            self.continuous_mode = False
+        continuous_mode = bool(self.continuous_mode)
+        max_steps = 0 if continuous_mode else DEFAULT_MAX_STEPS
+        stagnant_limit = 12 if continuous_mode else 5
         if force_addressed:
             await self.send_json({"type": "state", "state": "acting", "caption": f"正在处理：{user_text}"})
 
         step = 0
         finished_normally = False
-        while max_steps == 0 or step < max_steps:
+        while (max_steps != 0 and step < max_steps) or (max_steps == 0 and self.continuous_mode):
+            continuous_mode = bool(self.continuous_mode)
             step += 1
             if turn_id != self.turn_id:
                 return
@@ -2141,21 +2171,28 @@ class NativeSkydiveSession:
             if step >= 2 and cur_frame_fp and prev_frame_fp and _frames_stagnant(prev_frame_fp, cur_frame_fp):
                 stagnant_steps += 1
                 if stagnant_steps >= stagnant_limit:
-                    self._log_telemetry(
-                        "step_limit_stop",
-                        turn_id=turn_id,
-                        step=step,
-                        track="plan",
-                        asr_text=user_text,
-                        done=False,
-                        exec_ok=False,
-                        exec_error=f"连续 {stagnant_steps} 步画面无变化，自动熔断防空转",
-                        uia_count=len(ctx.get("uia") or []),
-                        screenshot_b64=frame_b64,
-                    )
-                    await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                    await self.speak(turn_id, "连续几步画面没有变化，我先停一下，你可以直接告诉我改点哪里或怎么拖动。")
-                    return
+                    if continuous_mode:
+                        stagnant_steps = 0
+                        stuck_hint = (
+                            "STILL_SCREEN_CONTINUOUS: 画面连续多步几乎没变，但持续模式不能停。"
+                            "请换一种做法推进目标（滚动、拖拽、切窗口、等待后重试、点击别的入口），不要重复同一动作。"
+                        )
+                    else:
+                        self._log_telemetry(
+                            "step_limit_stop",
+                            turn_id=turn_id,
+                            step=step,
+                            track="plan",
+                            asr_text=user_text,
+                            done=False,
+                            exec_ok=False,
+                            exec_error=f"连续 {stagnant_steps} 步画面无变化，自动熔断防空转",
+                            uia_count=len(ctx.get("uia") or []),
+                            screenshot_b64=frame_b64,
+                        )
+                        await self.send_json({"type": "quality_event", "outcome": "unverified"})
+                        await self.speak(turn_id, "连续几步画面没有变化，我先停一下，你可以直接告诉我改点哪里或怎么拖动。")
+                        return
                 if stagnant_steps >= (3 if continuous_mode else 2) and not stuck_hint:
                     stuck_hint = (
                         f"STUCK_NO_VISUAL_CHANGE: 连续 {stagnant_steps} 步画面几乎无变化！"
@@ -2181,7 +2218,7 @@ class NativeSkydiveSession:
                 scoped = bool(parse_request(task).current_view or launched or self.desktop.current() or search_fields(ctx))
             actx = {
                 "step": step,
-                "max_steps": max_steps,
+                "max_steps": 0 if continuous_mode else (max_steps or DEFAULT_MAX_STEPS),
                 "continuous_mode": continuous_mode,
                 "stuck_hint": stuck_hint,
                 "live_steering": correction,
@@ -2624,19 +2661,27 @@ class NativeSkydiveSession:
                 if self.live_steering:
                     continue
                 if loop_strikes >= 3 and not done:
-                    self._log_telemetry(
-                        "loop_breaker",
-                        turn_id=turn_id,
-                        step=step,
-                        track=track,
-                        asr_text=user_text,
-                        done=False,
-                        exec_ok=False,
-                        exec_error="oscillation_or_repeat_loop",
-                    )
-                    await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                    await self.speak(turn_id, "检测到连续重复或来回切窗未能推进任务，已自动暂停，请告诉我下一步或换一种方式。")
-                    return
+                    if continuous_mode:
+                        loop_strikes = 0
+                        recent_sigs.clear()
+                        stuck_hint = (
+                            "LOOP_CONTINUOUS: 刚才的动作在无效重复，但持续模式不能停。"
+                            "请立即换策略（不同按钮/快捷键/滚动/拖拽/切窗口），不要再用相同动作。"
+                        )
+                    else:
+                        self._log_telemetry(
+                            "loop_breaker",
+                            turn_id=turn_id,
+                            step=step,
+                            track=track,
+                            asr_text=user_text,
+                            done=False,
+                            exec_ok=False,
+                            exec_error="oscillation_or_repeat_loop",
+                        )
+                        await self.send_json({"type": "quality_event", "outcome": "unverified"})
+                        await self.speak(turn_id, "检测到连续重复或来回切窗未能推进任务，已自动暂停，请告诉我下一步或换一种方式。")
+                        return
                 if not res.get("ok"):
                     # First-principles recovery: if local app catalog didn't find `app` or returned close candidates,
                     # NEVER dead-end — pass grounded candidates + this PC's installed/taskbar/desktop apps + live
@@ -2906,6 +2951,9 @@ class NativeSkydiveSession:
             await asyncio.sleep(0.08 if (len(ctx.get("uia") or []) == 0 and stagnant_steps == 0) else 0.16)
 
         if not finished_normally:
+            if max_steps == 0:
+                await self.speak(turn_id, "持续模式已关闭。")
+                return
             self._log_telemetry("step_limit_stop", turn_id=turn_id, step=step, track="plan", asr_text=user_text, done=False, exec_ok=False, exec_error=f"达到上限 {max_steps} 步暂停")
             await self.send_json({"type": "quality_event", "outcome": "unverified"})
             await self.speak(turn_id, f"已连续执行 {step} 步，我先停一下，你可以说「继续」让我接着做。")
@@ -3738,6 +3786,13 @@ async def ws_skydive_native(ws: WebSocket):
                 sess.annotate_only = False
                 if "show_screen_intro" in data:
                     sess.show_screen_intro = bool(data["show_screen_intro"])
+                if "continuous_mode" in data:
+                    was_on = sess.continuous_mode
+                    sess.continuous_mode = bool(data["continuous_mode"])
+                    await sess.send_json({"type": "continuous_mode", "on": sess.continuous_mode})
+                    if was_on and not sess.continuous_mode:
+                        sess.turn_queue.clear()
+                        sess.live_steering.clear()
                 if "dev_mode" in data:
                     sess.dev_mode = bool(data["dev_mode"])
                 if "dev_capture_media" in data:
