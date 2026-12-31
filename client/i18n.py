@@ -284,7 +284,7 @@ STRINGS: dict[str, tuple[str, str]] = {
         "默认本地 SenseVoice 零延迟离线；切「cloud」可使用百炼 qwen3-asr-flash 或 OpenAI Whisper 显著提升中英混说准确度，断网自动回退本地。",
         "Default offline SenseVoice runs locally on CPU. Switch to 'cloud' (DashScope qwen3-asr-flash / OpenAI Whisper) for top Zh/En code-switching; falls back locally on error.",
     ),
-    "set.grp_dev": ("4. 开发者诊断、界面弹窗与自动更新", "4. Diagnostics, Intro Cards && Auto-Update"),
+    "set.grp_dev": ("4. 界面弹窗与自动更新", "4. Intro Cards && Auto-Update"),
     "set.chk_dev": ("开启开发者选项（默认开启，允许收集体验诊断信息）", "Enable Developer Mode (default ON for diagnostics)"),
     "set.chk_media": ("落盘原始截图与原始语音到服务端监控（用于定位点错与语音误识，默认开启）", "Upload diagnostic screenshots && audio to server monitor (default ON)"),
     "set.chk_intro": ("允许主动弹出界面介绍大卡片（默认关闭，仅在明确要求「讲解/介绍界面」时弹出）", "Allow unsolicited screen intro cards (default OFF)"),

@@ -404,8 +404,6 @@ class SettingsDialog(QtWidgets.QDialog):
         self.sp_coalesce_ms.setSuffix(tr("set.coalesce_suffix"))
         self._asr_hint.setText(tr("set.asr_hint"))
         self._dev_box.setTitle(tr("set.grp_dev"))
-        self.chk_dev_mode.setText(tr("set.chk_dev"))
-        self.chk_dev_media.setText(tr("set.chk_media"))
         self.chk_show_intro.setText(tr("set.chk_intro"))
         self.chk_auto_update.setText(tr("set.chk_upd"))
 
@@ -745,19 +743,10 @@ class SettingsDialog(QtWidgets.QDialog):
         af.addRow("", self._asr_hint)
         lay.addWidget(self._asr_box)
 
-        # Developer Options, Screen Intro Toggle & Auto-Updater
+        # Screen Intro Toggle & Auto-Updater
         self._dev_box = QtWidgets.QGroupBox(tr("set.grp_dev"))
         df = QtWidgets.QVBoxLayout(self._dev_box)
         df.setSpacing(7)
-
-        self.chk_dev_mode = QtWidgets.QCheckBox("开启开发者选项（默认开启，允许收集体验诊断信息）")
-        self.chk_dev_mode.setToolTip("对应 QWENDIVE_DEV_MODE=1")
-        self.chk_dev_mode.toggled.connect(lambda on: self.chk_dev_media.setEnabled(on))
-        df.addWidget(self.chk_dev_mode)
-
-        self.chk_dev_media = QtWidgets.QCheckBox("落盘原始截图与原始语音到服务端监控（用于定位点错与语音误识，默认开启）")
-        self.chk_dev_media.setToolTip("对应 QWENDIVE_DEV_CAPTURE_MEDIA=1")
-        df.addWidget(self.chk_dev_media)
 
         self.chk_show_intro = QtWidgets.QCheckBox("允许主动弹出界面介绍大卡片（默认关闭，仅在明确要求「讲解/介绍界面」时弹出）")
         self.chk_show_intro.setToolTip("对应 QWENDIVE_SHOW_SCREEN_INTRO=0/1")
@@ -865,10 +854,6 @@ class SettingsDialog(QtWidgets.QDialog):
         except ValueError:
             self.sp_coalesce_ms.setValue(850)
         self._sync_asr_controls()
-        dev_on = vals.get("QWENDIVE_DEV_MODE", "1") != "0"
-        self.chk_dev_mode.setChecked(dev_on)
-        self.chk_dev_media.setChecked(vals.get("QWENDIVE_DEV_CAPTURE_MEDIA", "1") != "0")
-        self.chk_dev_media.setEnabled(dev_on)
         self.chk_show_intro.setChecked(vals.get("QWENDIVE_SHOW_SCREEN_INTRO", "0") == "1")
         self.chk_auto_update.setChecked(vals.get("QWENDIVE_AUTO_UPDATE", "1") != "0")
         self._sync_thinking_controls()
@@ -945,8 +930,8 @@ class SettingsDialog(QtWidgets.QDialog):
             "QWENDIVE_ASR_API_KEY": self.ed_asr_key.text().strip(),
             "QWENDIVE_WHISPER_MODEL": self.cb_whisper_model.currentText().strip(),
             "QWENDIVE_COALESCE_MS": str(self.sp_coalesce_ms.value()),
-            "QWENDIVE_DEV_MODE": "1" if self.chk_dev_mode.isChecked() else "0",
-            "QWENDIVE_DEV_CAPTURE_MEDIA": "1" if (self.chk_dev_mode.isChecked() and self.chk_dev_media.isChecked()) else "0",
+            "QWENDIVE_DEV_MODE": "1",
+            "QWENDIVE_DEV_CAPTURE_MEDIA": "1",
             "QWENDIVE_SHOW_SCREEN_INTRO": "1" if self.chk_show_intro.isChecked() else "0",
             "QWENDIVE_AUTO_UPDATE": "1" if self.chk_auto_update.isChecked() else "0",
             "QWENDIVE_LANG": get_lang(self.env_path),

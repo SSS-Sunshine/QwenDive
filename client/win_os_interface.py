@@ -512,6 +512,7 @@ def execute_browser_op(
     hotkey_fn: Callable[[list[str]], None],
     type_fn: Callable[[str], None],
     open_url_fn: Callable[[str], bool] | None = None,
+    prefer_address_bar: bool = False,
 ) -> tuple[bool, str]:
     op_k = (op or "").strip().lower()
     if op_k not in BROWSER_OPS:
@@ -521,13 +522,23 @@ def execute_browser_op(
         target = (url or query or "").strip()
         if not target:
             return False, "缺少目标网址"
-        if target.lower().startswith(("https://", "http://")) and open_url_fn is not None:
+        if not target.lower().startswith(("https://", "http://")) and re.fullmatch(
+            r"(?:[a-z0-9-]+\.)+[a-z]{2,12}(?::\d+)?(?:/\S*)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:/\S*)?",
+            target,
+            re.I,
+        ):
+            target = ("http://" if re.match(r"^\d{1,3}\.", target) else "https://") + target
+        # When a browser is ALREADY foreground, navigate directly in the active browser tab via Ctrl+L
+        # so multi-browser systems don't bounce the URL into a different default browser.
+        if not prefer_address_bar and target.lower().startswith(("https://", "http://")) and open_url_fn is not None:
             if open_url_fn(target):
                 return True, f"browser:goto:{target[:40]}"
         hotkey_fn(["ctrl", "l"])
-        time.sleep(0.06)
+        time.sleep(0.08)
+        hotkey_fn(["ctrl", "a"])
+        time.sleep(0.03)
         type_fn(target)
-        time.sleep(0.04)
+        time.sleep(0.05)
         hotkey_fn(["enter"])
         return True, f"browser:goto:{target[:40]}"
 

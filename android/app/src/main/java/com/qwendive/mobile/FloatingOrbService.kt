@@ -1,11 +1,14 @@
 package com.qwendive.mobile
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -25,6 +28,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Foreground overlay service providing QwenDive's compact dark floating status pill and overlay canvas.
@@ -72,6 +76,12 @@ class FloatingOrbService : Service(), GatewayEventSink {
                 updateCaption("⏹️ Stopped")
             },
             onStatus = { st -> updateCaption(st) },
+            onMicStopped = {
+                mainHandler.post {
+                    micActive = false
+                    btnMic.text = "🎤"
+                }
+            },
         )
         gateway.connect()
         SessionLogBus.post("Floating Orb active — tap Mic or type a command")
@@ -111,7 +121,22 @@ class FloatingOrbService : Service(), GatewayEventSink {
             .setLargeIcon(BitmapFactory.decodeResource(resources, R.drawable.ic_qwendive_logo))
             .setOngoing(true)
             .build()
-        startForeground(1081, notif)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            val fgsType = if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            try {
+                startForeground(1081, notif, fgsType)
+            } catch (_: SecurityException) {
+                startForeground(1081, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            }
+        } else {
+            startForeground(1081, notif)
+        }
     }
 
     private fun attachOverlayCanvas() {
@@ -306,11 +331,26 @@ class FloatingOrbService : Service(), GatewayEventSink {
     }
 
     private fun toggleMic() {
-        micActive = !micActive
-        if (micActive) {
+        if (!micActive) {
+            if (!voice.hasMicPermission()) {
+                micActive = false
+                btnMic.text = "🎤"
+                updateCaption("⚠️ Grant Mic permission in App")
+                SessionLogBus.post("⚠️ RECORD_AUDIO not granted — opening app settings")
+                try {
+                    val itn = Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    startActivity(itn)
+                } catch (_: Exception) {
+                }
+                return
+            }
+            micActive = true
             btnMic.text = "🔴"
             voice.startListening(keepContinuous = true)
         } else {
+            micActive = false
             btnMic.text = "🎤"
             voice.stopListening()
             updateCaption(I18n.tr(this, "pill.standby"))

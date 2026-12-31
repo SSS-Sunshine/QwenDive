@@ -1,20 +1,25 @@
 package com.qwendive.mobile
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import androidx.core.content.ContextCompat
 import java.util.Locale
 
 /**
- * Built-in zero-download Android voice front-end (SpeechRecognizer + optional silent-by-default TTS)
- * with instant mid-sentence stop-word preemption. Structured cleanly so offline sherpa-onnx
- * (Silero VAD + SenseVoice-Small int8) can be dropped in behind the same callbacks.
+ * ANR-proof Android voice front-end (SpeechRecognizer + optional silent-by-default TTS)
+ * with runtime permission checks, OEM RecognitionService availability probing, exponential
+ * backoff, and automatic 3-strike circuit breaking so missing/broken OEM speech engines
+ * NEVER freeze the UI thread or trigger crash-restart loops.
  */
 class VoiceController(
     private val context: Context,
@@ -22,6 +27,7 @@ class VoiceController(
     private val onFinal: (String, Float) -> Unit,
     private val onStopIntent: () -> Unit,
     private val onStatus: (String) -> Unit,
+    private val onMicStopped: () -> Unit = {},
 ) : TextToSpeech.OnInitListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -34,11 +40,17 @@ class VoiceController(
     private var listening = false
     @Volatile
     private var peakRms = 0.04f
+    @Volatile
+    private var lastStartMs = 0L
+    @Volatile
+    private var consecutiveFastErrors = 0
+    @Volatile
+    private var sessionToken = 0
 
     init {
         try {
             tts = TextToSpeech(context.applicationContext, this)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             tts = null
         }
     }
@@ -47,40 +59,70 @@ class VoiceController(
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
             val loc = if (AppConfig.getLang(context) == "zh") Locale.SIMPLIFIED_CHINESE else Locale.US
-            tts?.language = loc
+            try {
+                tts?.language = loc
+            } catch (_: Throwable) {
+            }
         }
     }
 
     fun speakIfEnabled(text: String) {
         val clean = text.trim()
         if (!AppConfig.isTtsEnabled(context) || !ttsReady || clean.isEmpty()) return
-        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "qd-${System.currentTimeMillis()}")
+        try {
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "qd-${System.currentTimeMillis()}")
+        } catch (_: Throwable) {
+        }
     }
 
     fun stopSpeaking() {
         try {
             tts?.stop()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasSpeechService(): Boolean {
+        return try {
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) return false
+            val services = context.packageManager.queryIntentServices(
+                Intent(RecognitionService.SERVICE_INTERFACE),
+                0,
+            )
+            services.isNotEmpty()
+        } catch (_: Throwable) {
+            false
         }
     }
 
     fun startListening(keepContinuous: Boolean = true) {
+        if (!hasMicPermission()) {
+            continuous = false
+            listening = false
+            onStatus("⚠️ Mic permission required — tap ⌨ to type")
+            mainHandler.post { onMicStopped() }
+            return
+        }
         continuous = keepContinuous
-        mainHandler.post { startInternal() }
+        consecutiveFastErrors = 0
+        val tok = ++sessionToken
+        mainHandler.post {
+            if (tok == sessionToken) startInternal(tok)
+        }
     }
 
     fun stopListening() {
         continuous = false
         listening = false
+        sessionToken++
         mainHandler.post {
             mainHandler.removeCallbacksAndMessages(null)
-            try {
-                recognizer?.stopListening()
-                recognizer?.cancel()
-                recognizer?.destroy()
-            } catch (_: Exception) {
-            }
-            recognizer = null
+            destroyRecognizerSafely()
         }
     }
 
@@ -89,33 +131,67 @@ class VoiceController(
         stopSpeaking()
         try {
             tts?.shutdown()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         tts = null
     }
 
-    private fun startInternal() {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onStatus("SpeechRecognizer unavailable — use quick text input")
+    private fun destroyRecognizerSafely() {
+        val sr = recognizer
+        recognizer = null
+        if (sr != null) {
+            try {
+                sr.cancel()
+            } catch (_: Throwable) {
+            }
+            try {
+                sr.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun tripCircuitBreaker(reason: String) {
+        continuous = false
+        listening = false
+        sessionToken++
+        mainHandler.removeCallbacksAndMessages(null)
+        destroyRecognizerSafely()
+        onStatus(reason)
+        onMicStopped()
+    }
+
+    private fun startInternal(tok: Int) {
+        if (tok != sessionToken) return
+        if (!hasMicPermission()) {
+            tripCircuitBreaker("⚠️ Mic permission required")
+            return
+        }
+        if (!hasSpeechService()) {
+            tripCircuitBreaker("⚠️ No system speech engine — use ⌨ keyboard")
             return
         }
         try {
-            recognizer?.destroy()
+            destroyRecognizerSafely()
             val sr = SpeechRecognizer.createSpeechRecognizer(context)
             recognizer = sr
             peakRms = 0.04f
+            lastStartMs = System.currentTimeMillis()
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    if (tok != sessionToken) return
                     listening = true
                     onStatus(I18n.tr(context, "pill.listening"))
                 }
 
                 override fun onBeginningOfSpeech() {
+                    if (tok != sessionToken) return
+                    consecutiveFastErrors = 0
                     stopSpeaking()
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
-                    // Convert SpeechRecognizer dB (-2..10) to normalized 0.01..0.12 RMS scale
+                    if (tok != sessionToken) return
                     val norm = ((rmsdB + 2f).coerceIn(0f, 12f) / 100f).coerceAtLeast(0.015f)
                     if (norm > peakRms) peakRms = norm
                 }
@@ -127,27 +203,55 @@ class VoiceController(
                 }
 
                 override fun onError(error: Int) {
+                    if (tok != sessionToken) return
                     listening = false
+                    val elapsed = System.currentTimeMillis() - lastStartMs
+
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        continuous = false
-                        onStatus("⚠️ Microphone permission required")
+                        tripCircuitBreaker("⚠️ Microphone permission required")
                         return
                     }
-                    if (error == SpeechRecognizer.ERROR_AUDIO) {
-                        onStatus("⚠️ Mic busy or audio error")
+
+                    // Benign silence / timeout errors do not count as engine crashes
+                    val isSilenceTimeout = (
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                            error == SpeechRecognizer.ERROR_NO_MATCH
+                        )
+                    if (!isSilenceTimeout || elapsed < 600L) {
+                        consecutiveFastErrors++
+                    } else {
+                        consecutiveFastErrors = 0
                     }
+
+                    // Circuit breaker: stop infinite UI-freezing restart loops on broken OEM speech engines!
+                    if (consecutiveFastErrors >= MAX_CONSECUTIVE_ERRORS) {
+                        SessionLogBus.post("⚠️ System speech engine failed $consecutiveFastErrors times (err=$error) — switched to text mode")
+                        tripCircuitBreaker("⚠️ Voice engine unavailable — tap ⌨ to type")
+                        return
+                    }
+
+                    if (error == SpeechRecognizer.ERROR_AUDIO) {
+                        onStatus("⚠️ Mic busy — retrying…")
+                    }
+
                     if (continuous) {
-                        val delay = when (error) {
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 700L
-                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1200L
-                            else -> 380L
+                        val backoff = when {
+                            consecutiveFastErrors >= 2 -> 2000L
+                            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1100L
+                            error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1600L
+                            isSilenceTimeout -> 450L
+                            else -> 900L
                         }
-                        mainHandler.postDelayed({ if (continuous) startInternal() }, delay)
+                        mainHandler.postDelayed({
+                            if (continuous && tok == sessionToken) startInternal(tok)
+                        }, backoff)
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (tok != sessionToken) return
                     listening = false
+                    consecutiveFastErrors = 0
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
                     if (text.isNotEmpty()) {
@@ -158,11 +262,14 @@ class VoiceController(
                         }
                     }
                     if (continuous) {
-                        mainHandler.postDelayed({ if (continuous) startInternal() }, 250L)
+                        mainHandler.postDelayed({
+                            if (continuous && tok == sessionToken) startInternal(tok)
+                        }, 350L)
                     }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (tok != sessionToken) return
                     val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
                     if (text.isNotEmpty()) {
@@ -185,13 +292,20 @@ class VoiceController(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
             }
             sr.startListening(intent)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             listening = false
-            onStatus("Mic error: ${e.message}")
+            consecutiveFastErrors++
+            if (consecutiveFastErrors >= MAX_CONSECUTIVE_ERRORS) {
+                tripCircuitBreaker("⚠️ Voice engine error — tap ⌨ to type")
+            } else {
+                onStatus("Mic error: ${e.message}")
+            }
         }
     }
 
     companion object {
+        const val MAX_CONSECUTIVE_ERRORS = 3
+
         private val STOP_SET = setOf(
             "停", "停一下", "停止", "别动", "别点了", "暂停", "急停", "stop", "halt", "abort", "cancel"
         )

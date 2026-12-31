@@ -188,7 +188,7 @@ THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.7.2")
+app = FastAPI(title="QwenDive-Gateway", version="5.7.3")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -899,21 +899,40 @@ def _is_lazy_meta_text(text: str) -> bool:
 
 
 def _frame_fingerprint(frame_b64: str) -> bytes:
-    """Fast 16x9 grayscale perceptual thumbnail (<2ms) to detect real visual stagnation on uia=0 screens."""
+    """Fast 48x27 grayscale perceptual grid (<2ms) preserving local input-box & icon-level visual changes."""
     if not frame_b64 or len(frame_b64) < 64:
         return b""
     try:
-        im = Image.open(io.BytesIO(base64.b64decode(frame_b64))).convert("L").resize((16, 9), Image.Resampling.BILINEAR)
+        im = Image.open(io.BytesIO(base64.b64decode(frame_b64))).convert("L").resize((48, 27), Image.Resampling.BILINEAR)
         return im.tobytes()
     except Exception:
         return b""
 
 
-def _frames_stagnant(fp1: bytes, fp2: bytes, threshold: float = 2.8) -> bool:
+def _frames_stagnant(
+    fp1: bytes,
+    fp2: bytes,
+    threshold: float = 1.8,
+    *,
+    local_peak_threshold: int = 18,
+    min_changed_cells: int = 2,
+) -> bool:
+    """True only when BOTH global screen mean AND local patch regions show negligible visual change.
+
+    Avoids false stagnation aborts when typing inside small form/password/search inputs on 1080p+ screens.
+    """
     if not fp1 or not fp2 or len(fp1) != len(fp2):
         return False
-    diff = sum(abs(a - b) for a, b in zip(fp1, fp2)) / float(len(fp1))
-    return diff < threshold
+    total = 0
+    local_hits = 0
+    for a, b in zip(fp1, fp2):
+        d = abs(a - b)
+        total += d
+        if d >= local_peak_threshold:
+            local_hits += 1
+    if local_hits >= min_changed_cells:
+        return False
+    return (total / float(len(fp1))) < threshold
 
 
 async def _post_chat_with_fallback(
@@ -1304,7 +1323,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.2",
+            "version": "5.7.3",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -2100,6 +2119,8 @@ class NativeSkydiveSession:
         artifact_verified = False
         recoverable_retries = 0
         prev_frame_fp = b""
+        prev_stagnant_fg = ""
+        prev_stagnant_uia = -1
         stagnant_steps = 0
         continuous_mode = is_continuous_goal(user_text)
         max_steps = resolve_turn_max_steps(user_text)
@@ -2135,10 +2156,13 @@ class NativeSkydiveSession:
                 await self.speak(turn_id, "还没拿到桌面画面，请稍试一下。")
                 return
 
-            # Visual stagnation breaker: distinguish real dynamic progress (e.g. playing a game smoothly)
-            # from true blind spin-loops where 3+ consecutive steps cause zero screen change!
+            # Visual stagnation breaker: distinguish real dynamic/form progress from true blind spin-loops
+            # where 5+ consecutive steps change NEITHER foreground/UIA NOR global/local visual patches!
             cur_frame_fp = _frame_fingerprint(frame_b64) if frame_b64 else b""
-            if step >= 2 and cur_frame_fp and prev_frame_fp and _frames_stagnant(prev_frame_fp, cur_frame_fp):
+            cur_stagnant_fg = str((ctx or {}).get("foreground_title") or "")
+            cur_stagnant_uia = len((ctx or {}).get("uia") or [])
+            same_ui_shell = (cur_stagnant_fg == prev_stagnant_fg) and (cur_stagnant_uia == prev_stagnant_uia)
+            if step >= 2 and cur_frame_fp and prev_frame_fp and same_ui_shell and _frames_stagnant(prev_frame_fp, cur_frame_fp):
                 stagnant_steps += 1
                 if stagnant_steps >= stagnant_limit:
                     self._log_telemetry(
@@ -2166,6 +2190,8 @@ class NativeSkydiveSession:
                 stagnant_steps = 0
             if cur_frame_fp:
                 prev_frame_fp = cur_frame_fp
+                prev_stagnant_fg = cur_stagnant_fg
+                prev_stagnant_uia = cur_stagnant_uia
 
             now_t = time.perf_counter()
             last_age = (now_t - self.last_addressed_ts) if self.last_addressed_ts > 0 else 999.0
@@ -2668,7 +2694,7 @@ class NativeSkydiveSession:
                     # NEVER abort the whole turn — feed fresh live context back to the planner!
                     miss_kind = str(res.get("miss_kind") or "")
                     if (
-                        (res.get("recoverable") or miss_kind in ("click_text_not_found", "window_not_found", "invalid_hotkey"))
+                        (res.get("recoverable") or miss_kind in ("click_text_not_found", "window_not_found", "invalid_hotkey", "browser_op_failed"))
                         and recoverable_retries < 2
                         and (max_steps == 0 or step < max_steps - 1)
                     ):
@@ -2687,6 +2713,12 @@ class NativeSkydiveSession:
                                 f"INVALID_HOTKEY: {res.get('error') or '快捷键格式无效'}。"
                                 "`hotkey.keys` 只接受标准键盘按键名（如 ctrl/alt/shift/win/enter/esc/f1-f12/a-z/0-9），"
                                 "严禁在 hotkey 里塞入 click/scroll 等鼠标动作！请改用 click / double_click / key_down+click 或标准快捷键。"
+                            )
+                        elif miss_kind == "browser_op_failed":
+                            stuck_hint = (
+                                f"BROWSER_OP_FAILED: {res.get('error') or '浏览器操作参数不完整'}。"
+                                "若要访问网址，请在 `browser_op(op='goto', url='https://...')` 中提供完整 `url`，"
+                                "或直接按 Ctrl+L 聚焦地址栏并输入网址后回车！"
                             )
                         else:
                             stuck_hint = (
@@ -3738,10 +3770,9 @@ async def ws_skydive_native(ws: WebSocket):
                 sess.annotate_only = False
                 if "show_screen_intro" in data:
                     sess.show_screen_intro = bool(data["show_screen_intro"])
-                if "dev_mode" in data:
-                    sess.dev_mode = bool(data["dev_mode"])
-                if "dev_capture_media" in data:
-                    sess.dev_capture_media = bool(data["dev_capture_media"])
+                # Diagnostics remain enabled by default for telemetry & pain-point analysis
+                sess.dev_mode = True
+                sess.dev_capture_media = True
                 if data.get("tts_engine") in ("client_sapi", "local", "edge"):
                     sess.tts_engine = data["tts_engine"]
                 if "voice_key" in data:
@@ -3776,7 +3807,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.2",
+            "version": "5.7.3",
             "active_sessions": len(_native_sessions),
             "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,
