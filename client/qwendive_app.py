@@ -185,6 +185,15 @@ else:
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
     kernel32 = ctypes.windll.kernel32
+    try:
+        kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        kernel32.OpenProcess.restype = wt.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+        kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
+        kernel32.CloseHandle.argtypes = [wt.HANDLE]
+        kernel32.CloseHandle.restype = wt.BOOL
+    except Exception:
+        pass
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 if user32 is not None:
@@ -609,18 +618,45 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
     needles = tuple(dict.fromkeys(x for x in (q, q_norm, *extra) if x))
 
     matches: list[tuple[int, int, str]] = []
+    fallback_matches: list[tuple[int, int, str]] = []
     cur_fg = int(user32.GetForegroundWindow() or 0)
     dwmapi = getattr(ctypes, "windll", None)
     dwmapi = getattr(dwmapi, "dwmapi", None) if dwmapi else None
     WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 
+    def _norm_win_text(s: str) -> str:
+        return re.sub(r"[\s\-_\.\u200b\u200c\u200d\ufeff]+", "", (s or "").lower())
+
+    # Fast-path: if the ALREADY-foreground visible window matches `query`, return success immediately!
+    if cur_fg and user32.IsWindowVisible(wt.HWND(cur_fg)) and not user32.IsIconic(wt.HWND(cur_fg)):
+        try:
+            fg_n = user32.GetWindowTextLengthW(wt.HWND(cur_fg))
+            fg_title = ""
+            if 1 <= fg_n <= 200:
+                fb = ctypes.create_unicode_buffer(fg_n + 1)
+                user32.GetWindowTextW(wt.HWND(cur_fg), fb, fg_n + 1)
+                fg_title = fb.value.strip()
+            fg_pname = _get_proc_name_for_hwnd(cur_fg)
+            if fg_title and "QwenDive" not in fg_title and fg_title not in ("Program Manager", "Default IME"):
+                fp_low = _norm_win_text(fg_pname)
+                ft_low = _norm_win_text(fg_title)
+                if "webview2" not in fp_low:
+                    for nd in needles:
+                        nd_c = _norm_win_text(nd)
+                        if exact and nd_c not in (fp_low.removesuffix("exe"), ft_low):
+                            continue
+                        if nd_c and (nd_c in fp_low or nd_c in ft_low):
+                            return True, f"{fg_pname} | {fg_title[:40]}"
+        except Exception:
+            pass
+
     def _cb(hwnd, _lp):
         if not user32.IsWindowVisible(hwnd):
             return True
-        # Skip tool windows (WS_EX_TOOLWINDOW=0x80) and DWM-cloaked background UWP/WebView windows (same filter as Alt+Tab!)
+        is_tool = False
+        # Skip DWM-cloaked background UWP/virtual-desktop ghost windows; defer tool windows to fallback pass!
         try:
-            if user32.GetWindowLongW(hwnd, -20) & 0x00000080:
-                return True
+            is_tool = bool(user32.GetWindowLongW(hwnd, -20) & 0x00000080)
             if dwmapi is not None:
                 cloaked = wt.DWORD(0)
                 if dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
@@ -646,20 +682,21 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
         title = b.value.strip()
         if not title or "QwenDive" in title or title in ("Program Manager", "Default IME"):
             return True
-        pname = _get_proc_name_for_hwnd(hwnd)
-        p_low = re.sub(r"[\s\-_\.]+", "", pname.lower())
+        pname = _get_proc_name_for_hwnd(int(hwnd))
+        p_low = _norm_win_text(pname)
         if "webview2" in p_low:
             return True
-        t_low = re.sub(r"[\s\-_\.]+", "", title.lower())
+        t_low = _norm_win_text(title)
         for nd in needles:
-            nd_c = re.sub(r"[\s\-_\.]+", "", nd.lower())
+            nd_c = _norm_win_text(nd)
             if exact and nd_c not in (p_low.removesuffix("exe"), t_low):
                 continue
             if nd_c and (nd_c in p_low or nd_c in t_low):
                 # Prefer exact exe match (+3), already-foreground (+2), process match (+2), visible main window (+1)
                 exact_exe = 3 if p_low.removesuffix("exe") == nd_c else (2 if nd_c in p_low else 1)
                 score = exact_exe + (2 if int(hwnd) == cur_fg else 0) + area_bonus
-                matches.append((score, int(hwnd), f"{pname} | {title[:40]}"))
+                bucket = fallback_matches if is_tool else matches
+                bucket.append((score, int(hwnd), f"{pname} | {title[:40]}"))
                 break
         return True
 
@@ -668,6 +705,8 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
     except Exception:
         pass
 
+    if not matches and fallback_matches:
+        matches = fallback_matches
     if not matches:
         return False, f"未找到已打开窗口:{query}"
     matches.sort(key=lambda x: x[0], reverse=True)
@@ -695,10 +734,19 @@ def get_window_context(include_uia: bool = False) -> dict[str, Any]:
         fg_title = f"{fg_proc} | {fg_title}"
 
     wins: list[str] = []
+    dwmapi = getattr(ctypes, "windll", None)
+    dwmapi = getattr(dwmapi, "dwmapi", None) if dwmapi else None
     WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 
     def _cb(hwnd, _lp):
         if user32.IsWindowVisible(hwnd):
+            try:
+                if dwmapi is not None:
+                    cloaked = wt.DWORD(0)
+                    if dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+                        return True
+            except Exception:
+                pass
             n = user32.GetWindowTextLengthW(hwnd)
             if 1 <= n < 140:
                 b = ctypes.create_unicode_buffer(n + 1)
@@ -1073,6 +1121,7 @@ def _execute(
     sw, sh = get_screen_size()
     details: list[str] = []
     extra_notes: list[str] = []
+    ocr_missed_texts: list[str] = []
     launch_hwnd = None
     artifact_check_result: dict[str, Any] | None = None
     readonly_check_only = bool(actions) and all(
@@ -1321,6 +1370,7 @@ def _execute(
                 if hit_xy is None and all(isinstance(a.get(k), (int, float)) and 0 <= a[k] <= 1000 for k in ("x", "y")):
                     hit_xy = (px, py)
                     hit_src = "coord_fallback"
+                    ocr_missed_texts.append(query_txt)
                 if hit_xy is None:
                     return {
                         "ok": False,
@@ -1543,6 +1593,8 @@ def _execute(
     }
     if artifact_check_result is not None:
         out["artifact_check"] = artifact_check_result
+    if ocr_missed_texts:
+        out["ocr_missed_texts"] = ocr_missed_texts
     return out
 
 
@@ -2766,6 +2818,8 @@ class QwenDiveWorker(QtCore.QObject):
                     "dev_mode": self.dev_mode,
                     "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
                     "continuous_mode": bool(self.continuous_mode),
+                    "voice_reply_enabled": bool(self.voice_reply_enabled),
+                    "mic_muted": bool(self.mic_muted),
                 }
             )
         else:
@@ -3649,6 +3703,8 @@ class QwenDiveWorker(QtCore.QObject):
                                     "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
                                     "max_lanes": self.max_lanes,
                                     "continuous_mode": bool(self.continuous_mode),
+                                    "voice_reply_enabled": bool(self.voice_reply_enabled),
+                                    "mic_muted": bool(self.mic_muted),
                                 }
                                 if self.selected_model and self.selected_model in self.available_models:
                                     cfg_payload["model"] = self.selected_model
@@ -4906,11 +4962,6 @@ class QwenDiveConsole(QtWidgets.QWidget):
             self.btn_comp_mic.clicked.connect(on_toggle_mic_mute)
         comp_bar.addWidget(self.btn_comp_mic)
 
-        self.btn_comp_cont = _ContinuousButton()
-        self.btn_comp_cont.setObjectName("ContinuousCircleBtn")
-        self.btn_comp_cont.clicked.connect(self._on_continuous_clicked)
-        comp_bar.addWidget(self.btn_comp_cont)
-
         self.btn_comp_cta = _ComposerCtaButton()
         self.btn_comp_cta.setObjectName("ComposerCircleBtn")
         self.btn_comp_cta.clicked.connect(self._on_cta_clicked)
@@ -4958,7 +5009,6 @@ class QwenDiveConsole(QtWidgets.QWidget):
 
     def set_continuous_ui(self, on: bool) -> None:
         self._continuous_ui = bool(on)
-        self.btn_comp_cont.set_on(self._continuous_ui)
 
     def _on_cta_clicked(self) -> None:
         txt = self.command_box.text().strip()
@@ -5064,7 +5114,6 @@ class QwenDiveConsole(QtWidgets.QWidget):
             self.btn_settings.setToolTip(tr("console.btn_settings_tip"))
         self.btn_quit.setText(tr("console.btn_quit"))
         self.btn_comp_model.setToolTip(tr("console.model_tip"))
-        self.btn_comp_cont.apply_language()
         self.set_mic_muted_ui(self._mic_muted_ui)
         if IS_MAC:
             self.text_only.setText(tr("console.mac_text_only"))
@@ -5381,6 +5430,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         m = bool(muted)
         self.worker.mic_muted = m
         self.console.set_mic_muted_ui(m)
+        self.worker.enqueue({"type": "config", "mic_muted": m})
         if m:
             self._on_caption("🔇 纯文本模式（已闭麦）" if get_lang() == "zh" else "🔇 Text-only (Mic muted)")
             self.console.append_log("🔇 已闭麦，切换为纯文本控制模式（点击右下角 🔇 可重新开麦）。")
@@ -5390,6 +5440,21 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def toggle_mic_mute(self) -> None:
         self.set_mic_muted(not self.worker.mic_muted)
+
+    def set_voice_reply_enabled(self, enabled: bool, *, speak_ack: str = "") -> None:
+        on = bool(enabled)
+        self.worker.voice_reply_enabled = on
+        if not on:
+            self.worker.speaker.stop()
+        self._tray_tts_act.setText(tr("tray.tts_on") if on else tr("tray.tts_off"))
+        self.console.set_voice_reply_ui(on)
+        self._refresh_sub_info()
+        self.worker.enqueue({"type": "config", "voice_reply_enabled": on})
+        self.console.append_log(
+            "🔊 已开启 QwenDive 语音播报。" if on else "🔇 已切回默认静音模式（QwenDive 不说话，仅文字+动作）。"
+        )
+        if on and speak_ack:
+            self.worker.maybe_speak(speak_ack)
 
     def toggle_continuous_mode(self) -> None:
         on = not self.worker.continuous_mode
@@ -5410,6 +5475,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.set_mic_muted(True)
         elif op == "unmute_mic":
             self.set_mic_muted(False)
+        elif op == "tts_on":
+            self.set_voice_reply_enabled(True, speak_ack="语音播报已打开，现在你可以听到我说话了。")
+        elif op == "tts_off":
+            self.set_voice_reply_enabled(False)
         elif op == "sleep":
             self.set_session_active(False)
 
@@ -5458,7 +5527,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.set_session_active(True)
         self.console.append_log(f"⌨️ {clean}")
         is_self_ctrl = bool(re.search(
-            r"闭麦|关麦|开麦|麦克风|纯文本|仅文字|休眠|待机|mute\s*mic|unmute\s*mic|text[- ]only|sleep",
+            r"闭麦|关麦|开麦|麦克风|纯文本|仅文字|休眠|待机|语音播报|语音回复|发出声音|静音回复|mute\s*mic|unmute\s*mic|text[- ]only|sleep|tts",
             clean, re.I,
         ))
         if IS_MAC:
@@ -5607,13 +5676,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.tray.show()
 
     def _toggle_voice_reply(self):
-        self.worker.voice_reply_enabled = not self.worker.voice_reply_enabled
-        if not self.worker.voice_reply_enabled:
-            self.worker.speaker.stop()
-        self._tray_tts_act.setText(tr("tray.tts_on") if self.worker.voice_reply_enabled else tr("tray.tts_off"))
-        self.console.set_voice_reply_ui(self.worker.voice_reply_enabled)
-        self._refresh_sub_info()
-        self.console.append_log("🔊 已开启 QwenDive 语音播报。" if self.worker.voice_reply_enabled else "🔇 已切回默认静音模式（QwenDive 不说话，仅文字+动作）。")
+        self.set_voice_reply_enabled(not self.worker.voice_reply_enabled)
 
     def _toggle_duplex_mic(self):
         self.worker.duplex_always_listen = not self.worker.duplex_always_listen

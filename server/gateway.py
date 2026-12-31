@@ -49,7 +49,7 @@ if __package__:
         search_term,
         simple_expression,
     )
-    from .utterance import is_meaningless_noise, parse_request, parse_self_control_intent
+    from .utterance import is_meaningless_noise, parse_request, parse_self_control_intent, parse_sideband_system_op
     from .approval import (
         contains_sensitive_command,
         sanitize_click_text_actions,
@@ -115,7 +115,7 @@ else:
         search_term,
         simple_expression,
     )
-    from utterance import is_meaningless_noise, parse_request, parse_self_control_intent
+    from utterance import is_meaningless_noise, parse_request, parse_self_control_intent, parse_sideband_system_op
     from approval import (
         contains_sensitive_command,
         sanitize_click_text_actions,
@@ -195,7 +195,7 @@ THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.7.5")
+app = FastAPI(title="QwenDive-Gateway", version="5.7.6")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -524,7 +524,10 @@ _SKYDIVE_SYSTEM_BASE = (
     "6. SELECTIVE EXECUTION & CONTINUATION CONTEXT: Only return `addressed:false` on unmistakable third-party human chat / meeting talk. NEVER ignore user corrections, complaints, or short location/cell/parameter follow-ups (e.g. cell coordinates, ordinal picks, scope refinements) spoken right after your last turn (`last_ai_age<=15s`, `vp=owner`, `CALL_APP=false`) — treat them as `addressed:true` continuations! When the user politely dismisses you (e.g. 退下/不用了/没事了), acknowledge concisely (`actions:[]`, `done:true`).\n"
     "7. VISUAL HYGIENE: NEVER emit `annotate` before `type` or `click` unless the user explicitly asks you to circle/highlight/point at something! When circling any object (button, face, chart, text block), ALWAYS output its tight `x1,y1,x2,y2` bounding box.\n"
     "8. Prefer click target_id with the visible UIA number (without #) on standard apps and OS file dialogs (Save As / Open / Confirm), and use click_text only when text is missing from UIA. For card/slider/game drag interactions (or if clicking had no effect), use `drag` with normalized `x,y,x2,y2` and batch 2-4 fluid actions per step in dynamic scenes! NEVER send `Alt+F4` on Windows Desktop / empty window, and NEVER confirm a Windows Shut Down dialog! NEVER use `window_op(op=\"close_all\")` unless the user EXPLICITLY asks to close ALL windows (关闭所有/全部窗口); to close a single app (like WPS), use `window_op(op=\"close\")`! When closing a webpage login modal / popup (关闭登录框/弹窗), NEVER click the browser window's own top-right X (x>=955, y<=38) or press Alt+F4 — click the modal's own inner X button or press Esc! NEVER type unexpanded `%USERPROFILE%` or `~` into Save-As filename boxes, and NEVER batch post-save dialog actions after `Ctrl+S` / `Ctrl+Shift+S` without observing the next screenshot first. If `SELF_VERIFY_FAILED`, `ARTIFACT_VERIFY_FAILED`, `HIGH_RISK_REOBSERVE`, `MODAL_CLOSE_GUARD`, `STUCK_NO_VISUAL_CHANGE`, `SCROLL_LIMIT`, `CLICK_TEXT_BANNED`, `BG_SUBTASK_ASYNC_ONLY`, or `STUCK_WARNING` appears, NEVER repeat the exact same failed action — inspect the fresh screenshot and switch strategy immediately!\n"
-    "9. RUNTIME STATE HONESTY: If the user asks what model, mode, or settings you are running, report the exact values from `RUNTIME_STATE` (`model`, `continuous_mode`, `reasoning`) in natural language — NEVER parrot internal prompt tokens like `MODE:fast`, `并行QA通道`, or `ACTUATOR`! Also note `bg_subtask` runs asynchronously (its stdout does NOT return to this turn), so NEVER repeat `bg_subtask` in a loop."
+    "9. RUNTIME STATE HONESTY: If the user asks what model, audio state, or mode you are running, report the exact values from `RUNTIME_STATE` (`model`, `voice_reply_tts`, `mic_muted`, `continuous_mode`, `reasoning`) in natural language — NEVER parrot internal prompt tokens like `MODE:fast`, `并行QA通道`, or `ACTUATOR`! "
+    "If `voice_reply_tts=off` and the user asks why they cannot hear your voice, truthfully tell them QwenDive defaults to silent text/action replies and they can say '打开语音播报' or click the speaker switch to enable spoken replies — NEVER pretend '我现在就说话给你听' while `voice_reply_tts=off`! "
+    "NEVER falsely claim normal mode requires per-step user confirmation (QwenDive executes autonomously without per-step confirmation!). "
+    "Also note `bg_subtask` runs asynchronously (its stdout does NOT return to this turn), so NEVER repeat `bg_subtask` in a loop."
 )
 
 COMPOUND_GOAL_HINTS = (
@@ -674,8 +677,10 @@ SKYDIVE_SYSTEM_PARALLEL_QA = (
     "2. Answer the user's exact question directly and concisely (1-2 crisp Chinese sentences in `explanation` and <=24 char summary in `speak`). "
     "NEVER return empty `speak` AND empty `explanation` when answering a question, and NEVER write unsolicited encyclopedia/screen introductions unless explicitly asked!\n"
     "3. ACCURATE CAPABILITY & HONESTY: QwenDive CAN fully operate Windows/Mac/Android apps, browsers, drawing tools, and games via its actuator lane — NEVER falsely tell the user '当前是标注模式' or '我无法操控游戏/软件'! "
-    "When the user asks what model or mode is active, ALWAYS report the exact values from `RUNTIME_STATE` (`model`, `continuous_mode`, `reasoning`) in natural language — NEVER parrot internal tokens like `MODE:fast` or `并行QA通道`! "
-    "At the same time, because THIS parallel QA reply itself does not execute clicks, NEVER falsely promise '好的，正在打开/我会在浏览器中搜索...' — only report what is visible on screen or what ACTIVE_PEER_LANES is already doing.\n"
+    "When the user asks what model, audio state, or mode is active, ALWAYS report the exact values from `RUNTIME_STATE` (`model`, `voice_reply_tts`, `mic_muted`, `continuous_mode`, `reasoning`) in natural language — NEVER parrot internal tokens like `MODE:fast` or `并行QA通道`! "
+    "If `voice_reply_tts=off` and the user asks why they cannot hear you speak, explain truthfully that QwenDive defaults to silent replies and they can say '打开语音播报' to turn on voice output! "
+    "NEVER falsely claim normal mode requires per-step user confirmation (QwenDive executes autonomously without per-step confirmation). "
+    "Because THIS parallel QA reply itself does not execute clicks, NEVER falsely promise '好的，正在打开/我会在浏览器中搜索...', and when `ACTIVE_PEER_LANES:none`, NEVER claim '已交由主控通道执行' or '主控通道正在处理' — only report real visible screen state or real active peer lanes.\n"
     "4. Set `done=true`, `addressed=true`."
 )
 
@@ -1179,7 +1184,8 @@ async def _verify_screen(
             "重要核验原则："
             "1) 若用户目标是【关闭/关掉/退出/删除/清空/撤销/最小化/移走】某窗口、标签、弹窗或内容，则该对象已消失、窗口标题已切换离开、或目标区已清空即为成功（confirmed 必须为 true，切勿因目标窗口/内容不在画面中而误判失败）；"
             "2) 忽略截图里可能出现的 QwenDive 自身控制台或悬浮胶囊的历史日志文字，切勿将历史报错当作本次操作失败；"
-            "3) 若点偏了、目标按钮/输入框没触发、页面毫无变化或出现意外遮挡弹窗，confirmed 必须为 false。"
+            "3) 若点偏了、目标按钮/输入框没触发、页面毫无变化或出现意外遮挡弹窗，confirmed 必须为 false；"
+            "4) 若用户目标包含【以用户最新改道/修正目标为准】，只需严格核验最新修正目标是否生效，切勿因被替代的旧弹窗或旧按钮未出现而误判失败！"
             "在 visible_evidence 里用 <=24 字说明当前画面实际状态。"
             f"{desktop_ctx}\n用户目标：{expected if kind == 'desktop' else ''}"
         ),
@@ -1235,8 +1241,8 @@ def _action_loop_signature(actions: list[dict[str, Any]]) -> str:
     """Coarse normalized action signature for loop/oscillation detection.
 
     Drops pure `wait` padding, quantizes coordinates into 50-unit buckets (~5% of screen),
-    and normalizes scrolls by direction so jittered clicks and wait-padded ping-pong sequences
-    cannot evade loop detection.
+    normalizes scrolls by direction, and merges positional `click` / `click_text` into one
+    click bucket so alternating `click` and `click_text` at the same spot cannot evade detection.
     """
     norm: list[list[Any]] = []
     for a in actions:
@@ -1246,6 +1252,9 @@ def _action_loop_signature(actions: list[dict[str, Any]]) -> str:
         if act == "scroll":
             dy = int(a.get("dy") or -400)
             norm.append(["scroll", "up" if dy > 0 else "down"])
+            continue
+        if act in ("click", "click_text") and isinstance(a.get("x"), (int, float)) and isinstance(a.get("y"), (int, float)):
+            norm.append(["click_pos", f"x={int(a['x']) // 50}", f"y={int(a['y']) // 50}"])
             continue
         row: list[Any] = [act]
         for k in ("target_id", "app", "op", "text", "key", "keys", "button"):
@@ -1374,7 +1383,7 @@ async def _plan_skydive_windows_batch(
     )
     user_prompt = (
         f"STEP:{step_label} MODE:{track} SCREEN:{sw}x{sh} FG:{fg} UIPI_BLOCKED:{str(bool(win_ctx.get('uipi_blocked'))).lower()} CALL_APP:{str(call_app).lower()} USER_DREW_INK:{str(drew_ink).lower()}\n"
-        f"RUNTIME_STATE: model={eff_model} continuous_mode={'on' if continuous_mode else 'off'} reasoning={eff_reasoning}\n"
+        f"RUNTIME_STATE: model={eff_model} voice_reply_tts={'on' if actx.get('voice_reply_enabled') else 'off'} mic_muted={'on' if actx.get('mic_muted') else 'off'} continuous_mode={'on' if continuous_mode else 'off'} reasoning={eff_reasoning} (autonomous_execution=on_no_per_step_confirm; normal_step_cap={DEFAULT_MAX_STEPS}; continuous_step_cap=unlimited)\n"
         f"{cont_hint}"
         f"{speed_hint}"
         f"WINS:{json.dumps(open_wins, ensure_ascii=False)}\n"
@@ -1550,7 +1559,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.5",
+            "version": "5.7.6",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -1887,6 +1896,8 @@ class NativeSkydiveSession:
         # never silently block on outbound Edge TTS network calls.
         self.tts_engine: str = os.environ.get("QWENDIVE_TTS_ENGINE", "client_sapi").strip().lower() or "client_sapi"
         self.voice_key: str = "xiaoxiao"
+        self.voice_reply_enabled: bool = False
+        self.mic_muted: bool = False
         self.ptt_active: bool = False
         self.last_addressed_ts: float = 0.0
         self.last_ai_said: str = ""
@@ -2472,6 +2483,8 @@ class NativeSkydiveSession:
                 "step": step,
                 "max_steps": 0 if continuous_mode else (max_steps or DEFAULT_MAX_STEPS),
                 "continuous_mode": continuous_mode,
+                "voice_reply_enabled": self.voice_reply_enabled,
+                "mic_muted": self.mic_muted,
                 "stuck_hint": stuck_hint,
                 "live_steering": correction,
                 "desktop_scope": self.desktop.hint(scoped),
@@ -2911,6 +2924,16 @@ class NativeSkydiveSession:
                 if res.get("win_ctx"):
                     self.win_ctx = res["win_ctx"]
                 new_fg = str(self.win_ctx.get("foreground_title", ""))
+                # Record any OCR-missed `click_text` queries that silently fell back to coordinates
+                # so subsequent steps stop retrying OCR on the same missing text on this window!
+                if res.get("ocr_missed_texts"):
+                    if new_fg != failed_click_texts_fg:
+                        failed_click_texts_fg = new_fg
+                        failed_click_texts.clear()
+                    for missed_q in res.get("ocr_missed_texts") or []:
+                        mq = str(missed_q or "").strip().lower()
+                        if mq:
+                            failed_click_texts.add(mq)
 
                 non_wait_acts = [str(a.get("act", "")).lower() for a in exec_actions if str(a.get("act", "")).lower() != "wait"]
                 is_pure_scroll_step = bool(non_wait_acts) and all(ak == "scroll" for ak in non_wait_acts)
@@ -3093,11 +3116,32 @@ class NativeSkydiveSession:
                     return
                 _MUTATING_VERIFY_ACTS = {
                     "click", "double_click", "right_click", "click_text", "type", "drag",
-                    "open_app", "hotkey", "browser_op", "window_op", "system_op", "phone_op",
+                    "open_app", "hotkey", "browser_op", "window_op", "phone_op",
                 }
-                if act_types & _MUTATING_VERIFY_ACTS:
+                _HEADLESS_SYSTEM_OPS = {
+                    "volume_set", "volume_up", "volume_down", "volume_mute",
+                    "media_play_pause", "clipboard_set", "clipboard_copy", "clipboard_read", "check_file",
+                }
+                has_visual_system_op = any(
+                    str(a.get("act", "")).lower() == "system_op"
+                    and str(a.get("op", "")).strip().lower() not in _HEADLESS_SYSTEM_OPS
+                    for a in exec_actions
+                )
+                has_headless_only_system_op = bool(exec_actions) and all(
+                    str(a.get("act", "")).lower() in ("system_op", "wait")
+                    and (
+                        str(a.get("act", "")).lower() == "wait"
+                        or str(a.get("op", "")).strip().lower() in _HEADLESS_SYSTEM_OPS
+                    )
+                    for a in exec_actions
+                )
+                if (act_types & _MUTATING_VERIFY_ACTS) or has_visual_system_op:
                     mutated_this_turn = True
                     verified_this_turn = False
+                elif has_headless_only_system_op and not mutated_this_turn:
+                    # Deterministic non-visual OS APIs (e.g. Core Audio volume_set/mute, clipboard read/set)
+                    # are verified directly by OS return status — never force screenshot verification!
+                    verified_this_turn = True
                 if act_types - {"wait", "callout", "annotate", "draw", "recall_memory", "bg_subtask"}:
                     self.desktop.remember(user_text, self.win_ctx)
                 if "open_app" in act_types:
@@ -3247,7 +3291,9 @@ class NativeSkydiveSession:
                     self.win_ctx = v_ctx
                 if v_frame and turn_id == self.turn_id and not self.live_steering:
                     effective_verify_goal = (
-                        f"{user_text}（用户最新纠正：{'；'.join(correction)}）" if correction else user_text
+                        f"【以用户最新改道/修正目标为准】{'；'.join(correction)}（原初始背景：{user_text}，如已被最新指令替代则切勿要求旧目标同时成立）"
+                        if correction
+                        else user_text
                     )
                     v_ok, v_msg = await _verify_screen(
                         v_frame,
@@ -3270,6 +3316,9 @@ class NativeSkydiveSession:
                         screenshot_b64=v_frame,
                     )
                     if v_ok:
+                        verified_this_turn = True
+                    elif not exec_actions and self_verify_retries >= 1:
+                        # Model already observed screen and concluded no further action is needed; avoid futile empty retry loops
                         verified_this_turn = True
                     elif self_verify_retries < 2 and (max_steps == 0 or step < max_steps - 1):
                         self_verify_retries += 1
@@ -3470,6 +3519,9 @@ class NativeSkydiveSession:
                 last_age = (now_t - self.last_addressed_ts) if self.last_addressed_ts > 0 else 999.0
                 actx = {
                     "step": 1,
+                    "continuous_mode": bool(self.continuous_mode),
+                    "voice_reply_enabled": self.voice_reply_enabled,
+                    "mic_muted": self.mic_muted,
                     "last_turn_age_s": last_age,
                     "last_ai_said": self.last_ai_said,
                     "recent_overheard": self.recent_overheard,
@@ -3625,7 +3677,7 @@ class NativeSkydiveSession:
         self._last_early_steer = ""
         self._last_spec_text = ""
 
-        # 0. Direct assistant self-control channel (mute/unmute mic, sleep, continuous mode): 0ms real action, zero LLM hallucination!
+        # 0. Direct assistant self-control channel (mute/unmute mic, tts on/off, sleep, continuous mode): 0ms real action!
         ctrl_op = parse_self_control_intent(clean)
         if ctrl_op:
             if ctrl_op in ("continuous_on", "continuous_off"):
@@ -3638,10 +3690,20 @@ class NativeSkydiveSession:
                     else "持续模式已关闭。"
                 )
             else:
+                if ctrl_op == "tts_on":
+                    self.voice_reply_enabled = True
+                elif ctrl_op == "tts_off":
+                    self.voice_reply_enabled = False
+                elif ctrl_op == "mute_mic":
+                    self.mic_muted = True
+                elif ctrl_op == "unmute_mic":
+                    self.mic_muted = False
                 await self.send_json({"type": "client_control", "op": ctrl_op})
                 reply_map = {
                     "mute_mic": "已为你闭麦，切换为纯文本控制模式；可随时打字发指令，或点界面麦克风图标开麦。",
                     "unmute_mic": "已重新打开麦克风，现在可以直接语音对话了。",
+                    "tts_on": "已开启语音播报，现在可以直接听到我的语音回复了。",
+                    "tts_off": "已关闭语音播报，切回静音文字模式。",
                     "sleep": "好的，已进入待机休眠；需要时点击托盘或悬浮球即可唤醒。",
                 }
                 rep = reply_map.get(ctrl_op, "已执行客户端控制指令。")
@@ -3717,6 +3779,49 @@ class NativeSkydiveSession:
             force_addr = dec == "pass"
         else:
             force_addr = True
+
+        # 2.5 Focus-free Sideband OS Shortcut (e.g. system volume / mute):
+        # Executes immediately without waiting behind a busy multi-step GUI actuator lane!
+        sb_act = parse_sideband_system_op(clean)
+        is_android_sess = str((self.win_ctx or {}).get("client_os") or self.client_platform or "").strip().lower() == "android"
+        if (
+            sb_act is not None
+            and not self.annotate_only
+            and not override_frame_b64
+            and not is_android_sess
+            and self.pending_approval_ev is None
+        ):
+            self.last_addressed_ts = time.perf_counter()
+            if utt_id:
+                await self.send_json({"type": "command_confirmed", "utt_id": utt_id})
+
+            async def _run_sideband() -> None:
+                try:
+                    t_sb = time.perf_counter()
+                    res_sb = await self.execute_batch_on_client([sb_act], mode="fast", timeout_s=8.0)
+                    sb_ms = (time.perf_counter() - t_sb) * 1000.0
+                    ok_sb = bool(res_sb.get("ok"))
+                    rep_sb = f"已{sb_act['label']}。" if ok_sb else str(res_sb.get("error") or "系统操作未完成")
+                    self._log_telemetry(
+                        "turn_step",
+                        turn_id=self.turn_id,
+                        step=1,
+                        track="sideband",
+                        asr_text=clean,
+                        actions=[sb_act],
+                        reply_text=rep_sb,
+                        done=True,
+                        exec_ok=ok_sb,
+                        exec_error="" if ok_sb else rep_sb,
+                        exec_ms=sb_ms,
+                    )
+                    self.last_ai_said = rep_sb
+                    await self.send_json({"type": "speak_text", "turn_id": self.turn_id, "text": rep_sb, "utt_id": utt_id})
+                except Exception:
+                    pass
+
+            asyncio.create_task(_run_sideband())
+            return
 
         self._input_revision += 1
         item = {
@@ -4149,6 +4254,10 @@ async def ws_skydive_native(ws: WebSocket):
                 sess.annotate_only = False
                 if "show_screen_intro" in data:
                     sess.show_screen_intro = bool(data["show_screen_intro"])
+                if "voice_reply_enabled" in data:
+                    sess.voice_reply_enabled = bool(data["voice_reply_enabled"])
+                if "mic_muted" in data:
+                    sess.mic_muted = bool(data["mic_muted"])
                 if "continuous_mode" in data:
                     was_on = sess.continuous_mode
                     sess.continuous_mode = bool(data["continuous_mode"])
@@ -4208,7 +4317,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.5",
+            "version": "5.7.6",
             "vlm_model": SYSTEM2_MODEL,
             "available_models": _available_models(),
             "active_sessions": len(_native_sessions),

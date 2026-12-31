@@ -71,6 +71,25 @@ class Request:
     current_view: bool = False
 
 
+def _has_trailing_imperative(body: str) -> bool:
+    """True when a compound sentence starts with a question/complaint but ends with an explicit action clause."""
+    sub_clauses = [c.strip() for c in re.split(r"[？?。！!；;]+", body) if c.strip()]
+    if len(sub_clauses) < 2:
+        return False
+    for tail_c in sub_clauses[1:]:
+        tail_clean = tail_c
+        for _ in range(6):
+            pm = _PREFIX.match(tail_clean)
+            if not pm:
+                break
+            tail_clean = tail_clean[pm.end():]
+        if tail_clean and not _MENTION.search(tail_clean) and (
+            _CONTROL.match(tail_clean) or _LITERAL.match(tail_clean) or _WEB.match(tail_clean)
+        ):
+            return True
+    return False
+
+
 def parse_request(text: str) -> Request:
     """Classify the leading speech act. Unclear speech may need model review."""
     body = text.strip(" \t，,。")
@@ -93,6 +112,8 @@ def parse_request(text: str) -> Request:
     if _LITERAL.match(body):
         return Request("literal")
     if _QUERY.match(body) or _MENTION.search(body):
+        if _has_trailing_imperative(body):
+            return Request("action")
         return Request("question")
     if body[:1] in _PAIRS:
         return Request("question" if any(c in body for c in "？?") else "unclear")
@@ -110,6 +131,8 @@ def parse_request(text: str) -> Request:
         return Request("correction" if re.search(r"好像|错了|不对|刚刚发的是|不是", body) else "action")
     # Strip concessive "随便怎么都行/怎么玩都行" before checking interrogative "怎么"
     q_body = re.sub(r"(?:随便)?怎么(?:玩|弄|搞|做|样)?都行", "", body)
+    if _has_trailing_imperative(body):
+        return Request("action")
     if re.search(r"什么意思|什么|怎么|解释|哪[个里]|多少|几个|有没有|区别|对比|报错|帮我想|想个|看看|[？?]$", q_body):
         return Request("question")
     return Request("unclear")
@@ -168,6 +191,53 @@ _SELF_CONT_OFF_RE = re.compile(
     r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
     re.I,
 )
+_SELF_TTS_ON_RE = re.compile(
+    r"^(?:(?:好的?|那|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,4}"
+    r"(?:(?:打开|开启|恢复|启用|取消静音)(?:你的)?(?:语音播报|语音回复|语音朗读|声音播报|播报声音)|"
+    r"(?:打开|开启)你的声音|取消静音回复|(?:可以)?发出(?:声音|语音)|"
+    r"(?:turn\s+on|enable|unmute)\s+(?:voice\s+reply|tts|speech\s+output))"
+    r"(?:吧|了|啊|呀|一下|吗|please)?[？?。！!\s]*$",
+    re.I,
+)
+_SELF_TTS_OFF_RE = re.compile(
+    r"^(?:(?:好的?|那|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,4}"
+    r"(?:(?:关闭|关掉|停止|取消)(?:你的)?(?:语音播报|语音回复|语音朗读|声音播报|播报声音)|"
+    r"(?:切回|切换(?:到|成)?|开启)?静音回复|(?:不要|别)(?:再)?(?:出声|说话|语音播报)了?|"
+    r"(?:turn\s+off|disable|mute)\s+(?:voice\s+reply|tts|speech\s+output))"
+    r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
+    re.I,
+)
+_SIDEBAND_COMPOUND_RE = re.compile(r"然后|接着|并且|再去|再帮|打开|启动|搜索|点击|输入|[\"'“”‘’「」]")
+_SIDEBAND_VOL_SET_RE = re.compile(
+    r"^(?:(?:请|请你|帮我|给我|麻烦你?|先|现在)?[\s，,]*){0,4}"
+    r"(?:把|将)?(?:电脑|系统)?(?:的)?(?:声音|音量)(?:调(?:到|至|成|节到|节至)?|设(?:置)?(?:为|成|到)?|改(?:到|至|为|成)?)\s*"
+    r"(\d{1,3})\s*(?:%|个?百分点|分)?(?:吧|了|啊|呀|一下)?[。！!\s]*$",
+    re.I,
+)
+_SIDEBAND_VOL_DOWN_RE = re.compile(
+    r"^(?:(?:请|请你|帮我|给我|麻烦你?|先|现在)?[\s，,]*){0,4}"
+    r"(?:(?:把|将)?(?:电脑|系统)?(?:的)?(?:声音|音量)(?:调低|降低|减小|调小|小一点|低一点)(?:一点|一些|下|一下)?|"
+    r"(?:调低|降低|减小|调小)(?:一点|一些|下|一下)?(?:电脑|系统)?(?:的)?(?:声音|音量)|"
+    r"(?:turn|lower)\s+(?:the\s+)?(?:system\s+)?volume\s*(?:down)?|volume\s+down)"
+    r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
+    re.I,
+)
+_SIDEBAND_VOL_UP_RE = re.compile(
+    r"^(?:(?:请|请你|帮我|给我|麻烦你?|先|现在)?[\s，,]*){0,4}"
+    r"(?:(?:把|将)?(?:电脑|系统)?(?:的)?(?:声音|音量)(?:调高|提高|加大|增大|调大|大一点|高一点)(?:一点|一些|下|一下)?|"
+    r"(?:调高|提高|加大|增大|调大)(?:一点|一些|下|一下)?(?:电脑|系统)?(?:的)?(?:声音|音量)|"
+    r"(?:turn|raise)\s+(?:the\s+)?(?:system\s+)?volume\s*(?:up)?|volume\s+up)"
+    r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
+    re.I,
+)
+_SIDEBAND_VOL_MUTE_RE = re.compile(
+    r"^(?:(?:请|请你|帮我|给我|麻烦你?|先|现在)?[\s，,]*){0,4}"
+    r"(?:(?:把|将)?(?:电脑|系统)(?:的)?(?:声音|音量)?(?:静音|关(?:了|掉|闭))|"
+    r"(?:取消|解除)(?:电脑|系统)(?:的)?静音|"
+    r"(?:mute|unmute)\s+(?:the\s+)?(?:system|computer)\s+(?:volume|audio|sound))"
+    r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
+    re.I,
+)
 
 
 def is_meaningless_noise(text: str) -> bool:
@@ -175,8 +245,32 @@ def is_meaningless_noise(text: str) -> bool:
     return not bool(_MEANINGFUL_CHAR_RE.search((text or "").strip()))
 
 
+def parse_sideband_system_op(text: str) -> dict[str, str] | None:
+    """Recognize focus-free OS audio/system primitives that can run immediately without waiting behind busy GUI tasks."""
+    clean = (text or "").strip()
+    if not clean or len(clean) > 42 or _SIDEBAND_COMPOUND_RE.search(clean):
+        return None
+    for _ in range(3):
+        m = _SELF_CTRL_LEAD_RE.match(clean)
+        if not m:
+            break
+        clean = clean[m.end():].strip()
+    if not clean:
+        return None
+    if m := _SIDEBAND_VOL_SET_RE.fullmatch(clean):
+        pct = max(0, min(100, int(m.group(1))))
+        return {"act": "system_op", "op": "volume_set", "value": str(pct), "label": f"设置系统音量{pct}%"}
+    if _SIDEBAND_VOL_DOWN_RE.fullmatch(clean):
+        return {"act": "system_op", "op": "volume_down", "label": "调低系统音量"}
+    if _SIDEBAND_VOL_UP_RE.fullmatch(clean):
+        return {"act": "system_op", "op": "volume_up", "label": "调高系统音量"}
+    if _SIDEBAND_VOL_MUTE_RE.fullmatch(clean):
+        return {"act": "system_op", "op": "volume_mute", "label": "切换系统静音"}
+    return None
+
+
 def parse_self_control_intent(text: str) -> str:
-    """Parse direct assistant self-control directives -> 'mute_mic' | 'unmute_mic' | 'sleep' | 'continuous_on' | 'continuous_off' | ''."""
+    """Parse direct assistant self-control directives -> 'mute_mic' | 'unmute_mic' | 'tts_on' | 'tts_off' | 'sleep' | 'continuous_on' | 'continuous_off' | ''."""
     clean = (text or "").strip()
     if not clean or len(clean) > 48 or _EXTERNAL_AUDIO_SCOPE_RE.search(clean):
         return ""
@@ -191,6 +285,10 @@ def parse_self_control_intent(text: str) -> str:
         return "continuous_off"
     if _SELF_CONT_ON_RE.fullmatch(clean):
         return "continuous_on"
+    if _SELF_TTS_OFF_RE.fullmatch(clean):
+        return "tts_off"
+    if _SELF_TTS_ON_RE.fullmatch(clean):
+        return "tts_on"
     if _SELF_UNMUTE_MIC_RE.fullmatch(clean):
         return "unmute_mic"
     if _SELF_MUTE_MIC_RE.fullmatch(clean):

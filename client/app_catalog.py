@@ -225,11 +225,16 @@ def _is_ordered_subseq(short: str, long: str) -> bool:
 def _suggest(query: str, apps: tuple[AppEntry, ...], *, limit: int = 3) -> tuple[str, ...]:
     scores: dict[str, float] = {}
     q_ph = _phonetic_en(query)
+    q_cjk = "".join(ch for ch in query if "\u4e00" <= ch <= "\u9fff")
     for app in apps:
         label = _key(app.name)
         score = SequenceMatcher(None, query, label, autojunk=False).ratio()
         if len(query) >= 2 and (query in label or label in query):
             score = max(score, 0.72)
+        # General 2-char CJK homophone/ASR-slip boost (e.g. "豆宝" -> "豆包"):
+        # exact same length 2 and sharing first CJK character ranks into candidates cleanly.
+        if q_cjk and len(q_cjk) == 2 and len(label) == 2 and label[0] == q_cjk[0]:
+            score = max(score, 0.62)
         if q_ph and len(q_ph) >= 3:
             l_ph = _phonetic_en(label)
             if l_ph:

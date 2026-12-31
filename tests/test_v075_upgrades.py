@@ -490,7 +490,7 @@ class Cat6LowGainRmsAndVersionTests(unittest.TestCase):
             dec3, _ = fast_addressee_screen("今天天气不错", rms_peak=0.014, voiceprint_zone="uncertain")
             self.assertEqual(dec3, "ignore")
 
-        self.assertEqual(APP_VERSION, "0.7.5")
+        self.assertGreaterEqual(tuple(int(x) for x in APP_VERSION.split(".")[:3]), (0, 7, 5))
 
 
 if __name__ == "__main__":

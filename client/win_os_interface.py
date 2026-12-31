@@ -769,7 +769,21 @@ def set_master_volume_percent(pct: int) -> tuple[bool, str]:
             hr = _vtbl(vol_ptr, 7, ctypes.c_long, ctypes.c_float, ctypes.c_void_p)(vol_ptr, float(level) / 100.0, None)
             if hr != 0:
                 return False, f"设置主音量失败 (0x{hr & 0xFFFFFFFF:08X})"
-            return True, f"system:volume_set({level}%)"
+            # Unmute master audio automatically when setting a non-zero target volume (vtbl 14 = SetMute)
+            if level > 0:
+                try:
+                    _vtbl(vol_ptr, 14, ctypes.c_long, wt.BOOL, ctypes.c_void_p)(vol_ptr, False, None)
+                except Exception:
+                    pass
+            # Deterministic OS-level readback verification (vtbl 9 = GetMasterVolumeLevelScalar)
+            actual_pct = level
+            try:
+                cur_scalar = ctypes.c_float(0.0)
+                if _vtbl(vol_ptr, 9, ctypes.c_long, ctypes.POINTER(ctypes.c_float))(vol_ptr, ctypes.byref(cur_scalar)) == 0:
+                    actual_pct = max(0, min(100, int(round(float(cur_scalar.value) * 100.0))))
+            except Exception:
+                pass
+            return True, f"system:volume_set({level}%, verified={actual_pct}%)"
         finally:
             for ptr in (vol_ptr, dev_ptr, enum_ptr):
                 if ptr.value:

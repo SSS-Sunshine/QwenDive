@@ -186,7 +186,10 @@ def _split_goal(goal: str) -> tuple[str, str]:
 
 
 def _label(text: str, polite: bool) -> str:
-    text = _COURTESY.sub("", text).strip()
+    stripped = _COURTESY.sub("", text).strip()
+    # Guard ultra-short 2-char names (e.g. ASR "到吧" -> don't shave down to 1-char "到")
+    if len(stripped) >= 2 or not re.search(r"[吧啊呀]$", text):
+        text = stripped
     if polite:
         text = _REQUEST_END.sub("", text).strip()
     if named := re.fullmatch(rf"叫(?:做)?(.+?)的{_APP_KIND}", text, re.I):
