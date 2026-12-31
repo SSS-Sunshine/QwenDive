@@ -364,6 +364,31 @@ class FloatingOrbService : Service(), GatewayEventSink {
         voice.speakIfEnabled(text)
     }
 
+    override fun onClientControl(op: String) {
+        mainHandler.post {
+            when (op) {
+                "mute_mic" -> {
+                    micActive = false
+                    btnMic.text = "🎤"
+                    voice.stopListening()
+                    updateCaption("🔇 Text-only")
+                }
+                "unmute_mic" -> {
+                    micActive = true
+                    btnMic.text = "🔴"
+                    voice.startListening(keepContinuous = true)
+                    updateCaption("🎙️ Listening")
+                }
+                "sleep" -> {
+                    micActive = false
+                    btnMic.text = "🎤"
+                    voice.stopListening()
+                    updateCaption(I18n.tr(this, "pill.standby"))
+                }
+            }
+        }
+    }
+
     companion object {
         const val ACTION_SEND_TEXT = "com.qwendive.mobile.SEND_TEXT"
         const val ACTION_SYNC_CONFIG = "com.qwendive.mobile.SYNC_CONFIG"

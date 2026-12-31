@@ -116,15 +116,19 @@ _ZH_OPEN_CLASSIFIER_RE = re.compile(
 # (Excludes contextual screen commands like "翻译一下", "解释一下", "介绍一下", "点一下")
 _ZH_OPEN_TRANSITIVE_RE = re.compile(
     r"(?:(?:打开|启动|搜索|查找|检索|输入|键入|填写|写入|写下|写上|新建|创建|安装|下载|卸载)(?:一下|下)?|"
-    r"搜一下|搜一搜|搜个|搜下|查一下|查一查|命名为|叫做|改成|改为|换成|换为|"
+    r"搜一下|搜一搜|搜个|搜下|查一下|查一查|百度一下|谷歌一下|命名为|叫做|改成|改为|换成|换为|"
     r"切换到|切到|跳转到|告诉我|问一下|问他|问她|发给|转给|发消息给|回复给)$"
 )
 _ZH_OPEN_QUOTATIVE_RE = re.compile(
     r"(?:(?:发(?:消息|信息|微信|邮件|评论|短信)?|回复|回他|回她|跟[^，,。]{1,8}|对[^，,。]{1,8})说|"
+    r"(?:我(?:说|指|想说|要说)的是|意思是)|"
     r"(?:内容|正文|标题|文件名|名称|名字)(?:是|为|叫|写成|改成))$"
 )
 _ZH_OPEN_HELPER_VERB_RE = re.compile(
     r"(?:帮我|给我|请你?|麻烦你?)(?:写|做|画|查|找|搜|发|改|建|编|起|填)$"
+)
+_ZH_OPEN_LOC_ATTR_RE = re.compile(
+    r"(?:桌面|电脑|屏幕|网页|页面|窗口|目录|文件夹|任务栏|列表)(?:上|里|里面|中|左[侧边]|右[侧边])的$"
 )
 
 # Unclosed prepositional topic phrase (e.g. "写一个关于端侧", "针对手机端")
@@ -183,7 +187,12 @@ def is_incomplete_clause(text: str) -> bool:
     if _ZH_DANGLING_COVERB_RE.search(body):
         return True
     if not _ZH_PREDICATE_VERB_RE.search(body):
-        if _ZH_OPEN_LOCATIVE_RE.match(body) or _ZH_OPEN_BA_RE.match(body) or _ZH_OPEN_RECIPIENT_RE.match(body):
+        if (
+            _ZH_OPEN_LOCATIVE_RE.match(body)
+            or _ZH_OPEN_BA_RE.match(body)
+            or _ZH_OPEN_RECIPIENT_RE.match(body)
+            or _ZH_OPEN_LOC_ATTR_RE.search(body)
+        ):
             return True
 
     # 3. Open indefinite numeral-classifier / strictly transitive verb / quotative introducer / dangling attributive

@@ -136,7 +136,10 @@ class Gestures:
         if act == "release_all":
             self.release_all()
             return
-        self.check()
+        if act == "drag":
+            self.check_batch()
+        else:
+            self.check()
         if act in ("mouse_move_relative", "drag"):
             drag = act == "drag"
             ms = duration_ms(act, a)
@@ -151,14 +154,32 @@ class Gestures:
                 token = ("mouse", "left")
                 if token in self.held:
                     raise ValueError("Left button already held")
+                # Cross-window drags legitimately activate the window under (x, y) upon mouse-down
+                # (e.g. grabbing a desktop icon or canvas item right after typing in console).
+                # Lock focus AFTER mouse-down settles when starting a fresh focus context so
+                # cross-window grabs succeed while mid-drag focus hijacks still safely abort.
+                lock_after_grab = self.window is None
+                if not lock_after_grab:
+                    self.check()
                 self.absolute(x, y)
                 # Real games (Unity/Godot/Slay the Spire) & sliders need brief hover + hold settle to lift/grab!
                 # Keep micro-duration synthetic drags (<= STEP_MS) zero-overhead for deterministic unit tests.
                 if ms > STEP_MS * 4:
-                    self.pause(0.045)
-                self.press(token)
-                if ms > STEP_MS * 4:
-                    self.pause(0.045)
+                    self.pause(0.045, watch_focus=not lock_after_grab)
+                if lock_after_grab:
+                    self.check_batch()
+                    self.mouse("left", False)
+                    self.held[token] = partial(self.mouse, "left", True)
+                    if self.deadline is None:
+                        self.deadline = time.monotonic() + MAX_HOLD_S
+                    if ms > STEP_MS * 4:
+                        self.pause(0.045, watch_focus=False)
+                    self.window = self.foreground()
+                    self.check()
+                else:
+                    self.press(token)
+                    if ms > STEP_MS * 4:
+                        self.pause(0.045)
             else:
                 dx = integer(a, "dx", -MAX_DELTA, MAX_DELTA)
                 dy = integer(a, "dy", -MAX_DELTA, MAX_DELTA)

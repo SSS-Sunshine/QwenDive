@@ -79,6 +79,7 @@ interface GatewayEventSink {
     )
     fun onCallout(x1: Float, y1: Float, x2: Float, y2: Float, title: String, text: String, circle: Boolean, durationMs: Long)
     fun onSpeakText(text: String)
+    fun onClientControl(op: String) {}
 }
 
 /**
@@ -446,6 +447,14 @@ class GatewayClient(
             "speak_text" -> {
                 val t = data.optString("text", "")
                 if (t.isNotEmpty()) sink.onSpeakText(t)
+            }
+
+            "client_control" -> {
+                val op = data.optString("op", "").trim().lowercase()
+                if (op.isNotEmpty()) {
+                    SessionLogBus.post("🎛️ client_control: $op")
+                    sink.onClientControl(op)
+                }
             }
 
             "quota_exceeded" -> {

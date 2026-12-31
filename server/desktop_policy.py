@@ -249,6 +249,46 @@ def _unique_uia_by_name(label: str, controls: list[dict]) -> dict | None:
 
 _SELF_APP_RE = re.compile(r"^(?:qwendive|千跃|qwendive\s*\(千跃\)|qwendive\.exe)$", re.I)
 
+_HOTKEY_CANON_ALIASES: dict[str, str] = {
+    "control": "ctrl",
+    "lctrl": "ctrl",
+    "rctrl": "ctrl",
+    "escape": "esc",
+    "return": "enter",
+    "del": "delete",
+    "bs": "backspace",
+    "ins": "insert",
+    "pgup": "pageup",
+    "pgdn": "pagedown",
+    "prtsc": "printscreen",
+    "snapshot": "printscreen",
+    "spacebar": "space",
+    "arrowup": "up",
+    "arrowdown": "down",
+    "arrowleft": "left",
+    "arrowright": "right",
+    "lwin": "win",
+    "rwin": "win",
+    "super": "win",
+    "meta": "win",
+    "command": "cmd",
+    "option": "alt",
+    "menu": "alt",
+    "plus": "plus",
+    "equal": "equal",
+    "minus": "minus",
+}
+_VALID_HOTKEY_KEYS: frozenset[str] = frozenset({
+    "backspace", "tab", "enter", "shift", "ctrl", "alt", "esc", "space",
+    "pageup", "pagedown", "end", "home", "left", "up", "right", "down",
+    "insert", "delete", "win", "cmd", "printscreen", "capslock", "numlock", "scrolllock", "pause",
+    "plus", "equal", "minus", "comma", "period", "slash", "backslash", "backtick",
+    "bracketleft", "bracketright", "semicolon", "quote",
+    "+", "=", "-", ",", ".", "/", "\\", "`", "[", "]", ";", "'",
+    *(f"f{i}" for i in range(1, 13)),
+    *list("abcdefghijklmnopqrstuvwxyz0123456789"),
+})
+
 
 def _clamp_coord_int(v: Any, dim: int = 0, use_pixels: bool = False) -> int | None:
     if type(v) is bool or v is None:
@@ -454,7 +494,7 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
             target_app = str(action.get("app") or "").strip()
             if _SELF_APP_RE.match(target_app) and not re.search(r"qwendive|千跃|控制台|主窗口", user_text or "", re.I):
                 continue
-        # Sanitize malformed hotkey actions (drop empty keys instead of failing on client)
+        # Sanitize & validate hotkey actions (normalize aliases; drop invalid non-key tokens like "click")
         if act == "hotkey":
             raw_keys = action.get("keys")
             if isinstance(raw_keys, list):
@@ -463,9 +503,10 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
                 clean_keys = [k.strip().lower() for k in re.split(r"[+\s]+", action["key"].strip()) if k.strip()]
             else:
                 clean_keys = []
-            if not clean_keys:
+            norm_keys = [_HOTKEY_CANON_ALIASES.get(k, k) for k in clean_keys]
+            if not norm_keys or any(k not in _VALID_HOTKEY_KEYS for k in norm_keys):
                 continue
-            action["keys"] = clean_keys
+            action["keys"] = norm_keys
         if act in _POINTER or act in ("type", "scroll", "drag", "swipe", "long_press", "click_text"):
             if act in ("drag", "swipe"):
                 if "x" not in action and "x1" in action:

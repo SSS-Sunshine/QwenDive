@@ -49,7 +49,7 @@ if __package__:
         search_term,
         simple_expression,
     )
-    from .utterance import parse_request
+    from .utterance import is_meaningless_noise, parse_request, parse_self_control_intent
     from .approval import (
         contains_sensitive_command,
         sanitize_click_text_actions,
@@ -113,7 +113,7 @@ else:
         search_term,
         simple_expression,
     )
-    from utterance import parse_request
+    from utterance import is_meaningless_noise, parse_request, parse_self_control_intent
     from approval import (
         contains_sensitive_command,
         sanitize_click_text_actions,
@@ -188,7 +188,7 @@ THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.6.6")
+app = FastAPI(title="QwenDive-Gateway", version="5.7.2")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -1017,15 +1017,36 @@ async def _review_interruption(text: str) -> str:
         _vllm_pool.release(backend)
 
 
-async def _verify_screen(frame: str, kind: str, expected: str) -> tuple[bool, str]:
+async def _verify_screen(
+    frame: str,
+    kind: str,
+    expected: str,
+    *,
+    before_fg: str = "",
+    after_fg: str = "",
+    executed_summary: str = "",
+) -> tuple[bool, str]:
     """Observe without action tools. Keep the expected numeric answer out of the OCR request."""
+    desktop_ctx = ""
+    if kind == "desktop":
+        parts = []
+        if before_fg or after_fg:
+            parts.append(f"操作前前台窗口={before_fg[:48] or '未知'} -> 操作后前台窗口={after_fg[:48] or '未知'}")
+        if executed_summary:
+            parts.append(f"已执行动作={executed_summary[:120]}")
+        if parts:
+            desktop_ctx = "\n【上下文】" + "；".join(parts) + "。"
     prompt = {
         "keypad": "只抄录界面当前结果显示区里已经显示的最终数字，不要计算。没看清就返回空字符串。",
         "search": "search_query 只能包含搜索框里的原始关键词。仅在下方可见已提交的结果列表或空结果提示时，confirmed 才为 true。",
         "desktop": (
             "仔细检查这张操作后的最新桌面截图，判断用户目标是否已经真正生效完成。"
-            "如果点偏了、目标按钮/输入框没触发、页面没变化或出现意外遮挡弹窗，confirmed 必须为 false，"
-            "并在 visible_evidence 里用 <=24 字说明当前画面实际状态。用户目标：" + (expected if kind == "desktop" else "")
+            "重要核验原则："
+            "1) 若用户目标是【关闭/关掉/退出/删除/清空/撤销/最小化/移走】某窗口、标签、弹窗或内容，则该对象已消失、窗口标题已切换离开、或目标区已清空即为成功（confirmed 必须为 true，切勿因目标窗口/内容不在画面中而误判失败）；"
+            "2) 忽略截图里可能出现的 QwenDive 自身控制台或悬浮胶囊的历史日志文字，切勿将历史报错当作本次操作失败；"
+            "3) 若点偏了、目标按钮/输入框没触发、页面毫无变化或出现意外遮挡弹窗，confirmed 必须为 false。"
+            "在 visible_evidence 里用 <=24 字说明当前画面实际状态。"
+            f"{desktop_ctx}\n用户目标：{expected if kind == 'desktop' else ''}"
         ),
     }[kind]
     field = {"keypad": "display_number", "search": "search_query", "desktop": "visible_evidence"}[kind]
@@ -1283,7 +1304,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.1",
+            "version": "5.7.2",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -2062,7 +2083,10 @@ class NativeSkydiveSession:
         self.shared_ctx.record_user(lane_id, "actuator", user_text)
         goal_plan: list[str] = []
         goal_completed: list[str] = []
-        last_action_sig = ""
+        recent_sigs: list[str] = []
+        loop_strikes = 0
+        executed_labels: list[str] = []
+        turn_before_fg = str((override_ctx or self.win_ctx or {}).get("foreground_title", ""))
         stuck_hint = ""
         last_exec_end_ts = 0.0
         self_verify_retries = 0
@@ -2556,28 +2580,63 @@ class NativeSkydiveSession:
                     self.win_ctx = res["win_ctx"]
                 new_fg = str(self.win_ctx.get("foreground_title", ""))
 
-                signature_fields = ("act", "target_id", "x", "y", "app", "text", "key", "button",
+                signature_fields = ("act", "target_id", "x", "y", "app", "text", "key", "keys", "button",
                                     "dx", "dy", "x2", "y2", "duration_ms")
                 cur_sig = json.dumps([[a.get(k) for k in signature_fields] for a in exec_actions],
                                      ensure_ascii=False)
-                if cur_sig == last_action_sig and prev_fg == new_fg:
-                    stuck_hint = "Repeated input. Check actual content and use a verified control, or stop."
+                step_lbls = [str(a.get("label") or a.get("act") or "") for a in exec_actions]
+                executed_labels.extend(x for x in step_lbls if x)
+                if len(executed_labels) > 12:
+                    executed_labels = executed_labels[-12:]
+                is_direct_repeat = bool(recent_sigs) and cur_sig == recent_sigs[-1] and (
+                    prev_fg == new_fg or (len(recent_sigs) >= 2 and recent_sigs[-2] == cur_sig)
+                )
+                is_ping_pong = (
+                    len(recent_sigs) >= 3
+                    and cur_sig == recent_sigs[-2]
+                    and recent_sigs[-1] == recent_sigs[-3]
+                    and cur_sig != recent_sigs[-1]
+                )
+                recent_sigs.append(cur_sig)
+                if len(recent_sigs) > 6:
+                    recent_sigs = recent_sigs[-6:]
+                if is_direct_repeat or is_ping_pong:
+                    loop_strikes += 1
+                    loop_kind = "来回交替震荡(A↔B)" if is_ping_pong else "原地重复"
+                    stuck_hint = (
+                        f"LOOP_DETECTED({loop_kind}#{loop_strikes}): 刚才的操作序列正在无效循环，未推进任务！"
+                        "严禁再重复刚才的动作、坐标或交替切窗！必须立即更换策略（例如改用快捷键、UIA target_id、直接操作目标区，或设置 done:true 向用户说明当前阻塞原因）。"
+                    )
                 else:
+                    loop_strikes = 0
                     stuck_hint = ""
-                last_action_sig = cur_sig
 
                 self.history.append(
-                    f"Step {step} ({progress_txt or track}): {[a.get('label') or a.get('act') for a in exec_actions]} -> ok={res.get('ok')} fg={new_fg[:24]} ({res.get('detail', '')})"
+                    f"Step {step} ({progress_txt or track}): {step_lbls} -> ok={res.get('ok')} fg={new_fg[:24]} ({res.get('detail', '')})"
                 )
                 if len(self.history) > 24:
                     self.history = self.history[-20:]
                 self.shared_ctx.record_assistant(
                     lane_id,
                     "actuator",
-                    f"执行 {[a.get('label') or a.get('act') for a in exec_actions]} -> ok={res.get('ok')}",
+                    f"执行 {step_lbls} -> ok={res.get('ok')}",
                 )
                 if self.live_steering:
                     continue
+                if loop_strikes >= 3 and not done:
+                    self._log_telemetry(
+                        "loop_breaker",
+                        turn_id=turn_id,
+                        step=step,
+                        track=track,
+                        asr_text=user_text,
+                        done=False,
+                        exec_ok=False,
+                        exec_error="oscillation_or_repeat_loop",
+                    )
+                    await self.send_json({"type": "quality_event", "outcome": "unverified"})
+                    await self.speak(turn_id, "检测到连续重复或来回切窗未能推进任务，已自动暂停，请告诉我下一步或换一种方式。")
+                    return
                 if not res.get("ok"):
                     # First-principles recovery: if local app catalog didn't find `app` or returned close candidates,
                     # NEVER dead-end — pass grounded candidates + this PC's installed/taskbar/desktop apps + live
@@ -2605,22 +2664,37 @@ class NativeSkydiveSession:
                         )
                         await asyncio.sleep(0.08)
                         continue
-                    # Recoverable click_text miss: NEVER abort the whole long-horizon task!
-                    # Let the planner inspect the fresh screen + UIA tree and use target_id or coordinates.
+                    # Recoverable client miss (click_text, focus_window, invalid_hotkey):
+                    # NEVER abort the whole turn — feed fresh live context back to the planner!
+                    miss_kind = str(res.get("miss_kind") or "")
                     if (
-                        (res.get("recoverable") or res.get("miss_kind") == "click_text_not_found")
+                        (res.get("recoverable") or miss_kind in ("click_text_not_found", "window_not_found", "invalid_hotkey"))
                         and recoverable_retries < 2
                         and (max_steps == 0 or step < max_steps - 1)
                     ):
                         recoverable_retries += 1
                         done = False
                         speak_txt = ""
-                        stuck_hint = (
-                            f"CLICK_TEXT_MISS: {res.get('error') or '目标文字未命中'}。"
-                            f"当前前台窗口：{new_fg[:40]}。"
-                            "严禁重复相同的 click_text！请先核对前台窗口是否正确（不对就用 focus_window 切换），"
-                            "并优先点击 UIA_CONTROLS 里的 target_id 或直接给出可见坐标（或按回车提交）！"
-                        )
+                        if miss_kind == "window_not_found":
+                            open_wins = [str(w) for w in (self.win_ctx.get("open_windows") or []) if w][:10]
+                            wins_str = f"当前已打开窗口：[{'; '.join(open_wins)}]。" if open_wins else "当前未枚举到匹配窗口。"
+                            stuck_hint = (
+                                f"WINDOW_NOT_FOUND: {res.get('error') or '未找到目标窗口'}。{wins_str}"
+                                "严禁重复用相同名称调用 focus_window！请从上述已打开窗口列表中选用准确名称，或改用 `open_app` 启动目标应用，或直接点击任务栏可见图标！"
+                            )
+                        elif miss_kind == "invalid_hotkey":
+                            stuck_hint = (
+                                f"INVALID_HOTKEY: {res.get('error') or '快捷键格式无效'}。"
+                                "`hotkey.keys` 只接受标准键盘按键名（如 ctrl/alt/shift/win/enter/esc/f1-f12/a-z/0-9），"
+                                "严禁在 hotkey 里塞入 click/scroll 等鼠标动作！请改用 click / double_click / key_down+click 或标准快捷键。"
+                            )
+                        else:
+                            stuck_hint = (
+                                f"CLICK_TEXT_MISS: {res.get('error') or '目标文字未命中'}。"
+                                f"当前前台窗口：{new_fg[:40]}。"
+                                "严禁重复相同的 click_text！请先核对前台窗口是否正确（不对就用 focus_window 切换），"
+                                "并优先点击 UIA_CONTROLS 里的 target_id 或直接给出可见坐标（或按回车提交）！"
+                            )
                         await asyncio.sleep(0.12)
                         continue
                     await self.speak(turn_id, str(res.get("error") or "操作已暂停。"))
@@ -2783,7 +2857,14 @@ class NativeSkydiveSession:
                     effective_verify_goal = (
                         f"{user_text}（用户最新纠正：{'；'.join(correction)}）" if correction else user_text
                     )
-                    v_ok, v_msg = await _verify_screen(v_frame, "desktop", effective_verify_goal)
+                    v_ok, v_msg = await _verify_screen(
+                        v_frame,
+                        "desktop",
+                        effective_verify_goal,
+                        before_fg=turn_before_fg,
+                        after_fg=str(self.win_ctx.get("foreground_title", "")),
+                        executed_summary=" -> ".join(executed_labels[-6:]),
+                    )
                     print(f"[SELF-VERIFY {turn_id}.{step}] ok={v_ok} msg={v_msg!r}", flush=True)
                     self._log_telemetry(
                         "self_verify",
@@ -3139,10 +3220,26 @@ class NativeSkydiveSession:
         voiceprint_zone: str = "owner",
     ) -> None:
         clean = text.strip()
-        if not clean:
+        if not clean or is_meaningless_noise(clean):
+            if clean:
+                self._log_telemetry("ignored", track="noise", asr_text=clean, reply_text="无意义标点噪声过滤", vp_zone=voiceprint_zone)
             return
         self._last_early_steer = ""
         self._last_spec_text = ""
+
+        # 0. Direct assistant self-control channel (mute mic / unmute mic / sleep): 0ms real client action, zero LLM hallucination!
+        ctrl_op = parse_self_control_intent(clean)
+        if ctrl_op:
+            await self.send_json({"type": "client_control", "op": ctrl_op})
+            reply_map = {
+                "mute_mic": "已为你闭麦，切换为纯文本控制模式；可随时打字发指令，或点界面麦克风图标开麦。",
+                "unmute_mic": "已重新打开麦克风，现在可以直接语音对话了。",
+                "sleep": "好的，已进入待机休眠；需要时点击托盘或悬浮球即可唤醒。",
+            }
+            rep = reply_map.get(ctrl_op, "已执行客户端控制指令。")
+            self._log_telemetry("self_control", track="client_control", asr_text=clean, reply_text=rep, done=True, exec_ok=True, vp_zone=voiceprint_zone)
+            await self.speak(self.turn_id, rep)
+            return
 
         if self.pending_takeover_ev is not None:
             td = voice_takeover_decision(clean)
@@ -3613,7 +3710,7 @@ async def ws_skydive_native(ws: WebSocket):
                 if data.get("win_ctx"):
                     sess.win_ctx = data["win_ctx"]
                 ut = str(data.get("text", "")).strip()
-                if ut:
+                if ut and not is_meaningless_noise(ut):
                     sess._log_telemetry("text_input", asr_text=ut, ink=bool(data.get("draw_overlay_b64")))
                     await sess.dispatch_utterance(
                         ut, asr_ms=0.0, force_direct=True, override_frame_b64=data.get("draw_overlay_b64"),
@@ -3679,7 +3776,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.1",
+            "version": "5.7.2",
             "active_sessions": len(_native_sessions),
             "max_sessions": _access.max_concurrent_sessions,
             "max_lanes": DEFAULT_MAX_LANES,

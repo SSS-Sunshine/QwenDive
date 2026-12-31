@@ -208,12 +208,25 @@ KEYEVENTF_UNICODE = 0x0004
 
 VK_MAP: dict[str, int] = {
     "backspace": 0x08, "bs": 0x08, "tab": 0x09, "enter": 0x0D, "return": 0x0D,
-    "shift": 0x10, "ctrl": 0x11, "control": 0x11, "alt": 0x12, "menu": 0x12,
-    "esc": 0x1B, "escape": 0x1B, "space": 0x20, "pageup": 0x21, "pagedown": 0x22,
-    "end": 0x23, "home": 0x24, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
-    "delete": 0x2E, "del": 0x2E, "win": 0x5B, "lwin": 0x5B, "super": 0x5B, "cmd": 0x5B,
+    "shift": 0x10, "ctrl": 0x11, "control": 0x11, "lctrl": 0x11, "rctrl": 0x11,
+    "alt": 0x12, "menu": 0x12, "option": 0x12,
+    "pause": 0x13, "capslock": 0x14,
+    "esc": 0x1B, "escape": 0x1B, "space": 0x20, "spacebar": 0x20,
+    "pageup": 0x21, "pgup": 0x21, "pagedown": 0x22, "pgdn": 0x22,
+    "end": 0x23, "home": 0x24,
+    "left": 0x25, "arrowleft": 0x25, "up": 0x26, "arrowup": 0x26,
+    "right": 0x27, "arrowright": 0x27, "down": 0x28, "arrowdown": 0x28,
+    "printscreen": 0x2C, "prtsc": 0x2C, "snapshot": 0x2C,
+    "insert": 0x2D, "ins": 0x2D, "delete": 0x2E, "del": 0x2E,
+    "win": 0x5B, "lwin": 0x5B, "rwin": 0x5C, "super": 0x5B, "meta": 0x5B, "cmd": 0x5B, "command": 0x5B,
     "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75,
     "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+    "numlock": 0x90, "scrolllock": 0x91,
+    "semicolon": 0xBA, ";": 0xBA, "plus": 0xBB, "equal": 0xBB, "+": 0xBB, "=": 0xBB,
+    "comma": 0xBC, ",": 0xBC, "minus": 0xBD, "-": 0xBD, "period": 0xBE, ".": 0xBE,
+    "slash": 0xBF, "/": 0xBF, "backtick": 0xC0, "`": 0xC0,
+    "bracketleft": 0xDB, "[": 0xDB, "backslash": 0xDC, "\\": 0xDC,
+    "bracketright": 0xDD, "]": 0xDD, "quote": 0xDE, "'": 0xDE,
 }
 for _c in "abcdefghijklmnopqrstuvwxyz0123456789":
     VK_MAP[_c] = ord(_c.upper())
@@ -396,21 +409,36 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
     q = (query or "").strip().lower()
     if not q:
         return False, "空窗口名"
-    # Normalize common aliases / ASR spellings
+    # Normalize common OS/process aliases while ALWAYS preserving the original query & normalized
+    # localized title (critical for UWP apps like ApplicationFrameHost.exe | 计算器!).
     q_norm = re.sub(r"[\s\-_\.]+", "", q)
     alias_map = {
         "antigravity": ("antigravity",),
         "安gravity": ("antigravity",),
         "edge": ("msedge", "edge"),
-        "浏览器": ("msedge", "chrome"),
-        "chrome": ("chrome",),
+        "msedge": ("msedge", "edge"),
+        "浏览器": ("msedge", "chrome", "firefox", "brave", "opera"),
+        "browser": ("msedge", "chrome", "firefox", "brave", "opera"),
+        "chrome": ("chrome", "googlechrome"),
+        "谷歌浏览器": ("chrome", "googlechrome"),
         "vscode": ("code", "visual studio code"),
         "记事本": ("notepad",),
+        "notepad": ("记事本", "notepad"),
         "计算器": ("calculator", "calc"),
+        "calculator": ("计算器", "calc"),
+        "calc": ("计算器", "calculator"),
+        "画图": ("mspaint", "paint"),
+        "资源管理器": ("explorer", "文件资源管理器"),
+        "文件资源管理器": ("explorer", "资源管理器"),
+        "explorer": ("资源管理器", "文件资源管理器"),
         "微信": ("wechat", "weixin"),
+        "wechat": ("微信", "weixin"),
+        "weixin": ("微信", "wechat"),
         "终端": ("windowsterminal", "powershell", "cmd"),
+        "terminal": ("windowsterminal", "powershell", "cmd"),
     }
-    needles = alias_map.get(q_norm, (q, q_norm))
+    extra = alias_map.get(q_norm, ())
+    needles = tuple(dict.fromkeys(x for x in (q, q_norm, *extra) if x))
 
     matches: list[tuple[int, int, str]] = []
     cur_fg = int(user32.GetForegroundWindow() or 0)
@@ -924,7 +952,13 @@ def _execute(
                 target = str(a.get("app") or a.get("title") or a.get("label") or "").strip()
                 ok_f, desc_f = focus_open_window(target)
                 if not ok_f:
-                    return {"ok": False, "error": desc_f}
+                    return {
+                        "ok": False,
+                        "recoverable": True,
+                        "miss_kind": "window_not_found",
+                        "error": desc_f,
+                        "win_ctx": get_window_context(include_uia=False),
+                    }
                 details.append(f"focus:{desc_f}")
                 time.sleep(0.18)
             elif act == "open_app":
@@ -1233,7 +1267,16 @@ def _execute(
                             "ok": False,
                             "error": "检测到系统关机弹窗，已安全拦截并取消以防误关机！",
                         }
-                press_hotkey(ks)
+                try:
+                    press_hotkey(ks)
+                except ValueError as exc:
+                    return {
+                        "ok": False,
+                        "recoverable": True,
+                        "miss_kind": "invalid_hotkey",
+                        "error": f"{exc}: {'+'.join(ks)}",
+                        "win_ctx": get_window_context(include_uia=False),
+                    }
                 details.append(f"hotkey:{'+'.join(ks)}")
                 time.sleep(0.06)
             elif act == "scroll":
@@ -2383,6 +2426,7 @@ class QwenDiveWorker(QtCore.QObject):
     sig_voiceprint_status = QtCore.pyqtSignal(bool, str)
     sig_set_clipboard = QtCore.pyqtSignal(str)
     sig_update_ready = QtCore.pyqtSignal(str, str, str)
+    sig_client_control = QtCore.pyqtSignal(str)
 
     def __init__(self, server_wss: str, token: str, overlay: QwenDiveOverlay):
         super().__init__()
@@ -3488,6 +3532,10 @@ class QwenDiveWorker(QtCore.QObject):
                                 asyncio.create_task(_run_exec())
                             elif mtype == "cancel_batch":
                                 self._cancel_batch(msg.get("req_id", ""))
+                            elif mtype == "client_control":
+                                op = str(msg.get("op") or "").strip().lower()
+                                if op:
+                                    self.sig_client_control.emit(op)
                             elif mtype == "approval_request":
                                 self.sig_approval.emit(str(msg.get("summary", "敏感操作")))
                             elif mtype == "approval_closed":
@@ -4272,9 +4320,11 @@ class QwenDiveConsole(QtWidgets.QWidget):
         on_submit_text=None,
         on_relaunch_admin=None,
         on_apply_update=None,
+        on_toggle_mic_mute=None,
     ):
         super().__init__()
         self._active_ui = False
+        self._mic_muted_ui = False
         self._voice_reply_on = False
         self._annotate_only = False
         self._safety_mode = "auto"
@@ -4283,6 +4333,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._draw_hk = "⌥D" if IS_MAC else "Alt+D"
         self._on_toggle_active = on_toggle_active
         self._on_submit_text = on_submit_text
+        self._on_toggle_mic_mute = on_toggle_mic_mute
 
         self.setObjectName("CodexWindow")
         self.setWindowTitle(tr("console.win_title"))
@@ -4497,6 +4548,14 @@ class QwenDiveConsole(QtWidgets.QWidget):
         )
         comp_bar.addWidget(self._comp_meta)
 
+        self.btn_comp_mic = QtWidgets.QPushButton("🎤")
+        self.btn_comp_mic.setObjectName("ComposerGhostBtn")
+        self.btn_comp_mic.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_comp_mic.setToolTip(tr("console.mic_on_tip"))
+        if on_toggle_mic_mute is not None:
+            self.btn_comp_mic.clicked.connect(on_toggle_mic_mute)
+        comp_bar.addWidget(self.btn_comp_mic)
+
         self.btn_comp_cta = _ComposerCtaButton()
         self.btn_comp_cta.setObjectName("ComposerCircleBtn")
         self.btn_comp_cta.clicked.connect(self._on_cta_clicked)
@@ -4613,12 +4672,35 @@ class QwenDiveConsole(QtWidgets.QWidget):
             self.btn_settings.setText(tr("console.btn_settings"))
             self.btn_settings.setToolTip(tr("console.btn_settings_tip"))
         self.btn_quit.setText(tr("console.btn_quit"))
+        self.set_mic_muted_ui(self._mic_muted_ui)
         if IS_MAC:
             self.text_only.setText(tr("console.mac_text_only"))
 
     def set_voice_reply_ui(self, enabled: bool) -> None:
         self._voice_reply_on = bool(enabled)
         self.btn_vp.setText(tr("console.btn_tts_on") if self._voice_reply_on else tr("console.btn_tts_off"))
+
+    def set_mic_muted_ui(self, muted: bool) -> None:
+        self._mic_muted_ui = bool(muted)
+        if self._mic_muted_ui:
+            self.btn_comp_mic.setText("🔇")
+            self.btn_comp_mic.setToolTip(tr("console.mic_off_tip"))
+            self.btn_comp_mic.setStyleSheet(
+                f"background:rgba(245,158,11,26); color:#FBBF24; border:1px solid rgba(245,158,11,90); "
+                f"border-radius:8px; padding:3px 7px; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px;"
+            )
+            if self._active_ui:
+                self._status_pill_lbl.setText(tr("console.status_text_only"))
+        else:
+            self.btn_comp_mic.setText("🎤")
+            self.btn_comp_mic.setToolTip(tr("console.mic_on_tip"))
+            self.btn_comp_mic.setStyleSheet("")
+            if self._active_ui:
+                self._status_pill_lbl.setText(tr("console.status_pill_active"))
+        if IS_MAC and hasattr(self, "text_only"):
+            old = self.text_only.blockSignals(True)
+            self.text_only.setChecked(self._mic_muted_ui)
+            self.text_only.blockSignals(old)
 
     def set_active_ui(self, active: bool):
         self._active_ui = bool(active)
@@ -4849,6 +4931,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             on_clear_annotations=self.overlay.clear_annotations,
             on_submit_text=self._submit_console_text,
             on_apply_update=self._apply_pending_update,
+            on_toggle_mic_mute=self.toggle_mic_mute,
         )
         self._icon_standby = make_qwendive_tray_icon(active=False)
         self._icon_active = make_qwendive_tray_icon(active=True)
@@ -4869,6 +4952,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         worker.sig_cancel_draw.connect(overlay.cancel_drawing)
         worker.sig_voiceprint_status.connect(self._on_vp_status)
         worker.sig_update_ready.connect(self._on_update_ready)
+        worker.sig_client_control.connect(self._on_client_control)
         if IS_LINUX:
             worker.sig_set_clipboard.connect(self._on_set_clipboard, QtCore.Qt.BlockingQueuedConnection)
             _lx.register_clipboard_setter(lambda s: worker.sig_set_clipboard.emit(s))
@@ -4884,7 +4968,29 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         if IS_MAC:
             self.console.command_box.textChanged.connect(lambda text: setattr(worker, "drafting", bool(text)))
             # Accessibility clients toggle a checkbox without "clicked". Follow the visible state instead.
-            self.console.text_only.toggled.connect(lambda on: setattr(worker, "mic_muted", on))
+            self.console.text_only.toggled.connect(self.set_mic_muted)
+
+    def set_mic_muted(self, muted: bool) -> None:
+        m = bool(muted)
+        self.worker.mic_muted = m
+        self.console.set_mic_muted_ui(m)
+        if m:
+            self._on_caption("🔇 纯文本模式（已闭麦）" if get_lang() == "zh" else "🔇 Text-only (Mic muted)")
+            self.console.append_log("🔇 已闭麦，切换为纯文本控制模式（点击右下角 🔇 可重新开麦）。")
+        else:
+            self._on_caption(tr("head.listening"))
+            self.console.append_log("🎤 已重新打开麦克风（语音+打字双模在线）。")
+
+    def toggle_mic_mute(self) -> None:
+        self.set_mic_muted(not self.worker.mic_muted)
+
+    def _on_client_control(self, op: str) -> None:
+        if op == "mute_mic":
+            self.set_mic_muted(True)
+        elif op == "unmute_mic":
+            self.set_mic_muted(False)
+        elif op == "sleep":
+            self.set_session_active(False)
 
     def _submit(self) -> None:
         self._submit_console_text(self.console.command_box.text().strip())
@@ -4897,9 +5003,21 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         if not self.worker.is_active:
             self.set_session_active(True)
         self.console.append_log(f"⌨️ {clean}")
+        is_self_ctrl = bool(re.search(
+            r"闭麦|关麦|开麦|麦克风|纯文本|仅文字|休眠|待机|mute\s*mic|unmute\s*mic|text[- ]only|sleep",
+            clean, re.I,
+        ))
         if IS_MAC:
-            self.console.hide()
-        self.worker.submit_text(clean)
+            if not is_self_ctrl:
+                self.console.hide()
+            self.worker.submit_text(clean)
+        elif not is_self_ctrl and self.console.isVisible() and not self.console.isMinimized():
+            # Minimize console on Windows/Linux before dispatch so it never blocks target desktop
+            # elements, never breaks cross-window gestures, and never pollutes self-verify frames!
+            self.console.showMinimized()
+            QtCore.QTimer.singleShot(140, lambda c=clean: self.worker.submit_text(c))
+        else:
+            self.worker.submit_text(clean)
 
     def _cycle_safety_mode(self) -> None:
         self.worker.safety_mode = "auto"

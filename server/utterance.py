@@ -113,3 +113,59 @@ def parse_request(text: str) -> Request:
     if re.search(r"什么意思|什么|怎么|解释|哪[个里]|多少|几个|有没有|区别|对比|报错|帮我想|想个|看看|[？?]$", q_body):
         return Request("question")
     return Request("unclear")
+
+
+# Meaningful content check: at least one Unicode letter, CJK ideograph, or ASCII digit.
+# Pure punctuation/symbol typos like "、", "。", "...", "," carry zero semantic intent.
+_MEANINGFUL_CHAR_RE = re.compile(r"[0-9A-Za-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u00c0-\u024f\u0400-\u04ff]")
+
+# Generic guard so OS/external-app audio commands ("把电脑静音", "把系统音量关了", "会议里闭麦")
+# are NEVER hijacked by QwenDive's own microphone self-control channel.
+_EXTERNAL_AUDIO_SCOPE_RE = re.compile(
+    r"系统|电脑(?:声音|音量|静音)|扬声器|喇叭|外放|媒体音量|音量|通话|会议|游戏|直播|连麦|里面|里的|对方|speaker|system\s+volume",
+    re.I,
+)
+_SELF_MUTE_MIC_RE = re.compile(
+    r"^(?:(?:那|好|好的|请|请你|帮我|给我|先|现在|我|我可以|你|你可以|可以|能不能|可不可以|不是|我已经让你|让我)[\s，,]*){0,6}"
+    r"(?:闭麦|关麦|关闭麦克风|把麦克风关(?:了|掉|闭)?|关掉麦克风|静音麦克风|"
+    r"不要(?:再)?听(?:我说话|语音)|别(?:再)?听(?:我说话|语音)|"
+    r"(?:切(?:换)?(?:到|成|为)?|用|改为|改成|开启|进入)?(?:纯文本|仅文字|纯文字)(?:控制|模式|输入)?|"
+    r"(?:可以)?不(?:用)?语音[，,\s]*(?:纯文本|仅文字|打字)(?:控制|输入)?|"
+    r"只用(?:文字|打字)(?:控制|输入)?|"
+    r"mute(?:\s+(?:the|your|my))?\s+mic(?:rophone)?|text[- ]only(?:\s+mode)?)"
+    r"(?:了)?(?:吧|啊|呀|吗|呢|行吗|可以吗|好吗|please)?[？?。！!\s]*$",
+    re.I,
+)
+_SELF_UNMUTE_MIC_RE = re.compile(
+    r"^(?:(?:请|请你|帮我|给我|先|现在|我|我可以|你|你可以|可以|能不能|可不可以)[\s，,]*){0,5}"
+    r"(?:开麦|打开麦克风|把麦克风打?开|开启麦克风|恢复麦克风|取消闭麦|恢复语音(?:控制|输入)?|"
+    r"开始听我说话|unmute(?:\s+(?:the|your|my))?\s+mic(?:rophone)?)"
+    r"(?:了|吧|啊|呀|吗|呢|please)?[？?。！!\s]*$",
+    re.I,
+)
+_SELF_SLEEP_RE = re.compile(
+    r"^(?:(?:好的?|那|请|请你|你|先|现在)[\s，,]*){0,3}"
+    r"(?:去?休眠|进入休眠|待机|去待机|退下|先退下|闭嘴退下|关掉你自己|关闭你自己|"
+    r"go\s+to\s+sleep|standby\s+mode)"
+    r"(?:吧|了|啊|呀|please)?[。！!\s]*$",
+    re.I,
+)
+
+
+def is_meaningless_noise(text: str) -> bool:
+    """True when text has no letters, CJK characters, or digits (e.g. stray '、', '。', '...')."""
+    return not bool(_MEANINGFUL_CHAR_RE.search((text or "").strip()))
+
+
+def parse_self_control_intent(text: str) -> str:
+    """Parse direct assistant self-control directives -> 'mute_mic' | 'unmute_mic' | 'sleep' | ''."""
+    clean = (text or "").strip()
+    if not clean or len(clean) > 48 or _EXTERNAL_AUDIO_SCOPE_RE.search(clean):
+        return ""
+    if _SELF_UNMUTE_MIC_RE.fullmatch(clean):
+        return "unmute_mic"
+    if _SELF_MUTE_MIC_RE.fullmatch(clean):
+        return "mute_mic"
+    if _SELF_SLEEP_RE.fullmatch(clean):
+        return "sleep"
+    return ""

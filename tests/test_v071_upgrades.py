@@ -79,7 +79,7 @@ class TestV071GeneralPolicyFixes(unittest.TestCase):
     # 5. Gateway version bumped & key guards present
     def test_gateway_v571_guards_present(self) -> None:
         src = (ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertIn('"version": "5.7.1"', src)
+        self.assertRegex(src, r'"version": "5\.7\.[1-9]\d*"')
         self.assertIn("APP_ALREADY_OPEN", src)
         self.assertIn("mutated_this_turn", src)
         self.assertIn("严禁自作主张改开毫不相干的替代软件", src)
