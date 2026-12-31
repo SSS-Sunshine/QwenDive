@@ -61,7 +61,7 @@ def parse_vllm_urls(urls_csv: str | None, fallback_url: str) -> list[str]:
 
 
 class VllmBackendPool:
-    """Least-inflight backend selector supporting 1..N vLLM servers on Linux."""
+    """Least-inflight backend selector supporting 1..N vLLM servers with automatic failover."""
 
     def __init__(self, urls: list[str]):
         cleaned = [u.strip().rstrip("/") for u in urls if u and u.strip()]
@@ -69,6 +69,7 @@ class VllmBackendPool:
             cleaned = ["http://127.0.0.1:8145/v1"]
         self._urls: list[str] = cleaned
         self._inflight: dict[str, int] = {u: 0 for u in cleaned}
+        self._unhealthy_until: dict[str, float] = {}
         self._rr: int = 0
 
     @property
@@ -78,16 +79,32 @@ class VllmBackendPool:
     def inflight_counts(self) -> dict[str, int]:
         return dict(self._inflight)
 
-    def acquire(self) -> str:
+    def mark_unhealthy(self, url: str, cooldown_s: float = 15.0) -> None:
+        if url in self._inflight:
+            self._unhealthy_until[url] = time.monotonic() + max(1.0, float(cooldown_s))
+
+    def mark_healthy(self, url: str) -> None:
+        self._unhealthy_until.pop(url, None)
+
+    def is_healthy(self, url: str, now: float | None = None) -> bool:
+        until = self._unhealthy_until.get(url)
+        if until is None:
+            return True
+        cur = time.monotonic() if now is None else now
+        if cur >= until:
+            self._unhealthy_until.pop(url, None)
+            return True
+        return False
+
+    def acquire(self, exclude: set[str] | None = None) -> str:
         n = len(self._urls)
-        best_url = self._urls[self._rr % n]
-        best_load = self._inflight[best_url]
-        for offset in range(1, n):
-            cand = self._urls[(self._rr + offset) % n]
-            load = self._inflight[cand]
-            if load < best_load:
-                best_url = cand
-                best_load = load
+        ordered = [self._urls[(self._rr + offset) % n] for offset in range(n)]
+        excluded = exclude or set()
+        candidates = [u for u in ordered if u not in excluded] or ordered
+        now = time.monotonic()
+        healthy = [u for u in candidates if self.is_healthy(u, now)]
+        pool = healthy if healthy else candidates
+        best_url = min(pool, key=lambda u: self._inflight[u])
         self._rr = (self._urls.index(best_url) + 1) % n
         self._inflight[best_url] += 1
         return best_url

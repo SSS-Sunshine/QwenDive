@@ -121,6 +121,74 @@ class MultiModelBackendTests(unittest.TestCase):
         self.assertEqual(res["version"], "0.7.4")
         self.assertEqual(res["source"], "github")
 
+    def test_vllm_pool_failover_skips_unhealthy_replica_and_recovers(self):
+        from server.duplex_lanes import VllmBackendPool
+
+        pool = VllmBackendPool(["http://127.0.0.1:8148/v1", "http://127.0.0.1:8149/v1"])
+        u1 = pool.acquire()
+        self.assertEqual(u1, "http://127.0.0.1:8148/v1")
+        pool.mark_unhealthy(u1, cooldown_s=30.0)
+        pool.release(u1)
+
+        # Subsequent acquires MUST avoid cooling-down 8148 and pick healthy 8149!
+        for _ in range(4):
+            chosen = pool.acquire()
+            self.assertEqual(chosen, "http://127.0.0.1:8149/v1")
+            pool.release(chosen)
+
+        # Once marked healthy again, 8148 re-enters round-robin rotation
+        pool.mark_healthy(u1)
+        picked = set()
+        for _ in range(4):
+            c = pool.acquire()
+            picked.add(c)
+            pool.release(c)
+        self.assertEqual(picked, {"http://127.0.0.1:8148/v1", "http://127.0.0.1:8149/v1"})
+
+    def test_windows_installer_disables_cancel_during_install(self):
+        src = (REPO_ROOT / "scripts" / "build_beta_client.py").read_text(encoding="utf-8")
+        self.assertIn("AllowCancelDuringInstall=no", src)
+        self.assertIn("WizardForm.CancelButton.Enabled := False;", src)
+
+
+class MultiReplicaFailoverAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_post_chat_with_fallback_fails_over_on_connect_error(self):
+        import httpx
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from server.duplex_lanes import VllmBackendPool
+
+        pool = VllmBackendPool(["http://127.0.0.1:8148/v1", "http://127.0.0.1:8149/v1"])
+        ok_resp = MagicMock(spec=httpx.Response)
+        ok_resp.status_code = 200
+        ok_resp.raise_for_status = MagicMock()
+
+        called_urls: list[str] = []
+
+        async def _fake_post(url, **kwargs):
+            called_urls.append(url)
+            if "8148" in url:
+                raise httpx.ConnectError("All connection attempts failed")
+            return ok_resp
+
+        with patch.object(gateway._http, "post", side_effect=_fake_post):
+            first = pool.acquire()
+            try:
+                res = await gateway._post_chat_with_fallback(
+                    first,
+                    [{"role": "user", "content": "ping"}],
+                    temperature=0.0,
+                    max_tokens=32,
+                    timeout=5.0,
+                    model_name="Muse-Glimmer-1.5-30B-FP8",
+                    pool=pool,
+                )
+            finally:
+                pool.release(first)
+        self.assertIs(res, ok_resp)
+        self.assertEqual(called_urls, ["http://127.0.0.1:8148/v1/chat/completions", "http://127.0.0.1:8149/v1/chat/completions"])
+        self.assertFalse(pool.is_healthy("http://127.0.0.1:8148/v1"))
+        self.assertTrue(pool.is_healthy("http://127.0.0.1:8149/v1"))
+
 
 if __name__ == "__main__":
     unittest.main()

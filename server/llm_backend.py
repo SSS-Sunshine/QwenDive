@@ -190,7 +190,7 @@ def build_chat_payload(
         if effort == "none":
             effort = "low"
         if schema is not None:
-            eff_max_tokens = max(eff_max_tokens, 1024 if stream else 512)
+            eff_max_tokens = max(eff_max_tokens, 1536 if stream else 768)
 
     payload: dict[str, Any] = {
         "model": model,

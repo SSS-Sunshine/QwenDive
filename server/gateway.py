@@ -1009,33 +1009,68 @@ async def _post_chat_with_fallback(
     schema_name: str | None = None,
     schema: dict[str, Any] | None = None,
     model_name: str | None = None,
+    pool: VllmBackendPool | None = None,
 ) -> httpx.Response:
     headers = build_auth_headers()
     last_resp: httpx.Response | None = None
     eff_model = (model_name or "").strip() or SYSTEM2_MODEL
-    for _ in range(3):
-        payload = build_chat_payload(
-            base_url,
-            eff_model,
-            messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=False,
-            schema_name=schema_name,
-            schema=schema,
-        )
-        req_kw: dict[str, Any] = {"json": payload, "timeout": timeout}
-        if headers:
-            req_kw["headers"] = headers
-        resp = await _http.post(f"{base_url}/chat/completions", **req_kw)
-        last_resp = resp
-        if resp.status_code == 400 and downgrade_on_bad_request(base_url, payload, getattr(resp, "text", "")):
-            continue
-        resp.raise_for_status()
-        return resp
-    assert last_resp is not None
-    last_resp.raise_for_status()
-    return last_resp
+    cur_url = base_url
+    tried_urls: set[str] = set()
+    extra_leases: list[str] = []
+    max_attempts = max(3, len(pool.urls) + 2) if pool is not None else 3
+    try:
+        for _ in range(max_attempts):
+            payload = build_chat_payload(
+                cur_url,
+                eff_model,
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=False,
+                schema_name=schema_name,
+                schema=schema,
+            )
+            req_kw: dict[str, Any] = {"json": payload, "timeout": timeout}
+            if headers:
+                req_kw["headers"] = headers
+            try:
+                resp = await _http.post(f"{cur_url}/chat/completions", **req_kw)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
+                tried_urls.add(cur_url)
+                if pool is not None:
+                    pool.mark_unhealthy(cur_url)
+                    remaining = [u for u in pool.urls if u not in tried_urls]
+                    if remaining:
+                        next_url = pool.acquire(exclude=tried_urls)
+                        extra_leases.append(next_url)
+                        print(f"[BACKEND-FAILOVER] {cur_url} unreachable ({exc}) -> switching to {next_url}", flush=True)
+                        cur_url = next_url
+                        continue
+                raise
+            last_resp = resp
+            if resp.status_code in (502, 503, 504) and pool is not None:
+                tried_urls.add(cur_url)
+                pool.mark_unhealthy(cur_url)
+                remaining = [u for u in pool.urls if u not in tried_urls]
+                if remaining:
+                    next_url = pool.acquire(exclude=tried_urls)
+                    extra_leases.append(next_url)
+                    print(f"[BACKEND-FAILOVER] {cur_url} HTTP {resp.status_code} -> switching to {next_url}", flush=True)
+                    cur_url = next_url
+                    continue
+            if resp.status_code == 400 and downgrade_on_bad_request(cur_url, payload, getattr(resp, "text", "")):
+                continue
+            resp.raise_for_status()
+            if pool is not None:
+                pool.mark_healthy(cur_url)
+            return resp
+        assert last_resp is not None
+        last_resp.raise_for_status()
+        return last_resp
+    finally:
+        if pool is not None:
+            for u in extra_leases:
+                pool.release(u)
 
 
 async def _generate_real_screen_explanation(
@@ -1066,7 +1101,7 @@ async def _generate_real_screen_explanation(
     url = pool.acquire()
     try:
         r = await _post_chat_with_fallback(
-            url, messages, temperature=0.2, max_tokens=260, timeout=18.0, model_name=eff_model,
+            url, messages, temperature=0.2, max_tokens=260, timeout=18.0, model_name=eff_model, pool=pool,
         )
         txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
         return re.sub(r"[`*_#]+", "", txt)[:220]
@@ -1098,7 +1133,7 @@ async def _review_interruption(text: str, *, model_name: str | None = None) -> s
         response = await asyncio.wait_for(
             _post_chat_with_fallback(
                 backend, messages, temperature=0, max_tokens=32, timeout=2.5,
-                schema_name="intent", schema=schema, model_name=eff_model,
+                schema_name="intent", schema=schema, model_name=eff_model, pool=pool,
             ),
             2.5,
         )
@@ -1164,7 +1199,7 @@ async def _verify_screen(
     try:
         reply = await _post_chat_with_fallback(
             url, messages, temperature=0, max_tokens=100, timeout=12,
-            schema_name="observation", schema=schema, model_name=eff_model,
+            schema_name="observation", schema=schema, model_name=eff_model, pool=pool,
         )
         raw_content = reply.json()["choices"][0]["message"]["content"]
         data = _extract_json_object(raw_content) or json.loads(raw_content)
@@ -1314,9 +1349,11 @@ async def _plan_skydive_windows_batch(
     last_emit_t = 0.0
     last_emitted_text = ""
     headers = build_auth_headers()
+    tried_urls: set[str] = set()
+    max_attempts = max(3, len(pool.urls) + 2)
     try:
         async with _vlm_slot():
-            for _attempt in range(3):
+            for _attempt in range(max_attempts):
                 payload = build_chat_payload(
                     chosen_url,
                     eff_model,
@@ -1332,47 +1369,74 @@ async def _plan_skydive_windows_batch(
                 if headers:
                     stream_kw["headers"] = headers
                 buf = ""
-                async with _http.stream("POST", f"{chosen_url}/chat/completions", **stream_kw) as resp:
-                    if resp.status_code == 400:
-                        err_body = (await resp.aread()).decode("utf-8", errors="ignore")
-                        if downgrade_on_bad_request(chosen_url, payload, err_body):
-                            print(f"[BACKEND-FALLBACK] {chosen_url} downgraded after 400: {err_body[:160]}", flush=True)
-                            continue
-                    resp.raise_for_status()
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data: "):
-                            continue
-                        ds = line[6:].strip()
-                        if ds == "[DONE]":
-                            break
-                        try:
-                            ch = json.loads(ds)
-                            delta = ch["choices"][0]["delta"].get("content") or ""
-                        except Exception:
-                            continue
-                        if delta:
-                            now_t = time.perf_counter()
-                            if ttft_ms is None:
-                                ttft_ms = (now_t - t0) * 1000.0
-                            buf += delta
-                            if on_stream_text is not None and (now_t - last_emit_t) >= 0.08:
-                                stream_txt = (
-                                    extract_partial_json_string(buf, "explanation")
-                                    or extract_partial_json_string(buf, "text")
-                                    or extract_partial_json_string(buf, "speak")
-                                ).strip()
-                                if len(stream_txt) >= 6 and len(stream_txt) >= len(last_emitted_text) + 6:
-                                    last_emit_t = now_t
-                                    last_emitted_text = stream_txt
-                                    try:
-                                        await on_stream_text(stream_txt, ttft_ms)
-                                    except Exception:
-                                        pass
-                            parsed = _extract_json_object(buf)
-                            if parsed is not None:
-                                parsed["actions"] = _normalize_actions(parsed.get("actions"))
-                                return parsed, (time.perf_counter() - t0) * 1000.0, track
-                break
+                try:
+                    async with _http.stream("POST", f"{chosen_url}/chat/completions", **stream_kw) as resp:
+                        if resp.status_code in (502, 503, 504):
+                            tried_urls.add(chosen_url)
+                            pool.mark_unhealthy(chosen_url)
+                            remaining = [u for u in pool.urls if u not in tried_urls]
+                            if remaining:
+                                if owns_lease:
+                                    pool.release(chosen_url)
+                                next_url = pool.acquire(exclude=tried_urls)
+                                print(f"[BACKEND-FAILOVER] {chosen_url} HTTP {resp.status_code} -> switching to {next_url}", flush=True)
+                                chosen_url = next_url
+                                owns_lease = True
+                                continue
+                        if resp.status_code == 400:
+                            err_body = (await resp.aread()).decode("utf-8", errors="ignore")
+                            if downgrade_on_bad_request(chosen_url, payload, err_body):
+                                print(f"[BACKEND-FALLBACK] {chosen_url} downgraded after 400: {err_body[:160]}", flush=True)
+                                continue
+                        resp.raise_for_status()
+                        pool.mark_healthy(chosen_url)
+                        async for line in resp.aiter_lines():
+                            if not line.startswith("data: "):
+                                continue
+                            ds = line[6:].strip()
+                            if ds == "[DONE]":
+                                break
+                            try:
+                                ch = json.loads(ds)
+                                delta = ch["choices"][0]["delta"].get("content") or ""
+                            except Exception:
+                                continue
+                            if delta:
+                                now_t = time.perf_counter()
+                                if ttft_ms is None:
+                                    ttft_ms = (now_t - t0) * 1000.0
+                                buf += delta
+                                if on_stream_text is not None and (now_t - last_emit_t) >= 0.08:
+                                    stream_txt = (
+                                        extract_partial_json_string(buf, "explanation")
+                                        or extract_partial_json_string(buf, "text")
+                                        or extract_partial_json_string(buf, "speak")
+                                    ).strip()
+                                    if len(stream_txt) >= 6 and len(stream_txt) >= len(last_emitted_text) + 6:
+                                        last_emit_t = now_t
+                                        last_emitted_text = stream_txt
+                                        try:
+                                            await on_stream_text(stream_txt, ttft_ms)
+                                        except Exception:
+                                            pass
+                                parsed = _extract_json_object(buf)
+                                if parsed is not None:
+                                    parsed["actions"] = _normalize_actions(parsed.get("actions"))
+                                    return parsed, (time.perf_counter() - t0) * 1000.0, track
+                    break
+                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
+                    tried_urls.add(chosen_url)
+                    pool.mark_unhealthy(chosen_url)
+                    remaining = [u for u in pool.urls if u not in tried_urls]
+                    if remaining and not buf:
+                        if owns_lease:
+                            pool.release(chosen_url)
+                        next_url = pool.acquire(exclude=tried_urls)
+                        print(f"[BACKEND-FAILOVER] {chosen_url} unreachable ({exc}) -> switching to {next_url}", flush=True)
+                        chosen_url = next_url
+                        owns_lease = True
+                        continue
+                    raise
     finally:
         if owns_lease:
             pool.release(chosen_url)
