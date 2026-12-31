@@ -325,7 +325,15 @@ class AppCatalog:
             if app.target.startswith(("shell:AppsFolder\\", "/")):
                 os.startfile(app.target)
             else:
-                subprocess.Popen([app.target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    subprocess.Popen([app.target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError as exc:
+                    # WinError 740 (ERROR_ELEVATION_REQUIRED): UAC-manifested desktop executables must be
+                    # launched via ShellExecute (`os.startfile`) instead of CreateProcess!
+                    if sys.platform == "win32" and getattr(exc, "winerror", None) == 740:
+                        os.startfile(app.target)
+                    else:
+                        raise
         except (OSError, ValueError):
             return LaunchResult("failed", app.name)
         return LaunchResult("launched", app.name)

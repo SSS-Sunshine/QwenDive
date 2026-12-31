@@ -82,15 +82,16 @@ DIRECT_INTENT_HINTS = (
     "输入", "写上", "写一个", "改成", "改一下", "换成", "重新", "删除", "复制", "粘贴", "保存", "放大", "缩小",
     "滑到", "滚动", "往上", "往下", "回到", "切换", "截图", "解释", "看看", "屏幕上", "圈出来", "后台",
     "已忽略", "为什么不", "不是这个", "开错了", "搜错了", "打错了", "点错了", "不对",
+    "开启持续", "关闭持续", "退出持续", "持续模式", "休眠", "闭麦", "关麦", "开麦", "麦克风",
     "open", "launch", "search", "find", "click", "close", "minimize", "maximize", "refresh", "scroll", "type", "write", "send", "save",
 )
 
 
 def adaptive_rms_floor(voiceprint_zone: str = "owner", *, has_direct_intent: bool = False) -> float:
-    """Voiceprint- and intent-aware minimum RMS gate (prevents dropping soft-spoken owner commands).
+    """Voiceprint- and intent-aware minimum RMS gate (prevents dropping low-gain/soft-spoken owner commands).
 
-    Confirmed owners (`vp=owner`) and brief explicit commands (`vp=short` < 0.55s) use a low
-    noise-floor gate (~0.008-0.009) while unverified ambient chatter keeps the stricter 0.020 gate.
+    Confirmed owners and explicit direct commands use a tolerant low-gain floor (0.005-0.007)
+    so soft headset microphones aren't falsely discarded, while unverified ambient chatter keeps 0.020.
     """
     env_override = os.environ.get("QWENDIVE_MIN_RMS", "").strip()
     if env_override:
@@ -102,11 +103,11 @@ def adaptive_rms_floor(voiceprint_zone: str = "owner", *, has_direct_intent: boo
             pass
     zone = (voiceprint_zone or "").strip().lower()
     if zone == "owner":
-        return 0.008
+        return 0.005 if has_direct_intent else 0.008
     if zone == "short" and has_direct_intent:
-        return 0.009
+        return 0.006
     if zone in ("learning", "uncalibrated", "disabled") and has_direct_intent:
-        return 0.011
+        return 0.007
     return 0.020
 
 

@@ -10,7 +10,7 @@ _PREFIX = re.compile(
     r"帮忙|请帮忙|劳驾|我想(?:请你)?|你能不能|能不能|能否|可不可以|可以帮我|"
     r"(?:等|等到)(?:你|助手)?(?:做|处理|执行|操作)完(?:了|之后|以后|后)?|"
     r"(?:你)?自己|你随便|随便|"
-    r"(?:来|喂|哎|诶|嗯|啊|那个|对了)[，,\s]+|"
+    r"(?:来|喂+|哎+|诶|嗯+|啊+|那个|对了|(?:这是)?新问题|新任务|调整(?:一下)?刚才的(?:操作|任务)?)[，,\s]+|"
     r"现在|先|再|然后|接着|接下来|顺便|继续|please\b|could you\b|can you\b)[\s，,。:：]*", re.I,
 )
 _HERE = re.compile(
@@ -143,11 +143,29 @@ _SELF_UNMUTE_MIC_RE = re.compile(
     r"(?:了|吧|啊|呀|吗|呢|please)?[？?。！!\s]*$",
     re.I,
 )
+_SELF_CTRL_LEAD_RE = re.compile(
+    r"^(?:(?:hey\s+)?(?:qwen\s*dive|sky\s*dive|千跃|问跃|天问|小云|(?:电脑|ai|小)?助手)|喂+|哎+|诶|嗯+|啊+|那个|好了?|对了|听我说)[\s，,。!！:：]+",
+    re.I,
+)
 _SELF_SLEEP_RE = re.compile(
     r"^(?:(?:好的?|那|请|请你|你|先|现在)[\s，,]*){0,3}"
     r"(?:去?休眠|进入休眠|待机|去待机|退下|先退下|闭嘴退下|关掉你自己|关闭你自己|"
     r"go\s+to\s+sleep|standby\s+mode)"
     r"(?:吧|了|啊|呀|please)?[。！!\s]*$",
+    re.I,
+)
+_SELF_CONT_ON_RE = re.compile(
+    r"^(?:(?:好的?|那|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,4}"
+    r"(?:(?:开启|打开|进入|启动|切(?:换)?(?:到|成)?)\s*持续模式|"
+    r"(?:turn\s+on|enable|start|enter)\s+continuous(?:\s+mode)?)"
+    r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
+    re.I,
+)
+_SELF_CONT_OFF_RE = re.compile(
+    r"^(?:(?:好的?|那|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,4}"
+    r"(?:(?:关闭|关掉|退出|停止|取消|结束)\s*持续模式|"
+    r"(?:turn\s+off|disable|stop|exit)\s+continuous(?:\s+mode)?)"
+    r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
     re.I,
 )
 
@@ -158,10 +176,21 @@ def is_meaningless_noise(text: str) -> bool:
 
 
 def parse_self_control_intent(text: str) -> str:
-    """Parse direct assistant self-control directives -> 'mute_mic' | 'unmute_mic' | 'sleep' | ''."""
+    """Parse direct assistant self-control directives -> 'mute_mic' | 'unmute_mic' | 'sleep' | 'continuous_on' | 'continuous_off' | ''."""
     clean = (text or "").strip()
     if not clean or len(clean) > 48 or _EXTERNAL_AUDIO_SCOPE_RE.search(clean):
         return ""
+    for _ in range(4):
+        m = _SELF_CTRL_LEAD_RE.match(clean)
+        if not m:
+            break
+        clean = clean[m.end():].strip()
+    if not clean:
+        return ""
+    if _SELF_CONT_OFF_RE.fullmatch(clean):
+        return "continuous_off"
+    if _SELF_CONT_ON_RE.fullmatch(clean):
+        return "continuous_on"
     if _SELF_UNMUTE_MIC_RE.fullmatch(clean):
         return "unmute_mic"
     if _SELF_MUTE_MIC_RE.fullmatch(clean):

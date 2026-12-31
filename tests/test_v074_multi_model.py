@@ -69,14 +69,14 @@ class MultiModelBackendTests(unittest.TestCase):
         self.assertEqual(map2["Muse-Glimmer-1.5-30B-FP8"], ["http://127.0.0.1:8148/v1"])
 
     def test_defaults_and_ui_expose_muse_glimmer_as_default_and_selectable(self):
-        self.assertEqual(APP_VERSION, "0.7.4")
+        self.assertGreaterEqual(tuple(int(x) for x in APP_VERSION.split(".")[:3]), (0, 7, 4))
         self.assertEqual(DEFAULT_VALUES["QWENDIVE_VLLM_MODEL"], "Muse-Glimmer-1.5-30B-FP8")
         self.assertEqual(PRESETS["remote_gpu"]["values"]["QWENDIVE_VLLM_MODEL"], "Muse-Glimmer-1.5-30B-FP8")
         self.assertIn("Muse-Glimmer-1.5-30B-FP8", PRESETS["remote_gpu"]["suggested_models"])
         self.assertIn("Qwen4-35B-A3B-FP8", PRESETS["remote_gpu"]["suggested_models"])
 
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertIn('"version": "5.7.4"', gw_src)
+        self.assertRegex(gw_src, r'"version":\s*"5\.7\.[4-9]\d*"')
         self.assertIn('"available_models"', gw_src)
         self.assertIn('"model_changed"', gw_src)
 

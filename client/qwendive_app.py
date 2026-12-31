@@ -161,6 +161,8 @@ from uia_inspector import extract_foreground_uia, click_uia_target, match_uia_by
 from grounding import has_keypad
 from win_ocr import WIN_OCR
 from win_os_interface import (
+    _get_clipboard_text,
+    _set_clipboard_text,
     check_file_artifact,
     execute_browser_op,
     execute_system_op,
@@ -295,6 +297,111 @@ def _register_head_unit_hwnd(hwnd: int) -> None:
             user32.SetWindowLongW(wt.HWND(hwnd), GWL_EXSTYLE, ex | WS_EX_NOACTIVATE)
     except Exception:
         pass
+
+
+_CONSOLE_HWNDS: set[int] = set()
+_TERMINAL_PROCS: frozenset[str] = frozenset({
+    "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe",
+    "conhost.exe", "mintty.exe", "putty.exe", "alacritty.exe", "wezterm-gui.exe",
+})
+
+
+def _register_console_hwnd(hwnd: int) -> None:
+    if not IS_WIN or not hwnd:
+        return
+    _CONSOLE_HWNDS.add(int(hwnd))
+
+
+def _minimize_visible_console_if_needed() -> bool:
+    """Auto-minimize QwenDive's own Console before executing desktop GUI actions (including voice commands)
+    so it never blocks underlying windows or steals clicks/focus."""
+    if not IS_WIN or not _CONSOLE_HWNDS or user32 is None:
+        return False
+    SW_MINIMIZE = 6
+    minimized = False
+    for hwnd in list(_CONSOLE_HWNDS):
+        try:
+            if not user32.IsWindow(wt.HWND(hwnd)):
+                _CONSOLE_HWNDS.discard(hwnd)
+                continue
+            if user32.IsWindowVisible(wt.HWND(hwnd)) and not user32.IsIconic(wt.HWND(hwnd)):
+                user32.ShowWindow(wt.HWND(hwnd), SW_MINIMIZE)
+                minimized = True
+        except Exception:
+            pass
+    if minimized:
+        time.sleep(0.08)
+    return minimized
+
+
+def _ensure_target_window_active(tgt_hwnd: int) -> bool:
+    """Activate an inactive background application window BEFORE clicking it so Windows/Chromium/Qt/Electron
+    does not swallow the first WM_LBUTTONDOWN as a focus-only WM_MOUSEACTIVATE."""
+    if not IS_WIN or not isinstance(tgt_hwnd, int) or tgt_hwnd <= 0 or user32 is None:
+        return False
+    try:
+        if not user32.IsWindow(wt.HWND(tgt_hwnd)):
+            return False
+        pid = wt.DWORD(0)
+        user32.GetWindowThreadProcessId(wt.HWND(tgt_hwnd), ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return False
+        blocked_d, _ = is_desktop_or_shell_hwnd(tgt_hwnd, user32)
+        if blocked_d:
+            return False
+        if _same_process_foreground(tgt_hwnd):
+            return False
+        if _activate_hwnd(tgt_hwnd):
+            time.sleep(0.06)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _is_terminal_foreground() -> bool:
+    if not IS_WIN or user32 is None:
+        return False
+    try:
+        fg = user32.GetForegroundWindow()
+        if not isinstance(fg, int) or fg <= 0:
+            return False
+        return _get_proc_name_for_hwnd(fg).lower() in _TERMINAL_PROCS
+    except Exception:
+        return False
+
+
+def _has_clipboard_unicode_text() -> bool:
+    if not IS_WIN or user32 is None:
+        return False
+    try:
+        return bool(user32.IsClipboardFormatAvailable(13))  # CF_UNICODETEXT
+    except Exception:
+        return False
+
+
+def _type_via_clipboard_paste(text: str, check: Callable[[], None] | None = None) -> bool:
+    """Reliable clipboard-preserving Ctrl+V paste for WebView2/Electron/Chromium/Qt rich editors on Windows.
+    KEYEVENTF_UNICODE is frequently dropped for CJK/multi-char text in modern web editors; Ctrl+V succeeds universally."""
+    if not IS_WIN or not text:
+        return False
+    had_text = _has_clipboard_unicode_text()
+    prev_text = _get_clipboard_text(max_chars=65536) if had_text else None
+    if not _set_clipboard_text(text):
+        return False
+    try:
+        time.sleep(0.025)
+        if check:
+            check()
+        press_hotkey(["ctrl", "v"])
+        time.sleep(0.06)
+        return True
+    finally:
+        if prev_text is not None:
+            try:
+                _set_clipboard_text(prev_text)
+            except Exception:
+                pass
 
 
 class _HeadUnitClickThrough:
@@ -816,6 +923,17 @@ def _send_vk(vk: int, up: bool = False) -> None:
 
 
 def type_unicode_direct(text: str, check: Callable[[], None] | None = None) -> None:
+    if (
+        IS_WIN
+        and text
+        and not _is_terminal_foreground()
+        and (any(ord(ch) > 127 for ch in text) or "\n" in text or len(text) >= 12)
+    ):
+        try:
+            if _type_via_clipboard_paste(text, check):
+                return
+        except Exception:
+            pass
     batch: list[INPUT] = []
 
     def _flush() -> None:
@@ -961,6 +1079,16 @@ def _execute(
         str(a.get("act", "")).lower() == "system_op" and str(a.get("op", "")).lower() == "check_file"
         for a in actions
     )
+    if not readonly_check_only and any(
+        str(a.get("act", "")).lower()
+        in (
+            "click", "double_click", "right_click", "click_text", "type", "hotkey",
+            "scroll", "window_op", "browser_op", "keypad", "open_app", "focus_window",
+        )
+        or str(a.get("act", "")).lower() in GESTURES
+        for a in actions
+    ):
+        _minimize_visible_console_if_needed()
     try:
         for a in actions:
             gestures.check_batch()
@@ -1000,8 +1128,13 @@ def _execute(
             px = min(sw - 1, round(a.get("x", 0) * sw / 1000))
             py = min(sh - 1, round(a.get("y", 0) * sh / 1000))
 
-            # First-principles Windows UIPI check: never silently drop clicks/keys on an elevated window!
-            if act in ("click", "double_click", "right_click", "scroll", "type", "hotkey", "keypad") or act in GESTURES:
+            # First-principles Windows UIPI check: never silently drop clicks/keys/window_ops on an elevated window!
+            tgt_hwnd = 0
+            if (
+                act in ("click", "double_click", "right_click", "scroll", "type", "hotkey", "keypad", "browser_op")
+                or (act == "window_op" and not str(a.get("app", "")).strip() and str(a.get("op", "")).strip().lower() not in ("show_desktop", "task_view", "switch_prev"))
+                or act in GESTURES
+            ):
                 if act in ("click", "double_click", "right_click", "scroll") or (act == "type" and a.get("click_first", True)):
                     tgt_hwnd = _target_hwnd_for_point(px, py)
                 else:
@@ -1024,6 +1157,9 @@ def _execute(
                             "ok": False,
                             "error": "检测到系统「关闭 Windows」关机对话框，已自动拦截并按 Esc 取消以防误关机！",
                         }
+                # Prevent first-click hover-swallow (WM_MOUSEACTIVATE) on inactive background windows!
+                if act in ("click", "double_click", "right_click") or (act == "type" and a.get("click_first", True)):
+                    _ensure_target_window_active(tgt_hwnd)
 
             if act == "focus_window":
                 target = str(a.get("app") or a.get("title") or a.get("label") or "").strip()
@@ -1194,12 +1330,14 @@ def _execute(
                         "win_ctx": get_window_context(include_uia=True),
                     }
                 tx, ty = hit_xy
-                if is_uipi_blocked(_target_hwnd_for_point(tx, ty)):
+                ct_hwnd = _target_hwnd_for_point(tx, ty)
+                if is_uipi_blocked(ct_hwnd):
                     return {
                         "ok": False,
                         "uipi_blocked": True,
                         "error": "当前目标窗口受系统保护（高完整性级别），Windows 会拦截普通进程的输入注入。",
                     }
+                _ensure_target_window_active(ct_hwnd)
                 move_cursor_smooth(tx, ty)
                 btn_kind = "right" if a.get("right") else "left"
                 if a.get("double"):
@@ -1217,9 +1355,13 @@ def _execute(
                     focus_window_fn=focus_open_window,
                     hotkey_fn=press_hotkey,
                     user32=user32,
+                    uipi_check_fn=is_uipi_blocked,
                 )
                 if not ok_w:
-                    return {"ok": False, "error": desc_w}
+                    out_err: dict[str, Any] = {"ok": False, "error": desc_w}
+                    if "受系统保护" in desc_w or "高完整性级别" in desc_w:
+                        out_err["uipi_blocked"] = True
+                    return out_err
                 details.append(desc_w)
             elif act == "browser_op":
                 fg_browser_now = ""
@@ -4995,6 +5137,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         super().showEvent(ev)
         hwnd = int(self.winId())
         exclude_hwnd_from_capture(hwnd)
+        _register_console_hwnd(hwnd)
         _apply_win11_dark_frame(hwnd, rounded=True)
 
     def closeEvent(self, ev):

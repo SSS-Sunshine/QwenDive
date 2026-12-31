@@ -459,6 +459,7 @@ def execute_window_op(
     focus_window_fn: Callable[[str], tuple[bool, str]] | None = None,
     hotkey_fn: Callable[[list[str]], None],
     user32: Any = None,
+    uipi_check_fn: Callable[[Any], bool] | None = None,
 ) -> tuple[bool, str]:
     op_k = (op or "").strip().lower()
     if op_k not in WINDOW_OPS:
@@ -470,6 +471,11 @@ def execute_window_op(
         if not ok_f:
             return False, desc_f
         time.sleep(0.12)
+
+    if op_k not in ("show_desktop", "task_view", "switch_prev") and user32 is not None and uipi_check_fn is not None:
+        fg_chk = user32.GetForegroundWindow()
+        if uipi_check_fn(fg_chk):
+            return False, "当前目标窗口受系统保护（高完整性级别），Windows 会拦截普通进程的窗口控制操作。"
 
     if op_k == "close" and user32 is not None:
         fg_hwnd = user32.GetForegroundWindow()

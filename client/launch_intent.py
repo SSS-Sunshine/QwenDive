@@ -115,7 +115,7 @@ _OPEN = re.compile(r"(?:打开|启动|开(?=一下|一个|个)|(?:open|launch)\s
 _DISPOSE = re.compile(r"(?:把|将)\s*(.+?)\s*(?:打开|启动)(?:一下)?(.*)")
 _QUALIFIER = re.compile(
     rf"(?:{_LOCATION}的?|(?:已经|已|正在)?(?:安装|装|启动|打开|运行)(?:好|了|着)?的|我(?:自己)?登录的|"
-    r"一个|一款|个(?!人|性)|[这那][个款])\s*"
+    r"(?:哎|呃|诶|嗯|啊|额)+[，,\s]*|一个|一款|个(?!人|性)|[这那][个款])\s*"
 )
 _COURTESY = re.compile(r"(?:吧|啊|呀|好吗|行吗|可以吗|谢谢你?|麻烦你了)\??$")
 _REQUEST_END = re.compile(r"(?:吗\??|\?)$")
@@ -192,6 +192,11 @@ def _label(text: str, polite: bool) -> str:
     if named := re.fullmatch(rf"叫(?:做)?(.+?)的{_APP_KIND}", text, re.I):
         text = named[1].strip()
     text = re.sub(rf"[这那][款个]{_APP_KIND}$", "", text, flags=re.I).strip()
+    # Strip trailing spoken instrument phrases like "打开B站用浏览器" -> "B站" (keep bare "浏览器" intact)
+    if inst := re.fullmatch(r"(.+?)\s*(?:用浏览器|在浏览器(?:里|中)?(?:打开)?)", text, re.I):
+        cand = inst[1].strip(" ,，")
+        if cand:
+            text = cand
     if text and _QUOTES.get(text[0]) == text[-1]:
         text = text[1:-1].strip()
     return text
