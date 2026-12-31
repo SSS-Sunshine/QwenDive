@@ -176,9 +176,10 @@ def fast_addressee_screen(
     if not in_call:
         if has_direct:
             return "pass", "明确指令/纠错"
-        # Active 15-second follow-up by confirmed owner (e.g. spelling out "盒子的盒、桥梁的桥" right after a search!)
+        # Active 15-second follow-up without explicit command/wake words routes to Layer-3 multimodal judge
+        # (never hard-rejected by RMS floor, yet still lets VLM filter ambient reading/background chatter!)
         if in_followup and voiceprint_zone in ("owner", "learning", "uncalibrated", "disabled", "short"):
-            return "pass", "连续对话追问/纠错"
+            return "llm_judge", "连续对话上下文判定"
 
     return "llm_judge", "多模态上下文判定"
 

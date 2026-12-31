@@ -157,6 +157,30 @@ class SharedDuplexContext:
     def clear(self) -> None:
         self._entries.clear()
 
+    def snapshot(self, limit: int = 8) -> list[dict[str, Any]]:
+        """Export shallow copies of the latest `limit` entries for brief disconnect/reconnect hydration."""
+        if limit <= 0:
+            return []
+        return [dict(item) for item in list(self._entries)[-limit:]]
+
+    def restore(self, entries: list[dict[str, Any]]) -> None:
+        """Restore cached entries into an empty/fresh session ledger."""
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            txt = str(item.get("text") or "").strip()
+            if not txt:
+                continue
+            self._entries.append(
+                {
+                    "ts": float(item.get("ts") or time.perf_counter()),
+                    "lane_id": str(item.get("lane_id") or "prev"),
+                    "role": str(item.get("role") or "actuator"),
+                    "kind": "assistant" if item.get("kind") == "assistant" else "user",
+                    "text": txt[:180],
+                }
+            )
+
     def recent_lines(self, limit: int = 10) -> list[str]:
         out: list[str] = []
         for item in list(self._entries)[-limit:]:

@@ -216,6 +216,7 @@ class GatewayClient(
                 put("annotate_only", false)
                 put("show_screen_intro", false)
                 put("tts_engine", "client_sapi")
+                put("voice_reply_enabled", AppConfig.isTtsEnabled(context))
                 put("max_lanes", 4)
                 put("model", AppConfig.getSelectedModel(context))
             }

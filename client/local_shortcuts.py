@@ -81,6 +81,9 @@ FAST_APP_MAP: dict[str, list[str] | str] = {
     "settings": "ms-settings:",
     "设置": "ms-settings:",
     "系统设置": "ms-settings:",
+    "control": ["control.exe"],
+    "control panel": ["control.exe"],
+    "控制面板": ["control.exe"],
     "taskmgr": ["taskmgr.exe"],
     "任务管理器": ["taskmgr.exe"],
     "paint": ["mspaint.exe"],
@@ -115,6 +118,8 @@ LINUX_APP_CANDIDATES: dict[str, tuple[list[str], ...]] = {
     "settings": (["gnome-control-center"],),
     "设置": (["gnome-control-center"],),
     "系统设置": (["gnome-control-center"],),
+    "control panel": (["gnome-control-center"],),
+    "控制面板": (["gnome-control-center"],),
     "taskmgr": (["gnome-system-monitor"], ["htop"]),
     "任务管理器": (["gnome-system-monitor"],),
 }

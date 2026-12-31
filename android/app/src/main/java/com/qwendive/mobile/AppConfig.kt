@@ -134,17 +134,17 @@ object I18n {
     private val strings: Map<String, Pair<String, String>> = mapOf(
         // key to Pair(English, Chinese)
         "lang.toggle" to Pair("🌐 中文", "🌐 EN"),
-        "title" to Pair("QwenDive · No-Root", "QwenDive · 免 Root"),
+        "title" to Pair("QwenDive", "QwenDive"),
         "bar.brand" to Pair("QwenDive", "QwenDive"),
         "subtitle" to Pair(
-            "No-Root Mobile Co-Pilot · GLM-Phone Workflow",
-            "免 Root 安卓语音操控 · GLM-Phone 闭环工作流"
+            "Voice & Screen Co-Pilot",
+            "语音与屏幕助手"
         ),
         "bar.standby" to Pair("Standby", "待机"),
         "bar.live" to Pair("Live", "在线"),
         "bar.setup" to Pair("Setup", "配置"),
-        "status.standby" to Pair("∞ Standby · Floating Orb Off", "∞ 休眠待机中 · 悬浮球已关闭"),
-        "status.live" to Pair("● Listening · Floating Orb Active", "● 在线运行 · 悬浮球已就绪"),
+        "status.standby" to Pair("Standby", "休眠待机中"),
+        "status.live" to Pair("● Listening", "● 聆听中"),
         "grp.conn" to Pair("1. Beta Trial & Connection", "1. 体验码与连接状态"),
         "hosted.ready" to Pair("☁ Hosted Beta Gateway · Auto-configured", "☁ 官方托管网关 · 已自动配置（免填地址）"),
         "hosted.custom" to Pair("⚙ Using custom self-hosted gateway", "⚙ 当前使用自定义自建网关"),
@@ -194,6 +194,7 @@ object I18n {
         "btn.send" to Pair("Send", "发送"),
         "pill.listening" to Pair("Listening…", "聆听中…"),
         "pill.standby" to Pair("Ready", "就绪"),
+        "pill.paused" to Pair("Paused", "已暂停"),
         "pill.stop" to Pair("Stop", "急停"),
         "log.title" to Pair("Live Activity Log", "实时运行日志"),
     )

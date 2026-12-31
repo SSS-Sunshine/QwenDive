@@ -109,6 +109,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnWakeCta: CtaActionButton
 
     private var setupExpanded = false
+    private var pendingStartOrbAfterMic = false
 
     // Auto-update state
     private var latestUpdate: UpdateInfo? = null
@@ -578,7 +579,7 @@ class MainActivity : AppCompatActivity() {
         btnWakeCta = CtaActionButton(this).apply {
             setOnClickListener { dispatchComposerOrToggle() }
         }
-        composer.addView(btnWakeCta, LinearLayout.LayoutParams(dp(38), dp(38)))
+        composer.addView(btnWakeCta, LinearLayout.LayoutParams(dp(34), dp(34)))
 
         compOuter.addView(composer)
         root.addView(compOuter)
@@ -745,7 +746,12 @@ class MainActivity : AppCompatActivity() {
         val txt = edQuickCmd.text.toString().trim()
         if (txt.isNotEmpty()) {
             if (!FloatingOrbService.isRunning) {
-                toggleFloatingOrb()
+                saveConfig(silent = true)
+                if (!Settings.canDrawOverlays(this)) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                    return
+                }
+                startFloatingOrbServiceNow()
             }
             val itn = Intent(this, FloatingOrbService::class.java).apply {
                 action = FloatingOrbService.ACTION_SEND_TEXT
@@ -952,19 +958,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startFloatingOrbServiceNow() {
+        val itn = Intent(this, FloatingOrbService::class.java)
+        ContextCompat.startForegroundService(this, itn)
+        btnWakeCta.postDelayed({ refreshWakeButton() }, 250L)
+    }
+
     private fun toggleFloatingOrb() {
         saveConfig(silent = true)
         if (FloatingOrbService.isRunning) {
             stopService(Intent(this, FloatingOrbService::class.java))
-        } else {
-            if (!Settings.canDrawOverlays(this)) {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                return
-            }
-            val itn = Intent(this, FloatingOrbService::class.java)
-            ContextCompat.startForegroundService(this, itn)
+            btnWakeCta.postDelayed({ refreshWakeButton() }, 250L)
+            return
         }
-        btnWakeCta.postDelayed({ refreshWakeButton() }, 250L)
+        if (!Settings.canDrawOverlays(this)) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            pendingStartOrbAfterMic = true
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            ActivityCompat.requestPermissions(this, perms.toTypedArray(), 102)
+            return
+        }
+        startFloatingOrbServiceNow()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshPermissions()
+        if (requestCode == 102 && pendingStartOrbAfterMic) {
+            pendingStartOrbAfterMic = false
+            if (Settings.canDrawOverlays(this) && !FloatingOrbService.isRunning) {
+                startFloatingOrbServiceNow()
+            }
+        }
     }
 
     private fun refreshLogs() {

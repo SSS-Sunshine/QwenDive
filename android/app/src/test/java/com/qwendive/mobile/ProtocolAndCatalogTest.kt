@@ -27,8 +27,10 @@ class ProtocolAndCatalogTest {
 
     @Test
     fun bilingualDefaultsToEnglishAndTogglesToChinese() {
-        assertTrue(I18n.trLang("en", "title").contains("No-Root"))
-        assertTrue(I18n.trLang("zh", "title").contains("免 Root"))
+        assertEquals("QwenDive", I18n.trLang("en", "title"))
+        assertEquals("QwenDive", I18n.trLang("zh", "title"))
+        assertFalse(I18n.trLang("en", "title").contains("No-Root"))
+        assertFalse(I18n.trLang("en", "subtitle").contains("No-Root"))
         assertEquals("🌐 中文", I18n.trLang("en", "lang.toggle"))
         assertEquals("🌐 EN", I18n.trLang("zh", "lang.toggle"))
     }
@@ -99,17 +101,17 @@ class ProtocolAndCatalogTest {
 
         val ghJson = """
             {
-              "tag_name": "v0.6.8",
+              "tag_name": "v0.7.7",
               "body": "Latest mobile build",
               "assets": [
                 {"name": "QwenDive-Setup.exe", "browser_download_url": "https://example.com/a.exe", "size": 100},
-                {"name": "QwenDive-Android-NoRoot-v0.6.8-debug.apk", "browser_download_url": "https://example.com/a.apk", "size": 14000000}
+                {"name": "QwenDive-v0.7.7.apk", "browser_download_url": "https://example.com/a.apk", "size": 14000000}
               ]
             }
         """.trimIndent()
         val ghInfo = AppUpdater.parseGithubRelease(ghJson)
         assertNotNull(ghInfo)
-        assertEquals("0.6.8", ghInfo?.version)
+        assertEquals("0.7.7", ghInfo?.version)
         assertEquals("https://example.com/a.apk", ghInfo?.downloadUrl)
     }
 

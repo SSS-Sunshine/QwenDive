@@ -581,6 +581,18 @@ def _activate_hwnd(hwnd: int) -> bool:
         return False
 
 
+def _is_own_process_hwnd(hwnd: int) -> bool:
+    """True strictly when `hwnd` belongs to this QwenDive process (PID check), never hiding 3rd-party tabs mentioning 'QwenDive'."""
+    if not hwnd:
+        return False
+    try:
+        pid = wt.DWORD(0)
+        user32.GetWindowThreadProcessId(wt.HWND(hwnd), ctypes.byref(pid))
+        return bool(pid.value and pid.value == os.getpid())
+    except Exception:
+        return False
+
+
 def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
     """Bring ANY already-open/minimized Windows desktop app to foreground in ~5 ms by process name OR title!"""
     q = (query or "").strip().lower()
@@ -637,10 +649,15 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
                 user32.GetWindowTextW(wt.HWND(cur_fg), fb, fg_n + 1)
                 fg_title = fb.value.strip()
             fg_pname = _get_proc_name_for_hwnd(cur_fg)
-            if fg_title and "QwenDive" not in fg_title and fg_title not in ("Program Manager", "Default IME"):
+            if fg_title and not _is_own_process_hwnd(cur_fg) and fg_title not in ("Program Manager", "Default IME"):
                 fp_low = _norm_win_text(fg_pname)
                 ft_low = _norm_win_text(fg_title)
-                if "webview2" not in fp_low:
+                is_chromium_derivative = (
+                    q_norm in ("chrome", "googlechrome", "谷歌浏览器")
+                    and "chromium" in ft_low
+                    and "chromium" not in q_norm
+                )
+                if "webview2" not in fp_low and not is_chromium_derivative:
                     for nd in needles:
                         nd_c = _norm_win_text(nd)
                         if exact and nd_c not in (fp_low.removesuffix("exe"), ft_low):
@@ -652,6 +669,8 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
 
     def _cb(hwnd, _lp):
         if not user32.IsWindowVisible(hwnd):
+            return True
+        if _is_own_process_hwnd(int(hwnd)):
             return True
         is_tool = False
         # Skip DWM-cloaked background UWP/virtual-desktop ghost windows; defer tool windows to fallback pass!
@@ -680,13 +699,18 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
         b = ctypes.create_unicode_buffer(n + 1)
         user32.GetWindowTextW(hwnd, b, n + 1)
         title = b.value.strip()
-        if not title or "QwenDive" in title or title in ("Program Manager", "Default IME"):
+        if not title or title in ("Program Manager", "Default IME"):
             return True
         pname = _get_proc_name_for_hwnd(int(hwnd))
         p_low = _norm_win_text(pname)
         if "webview2" in p_low:
             return True
         t_low = _norm_win_text(title)
+        derivative_penalty = (
+            -3
+            if (q_norm in ("chrome", "googlechrome", "谷歌浏览器") and "chromium" in t_low and "chromium" not in q_norm)
+            else 0
+        )
         for nd in needles:
             nd_c = _norm_win_text(nd)
             if exact and nd_c not in (p_low.removesuffix("exe"), t_low):
@@ -694,7 +718,7 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
             if nd_c and (nd_c in p_low or nd_c in t_low):
                 # Prefer exact exe match (+3), already-foreground (+2), process match (+2), visible main window (+1)
                 exact_exe = 3 if p_low.removesuffix("exe") == nd_c else (2 if nd_c in p_low else 1)
-                score = exact_exe + (2 if int(hwnd) == cur_fg else 0) + area_bonus
+                score = exact_exe + (2 if int(hwnd) == cur_fg else 0) + area_bonus + derivative_penalty
                 bucket = fallback_matches if is_tool else matches
                 bucket.append((score, int(hwnd), f"{pname} | {title[:40]}"))
                 break
@@ -740,6 +764,8 @@ def get_window_context(include_uia: bool = False) -> dict[str, Any]:
 
     def _cb(hwnd, _lp):
         if user32.IsWindowVisible(hwnd):
+            if _is_own_process_hwnd(int(hwnd)):
+                return True
             try:
                 if dwmapi is not None:
                     cloaked = wt.DWORD(0)
@@ -752,7 +778,7 @@ def get_window_context(include_uia: bool = False) -> dict[str, Any]:
                 b = ctypes.create_unicode_buffer(n + 1)
                 user32.GetWindowTextW(hwnd, b, n + 1)
                 t = b.value.strip()
-                if t and "QwenDive" not in t and "SkyQwen4" not in t and t not in ("Program Manager", "Default IME"):
+                if t and t not in ("Program Manager", "Default IME"):
                     pn = _get_proc_name_for_hwnd(int(hwnd))
                     entry = f"{pn} | {t[:56]}" if pn else t[:64]
                     if entry not in wins:

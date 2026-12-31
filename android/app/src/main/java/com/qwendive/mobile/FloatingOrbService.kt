@@ -39,8 +39,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
     private lateinit var canvasView: OverlayCanvasView
     private lateinit var pillRoot: LinearLayout
     private lateinit var lblStatus: TextView
-    private lateinit var btnMic: Button
-    private lateinit var btnStop: Button
+    private lateinit var btnCta: CtaActionButton
     private lateinit var quickInputRow: LinearLayout
     private lateinit var edQuickCmd: EditText
 
@@ -49,6 +48,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var micActive = false
     private var pillParams: WindowManager.LayoutParams? = null
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -79,12 +80,20 @@ class FloatingOrbService : Service(), GatewayEventSink {
             onMicStopped = {
                 mainHandler.post {
                     micActive = false
-                    btnMic.text = "🎤"
+                    btnCta.mode = "start"
                 }
             },
         )
         gateway.connect()
-        SessionLogBus.post("Floating Orb active — tap Mic or type a command")
+        if (voice.hasMicPermission()) {
+            startMicListening()
+            SessionLogBus.post("QwenDive active — listening")
+        } else {
+            micActive = false
+            btnCta.mode = "start"
+            updateCaption(I18n.tr(this, "pill.standby"))
+            SessionLogBus.post("QwenDive active — tap ⌨ or grant Mic")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -105,18 +114,18 @@ class FloatingOrbService : Service(), GatewayEventSink {
         gateway.disconnect()
         try { wm.removeView(pillRoot) } catch (_: Exception) {}
         try { wm.removeView(canvasView) } catch (_: Exception) {}
-        SessionLogBus.post("QwenDive Mobile sleeping")
+        SessionLogBus.post("QwenDive sleeping")
         super.onDestroy()
     }
 
     private fun startForegroundNotification() {
         val channelId = "qwendive_mobile_copilot"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val ch = NotificationChannel(channelId, "QwenDive Co-Pilot", NotificationManager.IMPORTANCE_LOW)
+        val ch = NotificationChannel(channelId, "QwenDive", NotificationManager.IMPORTANCE_LOW)
         nm.createNotificationChannel(ch)
         val notif: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("QwenDive Mobile")
-            .setContentText("No-Root Co-Pilot Active")
+            .setContentTitle("QwenDive")
+            .setContentText("Listening")
             .setSmallIcon(R.drawable.ic_qwendive_orb)
             .setLargeIcon(BitmapFactory.decodeResource(resources, R.drawable.ic_qwendive_logo))
             .setOngoing(true)
@@ -157,10 +166,10 @@ class FloatingOrbService : Service(), GatewayEventSink {
         pillRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_pill_dark)
-            setPadding(24, 16, 24, 16)
+            setPadding(dp(12), dp(7), dp(10), dp(7))
         }
 
-        // Top compact row: Status + Mic + Type toggle + Stop
+        // Top compact row: Status + Keyboard toggle + Scaled-down circular CTA (Play/Stop) + Close
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -168,24 +177,13 @@ class FloatingOrbService : Service(), GatewayEventSink {
 
         lblStatus = TextView(this).apply {
             typeface = UiTokens.FONT_FAMILY
-            text = "● ${I18n.tr(this@FloatingOrbService, "pill.standby")}"
+            text = "✦ ${I18n.tr(this@FloatingOrbService, "pill.listening")}"
             setTextColor(Color.parseColor("#ECECEC"))
             textSize = UiTokens.SIZE_UI
             maxLines = 1
-            setPadding(4, 0, 14, 0)
+            setPadding(dp(2), 0, dp(8), 0)
         }
         topRow.addView(lblStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        btnMic = Button(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            text = "🎤"
-            textSize = UiTokens.SIZE_UI
-            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
-            setTextColor(Color.parseColor("#ECECEC"))
-            setPadding(0, 0, 0, 0)
-            setOnClickListener { toggleMic() }
-        }
-        topRow.addView(btnMic, LinearLayout.LayoutParams(96, 84).apply { marginEnd = 8 })
 
         val btnTypeToggle = Button(this).apply {
             typeface = UiTokens.FONT_FAMILY
@@ -193,6 +191,10 @@ class FloatingOrbService : Service(), GatewayEventSink {
             textSize = UiTokens.SIZE_BODY
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
             setTextColor(Color.parseColor("#ECECEC"))
+            minimumHeight = 0
+            minHeight = 0
+            minimumWidth = 0
+            minWidth = 0
             setPadding(0, 0, 0, 0)
             setOnClickListener {
                 val show = quickInputRow.visibility != View.VISIBLE
@@ -200,41 +202,44 @@ class FloatingOrbService : Service(), GatewayEventSink {
                 setPillFocusable(show)
             }
         }
-        topRow.addView(btnTypeToggle, LinearLayout.LayoutParams(96, 84).apply { marginEnd = 8 })
+        topRow.addView(btnTypeToggle, LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginEnd = dp(6) })
 
-        btnStop = Button(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            text = "■"
-            textSize = UiTokens.SIZE_UI
-            setBackgroundResource(R.drawable.bg_btn_danger_red)
-            setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 0)
+        btnCta = CtaActionButton(this).apply {
+            mode = "stop"
             setOnClickListener {
-                gateway.sendManualBargeIn()
-                canvasView.clearAll()
+                if (micActive) {
+                    pauseMicListening(bargeIn = true)
+                } else {
+                    startMicListening()
+                }
             }
         }
-        topRow.addView(btnStop, LinearLayout.LayoutParams(78, 84).apply { marginEnd = 8 })
+        topRow.addView(btnCta, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(6) })
 
         val btnClose = Button(this).apply {
             typeface = UiTokens.FONT_FAMILY
             text = "✕"
-            textSize = UiTokens.SIZE_UI
+            textSize = UiTokens.SIZE_CAPTION
             setBackgroundResource(R.drawable.bg_btn_ghost_dark)
             setTextColor(Color.parseColor("#B4B4BE"))
+            minimumHeight = 0
+            minHeight = 0
+            minimumWidth = 0
+            minWidth = 0
             setPadding(0, 0, 0, 0)
             setOnClickListener {
                 stopSelf()
             }
         }
-        topRow.addView(btnClose, LinearLayout.LayoutParams(78, 84))
+        topRow.addView(btnClose, LinearLayout.LayoutParams(dp(30), dp(30)))
         pillRoot.addView(topRow)
 
         // Optional quick text command row (hidden by default)
         quickInputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setPadding(0, 12, 0, 0)
+            setPadding(0, dp(8), 0, 0)
         }
         edQuickCmd = EditText(this).apply {
             typeface = UiTokens.FONT_FAMILY
@@ -242,7 +247,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             setTextColor(Color.parseColor("#F5F5F5"))
             setHintTextColor(Color.parseColor("#8E8E93"))
             setBackgroundResource(R.drawable.bg_input_dark)
-            setPadding(24, 14, 24, 14)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             textSize = UiTokens.SIZE_BODY
             inputType = InputType.TYPE_CLASS_TEXT
             isSingleLine = true
@@ -264,12 +269,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
                 }
             }
         }
-        val btnSend = Button(this).apply {
-            typeface = UiTokens.FONT_FAMILY
-            text = "↑"
-            textSize = UiTokens.SIZE_BODY
-            setBackgroundResource(R.drawable.bg_btn_primary_white)
-            setTextColor(Color.WHITE)
+        val btnSend = CtaActionButton(this).apply {
+            mode = "send"
             setOnClickListener {
                 val txt = edQuickCmd.text.toString().trim()
                 if (txt.isNotEmpty()) {
@@ -280,8 +281,8 @@ class FloatingOrbService : Service(), GatewayEventSink {
                 }
             }
         }
-        quickInputRow.addView(edQuickCmd, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 10 })
-        quickInputRow.addView(btnSend, LinearLayout.LayoutParams(96, 88))
+        quickInputRow.addView(edQuickCmd, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        quickInputRow.addView(btnSend, LinearLayout.LayoutParams(dp(32), dp(32)))
         pillRoot.addView(quickInputRow)
 
         val lp = WindowManager.LayoutParams(
@@ -330,31 +331,36 @@ class FloatingOrbService : Service(), GatewayEventSink {
         try { wm.updateViewLayout(pillRoot, lp) } catch (_: Exception) {}
     }
 
-    private fun toggleMic() {
-        if (!micActive) {
-            if (!voice.hasMicPermission()) {
-                micActive = false
-                btnMic.text = "🎤"
-                updateCaption("⚠️ Grant Mic permission in App")
-                SessionLogBus.post("⚠️ RECORD_AUDIO not granted — opening app settings")
-                try {
-                    val itn = Intent(this, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    }
-                    startActivity(itn)
-                } catch (_: Exception) {
-                }
-                return
-            }
-            micActive = true
-            btnMic.text = "🔴"
-            voice.startListening(keepContinuous = true)
-        } else {
+    private fun startMicListening() {
+        if (!voice.hasMicPermission()) {
             micActive = false
-            btnMic.text = "🎤"
-            voice.stopListening()
-            updateCaption(I18n.tr(this, "pill.standby"))
+            btnCta.mode = "start"
+            updateCaption("⚠️ Grant Mic permission in App")
+            SessionLogBus.post("⚠️ RECORD_AUDIO not granted — opening app settings")
+            try {
+                val itn = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                startActivity(itn)
+            } catch (_: Exception) {
+            }
+            return
         }
+        micActive = true
+        btnCta.mode = "stop"
+        updateCaption(I18n.tr(this, "pill.listening"))
+        voice.startListening(keepContinuous = true)
+    }
+
+    private fun pauseMicListening(bargeIn: Boolean) {
+        if (bargeIn) {
+            gateway.sendManualBargeIn()
+            canvasView.clearAll()
+        }
+        micActive = false
+        btnCta.mode = "start"
+        voice.stopListening()
+        updateCaption(I18n.tr(this, "pill.paused"))
     }
 
     private fun updateCaption(text: String) {
@@ -372,7 +378,12 @@ class FloatingOrbService : Service(), GatewayEventSink {
     }
 
     override fun onConnectionState(connected: Boolean, detail: String) {
-        updateCaption(if (connected) I18n.tr(this, "pill.standby") else "Offline: $detail")
+        val label = if (connected) {
+            I18n.tr(this, if (micActive) "pill.listening" else "pill.standby")
+        } else {
+            "Offline: $detail"
+        }
+        updateCaption(label)
     }
 
     override fun onStatusCaption(state: String, caption: String) {
@@ -409,21 +420,26 @@ class FloatingOrbService : Service(), GatewayEventSink {
             when (op) {
                 "mute_mic" -> {
                     micActive = false
-                    btnMic.text = "🎤"
+                    btnCta.mode = "start"
                     voice.stopListening()
                     updateCaption("🔇 Text-only")
                 }
                 "unmute_mic" -> {
-                    micActive = true
-                    btnMic.text = "🔴"
-                    voice.startListening(keepContinuous = true)
-                    updateCaption("🎙️ Listening")
+                    startMicListening()
+                }
+                "tts_on" -> {
+                    AppConfig.setTtsEnabled(this, true)
+                    gateway.sendConfig()
+                    updateCaption("🔊 Voice reply ON")
+                }
+                "tts_off" -> {
+                    AppConfig.setTtsEnabled(this, false)
+                    voice.stopSpeaking()
+                    gateway.sendConfig()
+                    updateCaption("🔇 Voice reply OFF")
                 }
                 "sleep" -> {
-                    micActive = false
-                    btnMic.text = "🎤"
-                    voice.stopListening()
-                    updateCaption(I18n.tr(this, "pill.standby"))
+                    pauseMicListening(bargeIn = false)
                 }
             }
         }
