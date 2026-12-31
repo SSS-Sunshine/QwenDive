@@ -186,7 +186,11 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.gw._review_interruption("暂时这样吧"), want)
                 payload = post.await_args.kwargs["json"]
                 self.assertNotIn("tools",payload)
-                self.assertFalse(payload["chat_template_kwargs"]["enable_thinking"])
+                ctk = payload.get("chat_template_kwargs") or {}
+                self.assertTrue(
+                    ctk.get("enable_thinking") is False or ctk.get("reasoning_effort") == "low",
+                    f"expected fast non-thinking/low reasoning kwargs, got {ctk}",
+                )
                 self.assertNotIn("image_url",str(payload))
             post.side_effect = asyncio.TimeoutError
             self.assertEqual(await self.gw._review_interruption("暂时这样吧"),"clarify")

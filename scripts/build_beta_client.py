@@ -952,7 +952,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--invite-code", default="", help="Optional per-tester invite code to pre-bake into .env")
     ap.add_argument("--label", default="", help="Optional suffix label for personalized package (e.g. alice)")
     ap.add_argument("--format", choices=("zip", "exe", "both"), default="exe", help="Output format: exe / zip / both (default exe)")
-    ap.add_argument("--version", default="0.7.3", help="Installer display version (default 0.7.3)")
+    ap.add_argument("--version", default="0.7.4", help="Installer display version (default 0.7.4)")
     ap.add_argument("--install-threads", type=int, default=16, help="Parallel decompression threads in Windows Setup EXE (default 16)")
     ap.add_argument("--iscc-path", default="", help="Explicit path to Inno Setup ISCC.exe")
     ap.add_argument("--models-dir", default="", help="Directory containing pre-downloaded ONNX edge models")

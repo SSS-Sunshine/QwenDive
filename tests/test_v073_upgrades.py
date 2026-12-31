@@ -148,9 +148,9 @@ class SettingsUiAndAndroidWiringTests(unittest.TestCase):
         self.assertNotIn("_toggle_dev_media", app_src)
 
     def test_version_and_android_anr_protections_present(self):
-        self.assertEqual(APP_VERSION, "0.7.3")
+        self.assertRegex(APP_VERSION, r"^0\.7\.[3-9]\d*$")
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertIn('"version": "5.7.3"', gw_src)
+        self.assertRegex(gw_src, r'"version": "5\.7\.[3-9]\d*"')
         vc_src = (REPO_ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "qwendive" / "mobile" / "VoiceController.kt").read_text(encoding="utf-8")
         self.assertIn("MAX_CONSECUTIVE_ERRORS", vc_src)
         self.assertIn("tripCircuitBreaker", vc_src)

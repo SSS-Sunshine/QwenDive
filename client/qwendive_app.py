@@ -2523,6 +2523,7 @@ class QwenDiveWorker(QtCore.QObject):
     sig_set_clipboard = QtCore.pyqtSignal(str)
     sig_update_ready = QtCore.pyqtSignal(str, str, str)
     sig_client_control = QtCore.pyqtSignal(str)
+    sig_model_state = QtCore.pyqtSignal(str, object)
 
     def __init__(self, server_wss: str, token: str, overlay: QwenDiveOverlay):
         super().__init__()
@@ -2547,6 +2548,13 @@ class QwenDiveWorker(QtCore.QObject):
         self.listen_mode = "smart"
         self.safety_mode = "auto"
         self.show_screen_intro = os.environ.get("QWENDIVE_SHOW_SCREEN_INTRO", "0").strip().lower() in ("1", "true", "yes", "on")
+        self.selected_model = os.environ.get("QWENDIVE_SELECTED_MODEL", "").strip()
+        self.active_model = (
+            self.selected_model
+            or os.environ.get("QWENDIVE_VLLM_MODEL", "Muse-Glimmer-1.5-30B-FP8").strip()
+            or "Muse-Glimmer-1.5-30B-FP8"
+        )
+        self.available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
         self.dev_mode = True
         self.dev_capture_media = True
         self._stop_all = False
@@ -3477,20 +3485,28 @@ class QwenDiveWorker(QtCore.QObject):
                                 if "max_lanes" in msg:
                                     self.max_lanes = int(msg["max_lanes"])
                                     self.sig_lanes.emit(0, self.max_lanes, [])
-                                self.enqueue(
-                                    {
-                                        "type": "config",
-                                        "client_version": APP_VERSION,
-                                        "client_platform": sys.platform,
-                                        "listen_mode": self.listen_mode,
-                                        "safety_mode": self.safety_mode,
-                                        "annotate_only": self.annotate_only,
-                                        "show_screen_intro": self.show_screen_intro,
-                                        "dev_mode": self.dev_mode,
-                                        "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
-                                        "max_lanes": self.max_lanes,
-                                    }
-                                )
+                                avail = msg.get("available_models")
+                                if isinstance(avail, list) and avail:
+                                    self.available_models = [str(m).strip() for m in avail if str(m).strip()]
+                                srv_model = str(msg.get("vlm_model") or msg.get("default_model") or "").strip()
+                                if srv_model:
+                                    self.active_model = srv_model
+                                self.sig_model_state.emit(self.active_model, list(self.available_models))
+                                cfg_payload: dict[str, Any] = {
+                                    "type": "config",
+                                    "client_version": APP_VERSION,
+                                    "client_platform": sys.platform,
+                                    "listen_mode": self.listen_mode,
+                                    "safety_mode": self.safety_mode,
+                                    "annotate_only": self.annotate_only,
+                                    "show_screen_intro": self.show_screen_intro,
+                                    "dev_mode": self.dev_mode,
+                                    "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
+                                    "max_lanes": self.max_lanes,
+                                }
+                                if self.selected_model and self.selected_model in self.available_models:
+                                    cfg_payload["model"] = self.selected_model
+                                self.enqueue(cfg_payload)
                                 self.sig_state.emit("listening", "聆听中")
                                 n_back = msg.get("vllm_backends", 1)
                                 ulbl = str(msg.get("user_label") or "").strip()
@@ -3502,8 +3518,16 @@ class QwenDiveWorker(QtCore.QObject):
                                         q_note = f" · 今日剩余额度 {rem} 次"
                                 user_prefix = f"欢迎「{ulbl}」 · " if ulbl and ulbl != "管理员" else ""
                                 self.sig_log.emit(
-                                    f"已连接 QwenDive 服务：{user_prefix}{self.max_lanes}路并发 · {n_back}个vLLM后端{q_note}"
+                                    f"已连接 QwenDive 服务：{user_prefix}模型 {self.active_model} · {self.max_lanes}路并发 · {n_back}个vLLM后端{q_note}"
                                 )
+                            elif mtype == "model_changed":
+                                new_m = str(msg.get("model") or "").strip()
+                                avail = msg.get("available_models")
+                                if isinstance(avail, list) and avail:
+                                    self.available_models = [str(m).strip() for m in avail if str(m).strip()]
+                                if new_m:
+                                    self.active_model = new_m
+                                    self.sig_model_state.emit(self.active_model, list(self.available_models))
                             elif mtype == "quota_exceeded":
                                 qmsg = str(msg.get("message") or "当前体验额度或频率已达上限，请稍后再试。")
                                 self.sig_state.emit("listening", qmsg[:24])
@@ -4417,6 +4441,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         on_relaunch_admin=None,
         on_apply_update=None,
         on_toggle_mic_mute=None,
+        on_select_model=None,
     ):
         super().__init__()
         self._active_ui = False
@@ -4426,10 +4451,13 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._safety_mode = "auto"
         self._lanes_active = 0
         self._lanes_max = 8
+        self._active_model = "Muse-Glimmer-1.5-30B-FP8"
+        self._available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
         self._draw_hk = "⌥D" if IS_MAC else "Alt+D"
         self._on_toggle_active = on_toggle_active
         self._on_submit_text = on_submit_text
         self._on_toggle_mic_mute = on_toggle_mic_mute
+        self._on_select_model = on_select_model
 
         self.setObjectName("CodexWindow")
         self.setWindowTitle(tr("console.win_title"))
@@ -4638,7 +4666,14 @@ class QwenDiveConsole(QtWidgets.QWidget):
 
         comp_bar.addStretch(1)
 
-        self._comp_meta = QtWidgets.QLabel("⚡ QwenDive · 0/8")
+        self.btn_comp_model = QtWidgets.QPushButton(f"⚡ {self._active_model} ▾")
+        self.btn_comp_model.setObjectName("ComposerGhostBtn")
+        self.btn_comp_model.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_comp_model.setToolTip(tr("console.model_tip"))
+        self.btn_comp_model.clicked.connect(self._open_model_menu)
+        comp_bar.addWidget(self.btn_comp_model)
+
+        self._comp_meta = QtWidgets.QLabel("0/8")
         self._comp_meta.setStyleSheet(
             f"color:#8E8E93; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:500; background:transparent; padding-right:4px;"
         )
@@ -4709,11 +4744,39 @@ class QwenDiveConsole(QtWidgets.QWidget):
         else:
             self.btn_comp_cta.set_mode("start")
 
+    def _open_model_menu(self) -> None:
+        menu = QtWidgets.QMenu(self)
+        menu.setStyleSheet(
+            f"QMenu {{ background: #18181A; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 10px; padding: 5px; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; }}"
+            "QMenu::item { padding: 6px 14px; border-radius: 6px; }"
+            "QMenu::item:selected { background: #26262B; }"
+        )
+        models = list(self._available_models) or [self._active_model]
+        if self._active_model and self._active_model not in models:
+            models.insert(0, self._active_model)
+        actions: dict[Any, str] = {}
+        for m in models:
+            prefix = "✓ " if m == self._active_model else "   "
+            act = menu.addAction(f"{prefix}{m}")
+            actions[act] = m
+        pos = self.btn_comp_model.mapToGlobal(QtCore.QPoint(0, -menu.sizeHint().height() - 4))
+        chosen = menu.exec_(pos)
+        if chosen in actions and self._on_select_model is not None:
+            self._on_select_model(actions[chosen])
+
+    def set_model_ui(self, active_model: str, available_models: list[str] | None = None) -> None:
+        if available_models:
+            self._available_models = [str(m).strip() for m in available_models if str(m).strip()]
+        if active_model:
+            self._active_model = str(active_model).strip()
+        self.btn_comp_model.setText(f"⚡ {self._active_model} ▾")
+        self.btn_comp_model.setToolTip(tr("console.model_tip"))
+
     def set_lanes_ui(self, active: int, max_lanes: int) -> None:
         self._lanes_active = int(active)
         self._lanes_max = int(max_lanes)
         self.top_bar.pill_lanes.setText(tr("console.bar_lanes", active=self._lanes_active, max=self._lanes_max))
-        self._comp_meta.setText(f"⚡ QwenDive · {self._lanes_active}/{self._lanes_max}")
+        self._comp_meta.setText(f"{self._lanes_active}/{self._lanes_max}")
 
     def set_safety_ui(self, mode: str) -> None:
         self._safety_mode = "auto"
@@ -5036,6 +5099,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             on_submit_text=self._submit_console_text,
             on_apply_update=self._apply_pending_update,
             on_toggle_mic_mute=self.toggle_mic_mute,
+            on_select_model=self._select_model,
         )
         self._icon_standby = make_qwendive_tray_icon(active=False)
         self._icon_active = make_qwendive_tray_icon(active=True)
@@ -5057,6 +5121,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         worker.sig_voiceprint_status.connect(self._on_vp_status)
         worker.sig_update_ready.connect(self._on_update_ready)
         worker.sig_client_control.connect(self._on_client_control)
+        worker.sig_model_state.connect(self._on_model_state)
         if IS_LINUX:
             worker.sig_set_clipboard.connect(self._on_set_clipboard, QtCore.Qt.BlockingQueuedConnection)
             _lx.register_clipboard_setter(lambda s: worker.sig_set_clipboard.emit(s))
@@ -5068,6 +5133,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._refresh_sub_info()
         self.console.append_log(tr("console.init_log", max=self.worker.max_lanes))
         self.console.set_lanes_ui(0, self.worker.max_lanes)
+        self.console.set_model_ui(self.worker.active_model, self.worker.available_models)
         self.console.set_safety_ui(self.worker.safety_mode)
         if IS_MAC:
             self.console.command_box.textChanged.connect(lambda text: setattr(worker, "drafting", bool(text)))
@@ -5095,6 +5161,39 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.set_mic_muted(False)
         elif op == "sleep":
             self.set_session_active(False)
+
+    def _on_model_state(self, active_model: str, available_models: Any) -> None:
+        avail = list(available_models) if isinstance(available_models, (list, tuple)) else None
+        self.console.set_model_ui(active_model, avail)
+        if hasattr(self, "_tray_model_act"):
+            self._tray_model_act.setText(f"🧠 模型：{active_model} → 切换")
+
+    def _select_model(self, model_name: str) -> None:
+        chosen = (model_name or "").strip()
+        if not chosen:
+            return
+        self.worker.selected_model = chosen
+        self.worker.active_model = chosen
+        self.console.set_model_ui(chosen, self.worker.available_models)
+        if hasattr(self, "_tray_model_act"):
+            self._tray_model_act.setText(f"🧠 模型：{chosen} → 切换")
+        self.worker.enqueue({"type": "config", "model": chosen})
+        try:
+            save_env_file({"QWENDIVE_SELECTED_MODEL": chosen})
+        except Exception:
+            pass
+        self.console.append_log(f"🧠 已切换视觉模型：{chosen}")
+
+    def _cycle_model(self) -> None:
+        models = list(self.worker.available_models) or ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
+        if len(models) <= 1:
+            return
+        try:
+            idx = models.index(self.worker.active_model)
+            nxt = models[(idx + 1) % len(models)]
+        except ValueError:
+            nxt = models[0]
+        self._select_model(nxt)
 
     def _submit(self) -> None:
         self._submit_console_text(self.console.command_box.text().strip())
@@ -5237,6 +5336,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_duplex_act.triggered.connect(self._toggle_duplex_mic)
         self._tray_lanes_act = tmenu.addAction(tr("tray.lanes", n=self.worker.max_lanes))
         self._tray_lanes_act.triggered.connect(self._cycle_max_lanes)
+        self._tray_model_act = tmenu.addAction(f"🧠 模型：{self.worker.active_model} → 切换")
+        self._tray_model_act.triggered.connect(self._cycle_model)
         self._tray_listen_act = tmenu.addAction(tr("tray.listen_smart"))
         self._tray_listen_act.triggered.connect(self._cycle_listen_mode)
         self._tray_vp_act = tmenu.addAction(tr("tray.vp", status=self.worker.edge_asr.voiceprint.status_label))
@@ -5637,6 +5738,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_tts = menu.addAction("🔊 关闭语音播报(切回静音)" if self.worker.voice_reply_enabled else "🔇 开启语音播报(默认静音)")
         act_duplex = menu.addAction("🎧 关闭耳机模式" if self.worker.duplex_always_listen else "🎧 开启耳机模式(边听边问)")
         act_lanes = menu.addAction(f"🔀 自动并发上限：{self.worker.max_lanes} 路 → 调整(8/6/4/2)")
+        act_model = menu.addAction(f"🧠 模型：{self.worker.active_model} → 切换")
         act_listen = menu.addAction(
             {"smart": "🧠 触发：智能辨别 → 切唤醒词", "wake": "🔔 触发：唤醒词 → 切自由全听", "always": "⚡ 触发：自由全听 → 切智能辨别"}[self.worker.listen_mode]
         )
@@ -5666,6 +5768,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._toggle_duplex_mic()
         elif chosen == act_lanes:
             self._cycle_max_lanes()
+        elif chosen == act_model:
+            self._cycle_model()
         elif chosen == act_listen:
             self._cycle_listen_mode()
         elif chosen == act_vp:

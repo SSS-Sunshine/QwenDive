@@ -97,6 +97,69 @@ def reset_capabilities() -> None:
     _DISABLED_FEATURES.clear()
 
 
+def is_muse_glimmer_model(model: str) -> bool:
+    """True for Muse-Glimmer family checkpoints (uses reasoning_effort in {low,medium,high,xhigh})."""
+    low = (model or "").strip().lower()
+    return "muse-glimmer" in low or "muse_glimmer" in low
+
+
+def parse_model_registry(
+    raw: str | None,
+    default_model: str,
+    default_urls: list[str],
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Parse multi-model routing map `ModelA=url1,url2;ModelB=url3` (or JSON dict).
+
+    Guarantees `default_model` is first in the returned model order and always has a valid URL list.
+    """
+    ordered: list[str] = []
+    mapping: dict[str, list[str]] = {}
+    def_m = (default_model or "").strip()
+    def_u = [u.strip().rstrip("/") for u in (default_urls or []) if u and u.strip()]
+
+    text = (raw or "").strip()
+    if text:
+        if text.startswith("{"):
+            import json
+            try:
+                obj = json.loads(text)
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        mname = str(k).strip()
+                        if not mname:
+                            continue
+                        if isinstance(v, list):
+                            urls = [str(u).strip().rstrip("/") for u in v if str(u).strip()]
+                        else:
+                            urls = [u.strip().rstrip("/") for u in str(v).split(",") if u.strip()]
+                        if urls:
+                            if mname not in mapping:
+                                ordered.append(mname)
+                            mapping[mname] = urls
+            except Exception:
+                pass
+        else:
+            for entry in text.split(";"):
+                entry = entry.strip()
+                if not entry or "=" not in entry:
+                    continue
+                mname, raw_urls = entry.split("=", 1)
+                mname = mname.strip()
+                urls = [u.strip().rstrip("/") for u in raw_urls.split(",") if u.strip()]
+                if mname and urls:
+                    if mname not in mapping:
+                        ordered.append(mname)
+                    mapping[mname] = urls
+
+    if def_m:
+        if def_m not in mapping:
+            mapping[def_m] = def_u or ["http://127.0.0.1:8148/v1"]
+            ordered.insert(0, def_m)
+        else:
+            ordered = [def_m] + [m for m in ordered if m != def_m]
+    return ordered, mapping
+
+
 def build_chat_payload(
     base_url: str,
     model: str,
@@ -118,15 +181,32 @@ def build_chat_payload(
     if effort not in ("none", *_ACTIVE_THINKING_EFFORTS):
         effort = "none" if disable_thinking else "low"
 
+    is_muse = is_muse_glimmer_model(model)
+    eff_max_tokens = max_tokens
+    if is_muse:
+        # Muse-Glimmer chat template strictly expects reasoning_effort in {low, medium, high, xhigh}
+        # and rejects "none" with a template exception (defaulting to xhigh=512 if omitted).
+        # Map "none" -> "low" (strength=8, fastest) and leave headroom for short `to=self` reasoning.
+        if effort == "none":
+            effort = "low"
+        if schema is not None:
+            eff_max_tokens = max(eff_max_tokens, 1024 if stream else 512)
+
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        "max_tokens": eff_max_tokens,
         "stream": stream,
     }
 
-    if effort == "none":
+    if is_muse:
+        if style == "vllm" and "vllm_kwargs" not in disabled:
+            payload["reasoning_effort"] = effort
+            payload["chat_template_kwargs"] = {"reasoning_effort": effort}
+        elif "reasoning_effort" not in disabled:
+            payload["reasoning_effort"] = effort
+    elif effort == "none":
         if style == "vllm" and "vllm_kwargs" not in disabled:
             payload["reasoning_effort"] = "none"
             payload["chat_template_kwargs"] = {"enable_thinking": False}

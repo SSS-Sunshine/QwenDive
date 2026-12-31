@@ -14,6 +14,14 @@ from typing import Any
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 if __package__:
+    from .auto_updater import (
+        apply_downloaded_update,
+        detect_platform_asset_key,
+        download_update_asset,
+        fetch_latest_manifest,
+        select_platform_asset,
+    )
+    from .config import PROFILE_DIR, ROOT
     from .env_config import (
         DEFAULT_ENV_PATH,
         DEFAULT_VALUES,
@@ -31,7 +39,16 @@ if __package__:
     )
     from .i18n import get_lang, subscribe_lang, toggle_lang, tr, unsubscribe_lang
     from .ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY, apply_win11_dark_frame
+    from .version import APP_VERSION, is_newer_version
 else:
+    from auto_updater import (
+        apply_downloaded_update,
+        detect_platform_asset_key,
+        download_update_asset,
+        fetch_latest_manifest,
+        select_platform_asset,
+    )
+    from config import PROFILE_DIR, ROOT
     from env_config import (
         DEFAULT_ENV_PATH,
         DEFAULT_VALUES,
@@ -49,6 +66,7 @@ else:
     )
     from i18n import get_lang, subscribe_lang, toggle_lang, tr, unsubscribe_lang
     from ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY, apply_win11_dark_frame
+    from version import APP_VERSION, is_newer_version
 
 _FONT_FAMILY = UI_FONT_FAMILY
 
@@ -270,6 +288,46 @@ class _ProbeWorker(QtCore.QThread):
         self.finished_probe.emit(gw, llm)
 
 
+class _ManualUpdateWorker(QtCore.QThread):
+    """Non-blocking manual check-for-updates & download thread invoked from Settings."""
+
+    status_changed = QtCore.pyqtSignal(str, str)  # kind ('checking'|'downloading'|'latest'|'ready'|'error'), detail
+    download_ready = QtCore.pyqtSignal(str, str)  # version, local_path
+
+    def __init__(self, server_wss: str, parent: QtCore.QObject | None = None):
+        super().__init__(parent)
+        self._server_wss = server_wss
+
+    def run(self) -> None:
+        try:
+            self.status_changed.emit("checking", APP_VERSION)
+            manifest = fetch_latest_manifest(self._server_wss, current_version=APP_VERSION)
+            if not manifest:
+                self.status_changed.emit("error", "无法获取版本信息，请检查网络")
+                return
+            remote_ver = str(manifest.get("version") or "").strip()
+            if not is_newer_version(remote_ver, APP_VERSION):
+                self.status_changed.emit("latest", APP_VERSION)
+                return
+            asset = select_platform_asset(manifest, detect_platform_asset_key(ROOT))
+            if not asset or not asset.get("url") or not asset.get("filename"):
+                self.status_changed.emit("error", f"v{remote_ver} 暂无当前平台安装包")
+                return
+            self.status_changed.emit("downloading", remote_ver)
+            local_path = download_update_asset(
+                str(asset["url"]),
+                dest_dir=PROFILE_DIR / "updates" / remote_ver,
+                filename=str(asset["filename"]),
+                expected_sha256=str(asset.get("sha256") or ""),
+                expected_size=int(asset.get("size") or 0),
+                allow_self_signed=(manifest.get("source") == "gateway"),
+            )
+            self.download_ready.emit(remote_ver, str(local_path))
+            self.status_changed.emit("ready", remote_ver)
+        except Exception as exc:
+            self.status_changed.emit("error", str(exc)[:120])
+
+
 class SettingsDialog(QtWidgets.QDialog):
     """User-friendly Visual Settings Center managing `.env` safely without manual text editing."""
 
@@ -284,6 +342,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.env_path = Path(env_path) if env_path is not None else DEFAULT_ENV_PATH
         self._on_saved = on_saved
         self._probe_thread: _ProbeWorker | None = None
+        self._upd_thread: _ManualUpdateWorker | None = None
+        self._ready_upd_ver: str = ""
+        self._ready_upd_path: str = ""
         self._last_remote_server: str = ""
         self._preset_buttons: dict[str, QtWidgets.QPushButton] = {}
         self.saved_values: dict[str, str] | None = None
@@ -406,6 +467,12 @@ class SettingsDialog(QtWidgets.QDialog):
         self._dev_box.setTitle(tr("set.grp_dev"))
         self.chk_show_intro.setText(tr("set.chk_intro"))
         self.chk_auto_update.setText(tr("set.chk_upd"))
+        if self._ready_upd_ver and self._ready_upd_path:
+            self.btn_check_upd.setText(tr("set.btn_install_upd", ver=self._ready_upd_ver))
+            self.lbl_upd_status.setText(tr("set.upd_ready", ver=self._ready_upd_ver))
+        else:
+            self.btn_check_upd.setText(tr("set.btn_check_upd"))
+            self.lbl_upd_status.setText(tr("set.upd_cur", ver=APP_VERSION))
 
     def _build_ui(self) -> None:
         root = QtWidgets.QVBoxLayout(self)
@@ -756,6 +823,19 @@ class SettingsDialog(QtWidgets.QDialog):
         self.chk_auto_update.setToolTip("对应 QWENDIVE_AUTO_UPDATE=1")
         df.addWidget(self.chk_auto_update)
 
+        upd_row = QtWidgets.QHBoxLayout()
+        upd_row.setSpacing(10)
+        self.lbl_upd_status = QtWidgets.QLabel(tr("set.upd_cur", ver=APP_VERSION))
+        self.lbl_upd_status.setWordWrap(True)
+        self.lbl_upd_status.setStyleSheet("color: #A1A1AA; font-size: 12px;")
+        self.btn_check_upd = QtWidgets.QPushButton(tr("set.btn_check_upd"))
+        self.btn_check_upd.setObjectName("GhostBtn")
+        self.btn_check_upd.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_check_upd.clicked.connect(self._on_check_updates_clicked)
+        upd_row.addWidget(self.lbl_upd_status, 1)
+        upd_row.addWidget(self.btn_check_upd)
+        df.addLayout(upd_row)
+
         lay.addWidget(self._dev_box)
         lay.addStretch(1)
         return page
@@ -936,6 +1016,46 @@ class SettingsDialog(QtWidgets.QDialog):
             "QWENDIVE_AUTO_UPDATE": "1" if self.chk_auto_update.isChecked() else "0",
             "QWENDIVE_LANG": get_lang(self.env_path),
         }
+
+    def _on_check_updates_clicked(self) -> None:
+        if self._ready_upd_ver and self._ready_upd_path:
+            ok, msg = apply_downloaded_update(Path(self._ready_upd_path), app_root=ROOT)
+            self._set_banner("ok" if ok else "error", msg, "")
+            if ok:
+                QtCore.QTimer.singleShot(500, QtWidgets.QApplication.quit)
+            return
+        if self._upd_thread is not None and self._upd_thread.isRunning():
+            return
+        self.btn_check_upd.setEnabled(False)
+        self.lbl_upd_status.setText(tr("set.upd_checking"))
+        srv = normalize_server_url(self.ed_server.text())
+        self._upd_thread = _ManualUpdateWorker(srv, self)
+        self._upd_thread.status_changed.connect(self._on_upd_status)
+        self._upd_thread.download_ready.connect(self._on_upd_ready)
+        self._upd_thread.start()
+
+    def _on_upd_status(self, kind: str, detail: str) -> None:
+        if kind == "checking":
+            self.lbl_upd_status.setText(tr("set.upd_checking"))
+        elif kind == "downloading":
+            self.lbl_upd_status.setText(tr("set.upd_downloading", ver=detail))
+        elif kind == "latest":
+            self.btn_check_upd.setEnabled(True)
+            self.lbl_upd_status.setText(tr("set.upd_latest", ver=detail))
+            self._set_banner("ok", tr("set.upd_latest", ver=detail), "")
+        elif kind == "ready":
+            self.btn_check_upd.setEnabled(True)
+            self.btn_check_upd.setText(tr("set.btn_install_upd", ver=detail))
+            self.lbl_upd_status.setText(tr("set.upd_ready", ver=detail))
+            self._set_banner("ok", tr("set.upd_ready", ver=detail), "")
+        else:
+            self.btn_check_upd.setEnabled(True)
+            self.lbl_upd_status.setText(tr("set.upd_err", err=detail))
+            self._set_banner("warn", tr("set.upd_err", err=detail), "")
+
+    def _on_upd_ready(self, ver: str, path: str) -> None:
+        self._ready_upd_ver = ver
+        self._ready_upd_path = path
 
     def _run_probe(self) -> None:
         vals = self.collect_values()

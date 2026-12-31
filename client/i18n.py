@@ -124,6 +124,8 @@ STRINGS: dict[str, tuple[str, str]] = {
     "console.mic_on_tip": ("麦克风已开 · 点击一键闭麦切换纯文本控制", "Mic ON · Click to mute mic (Text-only mode)"),
     "console.mic_off_tip": ("已闭麦（纯文本控制模式）· 点击重新开麦", "Mic Muted (Text-only mode) · Click to unmute"),
     "console.status_text_only": ("🔇 纯文本控制模式（已闭麦）", "🔇 Text-only mode (Mic muted)"),
+    "console.model_tip": ("切换视觉大模型（实时生效，无需重启）", "Switch Vision Model (live, no restart)"),
+    "console.model_menu_title": ("选择云端模型：", "Select Model:"),
     "console.mac_guide": ("仅画圈指路", "Annotate only"),
     "console.mac_strict": ("每步确认", "Confirm every step"),
     "console.bar_session": ("桌面实时协作", "Desktop Co-Pilot"),
@@ -289,6 +291,14 @@ STRINGS: dict[str, tuple[str, str]] = {
     "set.chk_media": ("落盘原始截图与原始语音到服务端监控（用于定位点错与语音误识，默认开启）", "Upload diagnostic screenshots && audio to server monitor (default ON)"),
     "set.chk_intro": ("允许主动弹出界面介绍大卡片（默认关闭，仅在明确要求「讲解/介绍界面」时弹出）", "Allow unsolicited screen intro cards (default OFF)"),
     "set.chk_upd": ("开启自动检测更新（启动时及每 1 分钟检查新版本并自动后台下载，等待点击更新）", "Enable auto-update checks every 60s (download in background, click to apply)"),
+    "set.btn_check_upd": ("🔄 检查更新", "🔄 Check for Updates"),
+    "set.btn_install_upd": ("⬆️ 立即安装 v{ver}", "⬆️ Install v{ver}"),
+    "set.upd_cur": ("当前版本：v{ver}", "Current version: v{ver}"),
+    "set.upd_checking": ("⏳ 正在检查最新版本…", "⏳ Checking for updates…"),
+    "set.upd_latest": ("✅ 已是最新版本（v{ver}）", "✅ You are up to date (v{ver})"),
+    "set.upd_downloading": ("⬆️ 发现新版本 v{ver}，正在后台下载安装包…", "⬆️ Found v{ver}, downloading installer…"),
+    "set.upd_ready": ("✨ 新版本 v{ver} 已下载就绪，点击右侧按钮立即升级！", "✨ v{ver} is downloaded and ready — click to install!"),
+    "set.upd_err": ("⚠️ 检查/下载更新失败：{err}", "⚠️ Update check failed: {err}"),
 }
 
 

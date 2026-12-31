@@ -67,6 +67,7 @@ MANAGED_KEYS: tuple[str, ...] = (
     "QWENDIVE_SHOW_SCREEN_INTRO",
     "QWENDIVE_AUTO_UPDATE",
     "QWENDIVE_LANG",
+    "QWENDIVE_SELECTED_MODEL",
 )
 
 # Keys whose modification requires restarting the gateway process to take full effect.
@@ -86,8 +87,8 @@ GATEWAY_ONLY_KEYS: frozenset[str] = frozenset({
 DEFAULT_VALUES: dict[str, str] = {
     "QWENDIVE_SERVER": "ws://127.0.0.1:8151/ws/skydive-native",
     "QWENDIVE_TOKEN": "qwendive-dev-token",
-    "QWENDIVE_VLLM_URL": "http://127.0.0.1:8145/v1",
-    "QWENDIVE_VLLM_MODEL": "Qwen4-35B-A3B-FP8",
+    "QWENDIVE_VLLM_URL": "http://127.0.0.1:8148/v1",
+    "QWENDIVE_VLLM_MODEL": "Muse-Glimmer-1.5-30B-FP8",
     "QWENDIVE_API_KEY": "",
     "QWENDIVE_API_STYLE": "auto",
     "QWENDIVE_REASONING_EFFORT": "none",
@@ -108,6 +109,7 @@ DEFAULT_VALUES: dict[str, str] = {
     "QWENDIVE_SHOW_SCREEN_INTRO": "0",
     "QWENDIVE_AUTO_UPDATE": "1",
     "QWENDIVE_LANG": "en",
+    "QWENDIVE_SELECTED_MODEL": "",
 }
 
 PRESETS: dict[str, dict[str, Any]] = {
@@ -146,15 +148,16 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "remote_gpu": {
         "title": "🖥️ 自建远端 GPU 服务器（vLLM）",
-        "subtitle": "连接你的 Linux GPU 服务器上的 Qwen4-35B-A3B-FP8 + 网关",
+        "subtitle": "连接你的 Linux GPU 服务器上的 Muse-Glimmer-1.5-30B-FP8 / Qwen4-35B-A3B-FP8 + 网关",
         "values": {
             "QWENDIVE_SERVER": "wss://YOUR_SERVER_HOST:8151/ws/skydive-native",
-            "QWENDIVE_VLLM_URL": "http://127.0.0.1:8145/v1",
-            "QWENDIVE_VLLM_MODEL": "Qwen4-35B-A3B-FP8",
+            "QWENDIVE_VLLM_URL": "http://127.0.0.1:8148/v1",
+            "QWENDIVE_VLLM_MODEL": "Muse-Glimmer-1.5-30B-FP8",
             "QWENDIVE_API_STYLE": "vllm",
             "QWENDIVE_CPU_GATEWAY": "1",
         },
         "suggested_models": [
+            "Muse-Glimmer-1.5-30B-FP8",
             "Qwen4-35B-A3B-FP8",
             "Qwen/Qwen4-35B-A3B-FP8",
         ],

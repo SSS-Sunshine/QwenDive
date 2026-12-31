@@ -137,18 +137,24 @@ def fetch_latest_manifest(
     *,
     github_repo: str = DEFAULT_GITHUB_REPO,
     timeout_s: float = 8.0,
+    current_version: str = "",
 ) -> dict[str, Any] | None:
-    """Fetch latest release manifest from Gateway first, then fall back to GitHub Releases API."""
+    """Fetch latest release manifest from Gateway first, falling back to GitHub if unreachable or stale."""
+    gw_manifest: dict[str, Any] | None = None
     gw_base = derive_gateway_http_base(server_wss)
     if gw_base:
         try:
             data = _http_get_json(f"{gw_base}/api/client/latest", allow_self_signed=True, timeout_s=timeout_s)
             if isinstance(data, dict) and data.get("version") and isinstance(data.get("platforms"), dict):
                 data.setdefault("source", "gateway")
-                return data
+                gw_manifest = data
+                # Fast path: if gateway already advertises a strictly newer version, return immediately!
+                if not current_version or is_newer_version(str(data["version"]), current_version):
+                    return data
         except Exception:
             pass
 
+    gh_manifest: dict[str, Any] | None = None
     if github_repo:
         try:
             gh = _http_get_json(
@@ -157,10 +163,15 @@ def fetch_latest_manifest(
                 timeout_s=timeout_s,
             )
             if isinstance(gh, dict):
-                return _parse_github_release(gh)
+                gh_manifest = _parse_github_release(gh)
         except Exception:
             pass
-    return None
+
+    if gh_manifest and gw_manifest:
+        if is_newer_version(str(gh_manifest.get("version") or ""), str(gw_manifest.get("version") or "")):
+            return gh_manifest
+        return gw_manifest
+    return gw_manifest or gh_manifest
 
 
 def select_platform_asset(manifest: dict[str, Any], preferred_key: str) -> dict[str, Any] | None:
@@ -361,7 +372,7 @@ class AutoUpdateMonitor:
         except Exception:
             pass
 
-        manifest = fetch_latest_manifest(server_wss)
+        manifest = fetch_latest_manifest(server_wss, current_version=self.current_version)
         if not manifest:
             return False
         remote_ver = str(manifest.get("version") or "").strip()

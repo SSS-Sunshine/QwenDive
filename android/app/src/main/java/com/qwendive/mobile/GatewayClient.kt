@@ -217,6 +217,7 @@ class GatewayClient(
                 put("show_screen_intro", false)
                 put("tts_engine", "client_sapi")
                 put("max_lanes", 4)
+                put("model", AppConfig.getSelectedModel(context))
             }
         )
     }
@@ -356,7 +357,14 @@ class GatewayClient(
 
             "ready" -> {
                 val lbl = data.optString("user_label", "")
-                if (lbl.isNotEmpty()) SessionLogBus.post("✅ $lbl · Gateway ready")
+                val mdl = data.optString("vlm_model", "")
+                val extra = if (mdl.isNotEmpty()) " · $mdl" else ""
+                if (lbl.isNotEmpty()) SessionLogBus.post("✅ $lbl$extra · Gateway ready")
+            }
+
+            "model_changed" -> {
+                val mdl = data.optString("model", "")
+                if (mdl.isNotEmpty()) SessionLogBus.post("🧠 Model switched: $mdl")
             }
 
             "steering_ack" -> {
