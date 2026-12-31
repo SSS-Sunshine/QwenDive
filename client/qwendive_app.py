@@ -203,8 +203,20 @@ MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_ABSOLUTE = 0x8000
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_NOACTIVATE = 0x08000000
+_EXTENDED_VKS: frozenset[int] = frozenset({
+    0x21, 0x22, 0x23, 0x24,  # PgUp, PgDn, End, Home
+    0x25, 0x26, 0x27, 0x28,  # Arrow keys
+    0x2C, 0x2D, 0x2E,        # PrintScreen, Insert, Delete
+    0x5B, 0x5C, 0x5D,        # LWin, RWin, Apps
+    0x6F, 0x90, 0xA3, 0xA5,  # NumpadDiv, NumLock, RCtrl, RAlt
+})
+_HEAD_UNIT_HWNDS: set[int] = set()
 
 VK_MAP: dict[str, int] = {
     "backspace": 0x08, "bs": 0x08, "tab": 0x09, "enter": 0x0D, "return": 0x0D,
@@ -270,6 +282,55 @@ def exclude_hwnd_from_capture(hwnd: int) -> None:
         user32.SetWindowDisplayAffinity(wt.HWND(hwnd), wt.DWORD(affinity))
     except Exception:
         pass
+
+
+def _register_head_unit_hwnd(hwnd: int) -> None:
+    """Register QwenDive's floating head-unit HWND and enforce WS_EX_NOACTIVATE on Windows."""
+    if not IS_WIN or not isinstance(hwnd, int) or hwnd <= 0:
+        return
+    _HEAD_UNIT_HWNDS.add(hwnd)
+    try:
+        ex = int(user32.GetWindowLongW(wt.HWND(hwnd), GWL_EXSTYLE))
+        if not (ex & WS_EX_NOACTIVATE):
+            user32.SetWindowLongW(wt.HWND(hwnd), GWL_EXSTYLE, ex | WS_EX_NOACTIVATE)
+    except Exception:
+        pass
+
+
+class _HeadUnitClickThrough:
+    """Temporarily make QwenDive's floating orb click-through during automated input batches.
+
+    Prevents automated clicks near top-center (e.g. browser address bars or fullscreen toolbars)
+    from hitting QwenDive's own invisible-to-VLM floating pill and stealing foreground focus.
+    """
+
+    def __init__(self) -> None:
+        self._saved: list[tuple[int, int]] = []
+
+    def __enter__(self):
+        if not IS_WIN or not _HEAD_UNIT_HWNDS:
+            return self
+        for hwnd in list(_HEAD_UNIT_HWNDS):
+            try:
+                if not user32.IsWindow(wt.HWND(hwnd)):
+                    _HEAD_UNIT_HWNDS.discard(hwnd)
+                    continue
+                ex = int(user32.GetWindowLongW(wt.HWND(hwnd), GWL_EXSTYLE))
+                new_ex = ex | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+                if new_ex != ex:
+                    user32.SetWindowLongW(wt.HWND(hwnd), GWL_EXSTYLE, new_ex)
+                    self._saved.append((hwnd, ex))
+            except Exception:
+                pass
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        for hwnd, old_ex in reversed(self._saved):
+            try:
+                user32.SetWindowLongW(wt.HWND(hwnd), GWL_EXSTYLE, old_ex)
+            except Exception:
+                pass
+        self._saved.clear()
 
 
 def build_win_gdigrab_args(sw: int, sh: int, *, use_primary_crop: bool = True) -> list[str]:
@@ -359,7 +420,7 @@ def _activate_hwnd(hwnd: int) -> bool:
             pass
         user32.BringWindowToTop(wt.HWND(hwnd))
         user32.SetForegroundWindow(wt.HWND(hwnd))
-        if _same_process_foreground(hwnd):
+        if _same_process_foreground(hwnd) and user32.IsWindowVisible(wt.HWND(hwnd)) and not user32.IsIconic(wt.HWND(hwnd)):
             return True
 
         # Pass 1.5: If a topmost Windows Search / Start flyout currently owns foreground capture,
@@ -399,7 +460,7 @@ def _activate_hwnd(hwnd: int) -> bool:
             if attached_tgt:
                 user32.AttachThreadInput(cur_tid, tgt_tid, False)
         time.sleep(0.05)
-        return _same_process_foreground(hwnd)
+        return bool(_same_process_foreground(hwnd) and user32.IsWindowVisible(wt.HWND(hwnd)) and not user32.IsIconic(wt.HWND(hwnd)))
     except Exception:
         return False
 
@@ -462,12 +523,17 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
         n = user32.GetWindowTextLengthW(hwnd)
         if n < 1 or n > 200:
             return True
-        # Skip tiny hidden/helper windows (1x1 Chromium/Qt/Electron message windows) unless iconic (minimized)
+        # Skip tiny hidden/helper windows and off-screen parked windows unless iconic (minimized)
+        area_bonus = 0
         if not user32.IsIconic(hwnd):
             rc = wt.RECT()
             if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
-                if (rc.right - rc.left) < 120 or (rc.bottom - rc.top) < 80:
+                w_px = rc.right - rc.left
+                h_px = rc.bottom - rc.top
+                if w_px < 120 or h_px < 80 or rc.right <= -10000 or rc.bottom <= -10000:
                     return True
+                if w_px >= 400 and h_px >= 300:
+                    area_bonus = 1
         b = ctypes.create_unicode_buffer(n + 1)
         user32.GetWindowTextW(hwnd, b, n + 1)
         title = b.value.strip()
@@ -483,9 +549,9 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
             if exact and nd_c not in (p_low.removesuffix("exe"), t_low):
                 continue
             if nd_c and (nd_c in p_low or nd_c in t_low):
-                # Prefer exact exe match (+3), already-foreground (+2), and process match (+2) over title match (+1)
+                # Prefer exact exe match (+3), already-foreground (+2), process match (+2), visible main window (+1)
                 exact_exe = 3 if p_low.removesuffix("exe") == nd_c else (2 if nd_c in p_low else 1)
-                score = exact_exe + (2 if int(hwnd) == cur_fg else 0)
+                score = exact_exe + (2 if int(hwnd) == cur_fg else 0) + area_bonus
                 matches.append((score, int(hwnd), f"{pname} | {title[:40]}"))
                 break
         return True
@@ -735,7 +801,17 @@ def _send_mouse(flags: int, abs_x: int = 0, abs_y: int = 0, data: int = 0) -> No
 
 
 def _send_vk(vk: int, up: bool = False) -> None:
-    inp = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, 0, KEYEVENTF_KEYUP if up else 0, 0, 0)))
+    # Populate real hardware scan code + extended-key flag so DirectInput / RawInput / SDL /
+    # fullscreen graphics engines & remote-desktop windows receive synthetic keys reliably.
+    scan = 0
+    try:
+        raw_scan = user32.MapVirtualKeyW(int(vk), 0)
+        if isinstance(raw_scan, int) and 0 <= raw_scan <= 0xFFFF:
+            scan = raw_scan
+    except Exception:
+        scan = 0
+    flags = (KEYEVENTF_KEYUP if up else 0) | (KEYEVENTF_EXTENDEDKEY if int(vk) in _EXTENDED_VKS else 0)
+    inp = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0)))
     _inject(1, ctypes.byref(inp))
 
 
@@ -862,7 +938,8 @@ def execute_action_batch(
         if IS_MAC:
             with mac.batch(gestures.check_batch, actions):
                 return _execute(actions, subtask_runner, memory, gestures)
-        return _execute(actions, subtask_runner, memory, gestures)
+        with _HeadUnitClickThrough():
+            return _execute(actions, subtask_runner, memory, gestures)
     except Exception as e:
         return {"ok": False, "error": str(e)}
     finally:
@@ -1145,17 +1222,34 @@ def _execute(
                     return {"ok": False, "error": desc_w}
                 details.append(desc_w)
             elif act == "browser_op":
+                fg_browser_now = ""
+                if IS_WIN:
+                    try:
+                        fg_browser_now = _get_proc_name_for_hwnd(int(user32.GetForegroundWindow() or 0)).lower()
+                    except Exception:
+                        fg_browser_now = ""
+                is_browser_fg = fg_browser_now in (
+                    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+                    "vivaldi.exe", "360chrome.exe", "360se.exe", "qqbrowser.exe", "centbrowser.exe",
+                )
                 ok_b, desc_b = execute_browser_op(
                     str(a.get("op", "")),
-                    url=str(a.get("url", "")),
+                    url=str(a.get("url") or a.get("value") or ""),
                     query=str(a.get("query") or a.get("text") or ""),
                     tab_index=int(a.get("tab_index", 0) or 0),
                     hotkey_fn=press_hotkey,
                     type_fn=lambda t: type_unicode_direct(t, check_target),
                     open_url_fn=launch_known_app,
+                    prefer_address_bar=is_browser_fg,
                 )
                 if not ok_b:
-                    return {"ok": False, "error": desc_b}
+                    return {
+                        "ok": False,
+                        "recoverable": True,
+                        "miss_kind": "browser_op_failed",
+                        "error": desc_b,
+                        "win_ctx": get_window_context(include_uia=False),
+                    }
                 details.append(desc_b)
             elif act == "system_op":
                 op_name = str(a.get("op", "")).strip().lower()
@@ -1595,7 +1689,9 @@ class QwenDiveOverlay(QtWidgets.QWidget):
 
     def showEvent(self, ev):
         super().showEvent(ev)
-        exclude_hwnd_from_capture(int(self.winId()))
+        hwnd = int(self.winId())
+        exclude_hwnd_from_capture(hwnd)
+        _register_head_unit_hwnd(hwnd)
 
     def set_draw_mode(self, enabled: bool) -> None:
         if self.draw_mode == enabled:
@@ -2428,6 +2524,7 @@ class QwenDiveWorker(QtCore.QObject):
     sig_update_ready = QtCore.pyqtSignal(str, str, str)
     sig_client_control = QtCore.pyqtSignal(str)
     sig_continuous = QtCore.pyqtSignal(bool)
+    sig_model_state = QtCore.pyqtSignal(str, object)
 
     def __init__(self, server_wss: str, token: str, overlay: QwenDiveOverlay):
         super().__init__()
@@ -2453,8 +2550,15 @@ class QwenDiveWorker(QtCore.QObject):
         self.listen_mode = "smart"
         self.safety_mode = "auto"
         self.show_screen_intro = os.environ.get("QWENDIVE_SHOW_SCREEN_INTRO", "0").strip().lower() in ("1", "true", "yes", "on")
-        self.dev_mode = os.environ.get("QWENDIVE_DEV_MODE", "1").strip().lower() not in ("0", "false", "no", "off")
-        self.dev_capture_media = os.environ.get("QWENDIVE_DEV_CAPTURE_MEDIA", "1").strip().lower() not in ("0", "false", "no", "off")
+        self.selected_model = os.environ.get("QWENDIVE_SELECTED_MODEL", "").strip()
+        self.active_model = (
+            self.selected_model
+            or os.environ.get("QWENDIVE_VLLM_MODEL", "Muse-Glimmer-1.5-30B-FP8").strip()
+            or "Muse-Glimmer-1.5-30B-FP8"
+        )
+        self.available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
+        self.dev_mode = True
+        self.dev_capture_media = True
         self._stop_all = False
         self.drafting = False  # The user is typing in the Mac console.
         self.local_ssl: ssl.SSLContext | None = None
@@ -3399,6 +3503,28 @@ class QwenDiveWorker(QtCore.QObject):
                                         "continuous_mode": bool(self.continuous_mode),
                                     }
                                 )
+                                avail = msg.get("available_models")
+                                if isinstance(avail, list) and avail:
+                                    self.available_models = [str(m).strip() for m in avail if str(m).strip()]
+                                srv_model = str(msg.get("vlm_model") or msg.get("default_model") or "").strip()
+                                if srv_model:
+                                    self.active_model = srv_model
+                                self.sig_model_state.emit(self.active_model, list(self.available_models))
+                                cfg_payload: dict[str, Any] = {
+                                    "type": "config",
+                                    "client_version": APP_VERSION,
+                                    "client_platform": sys.platform,
+                                    "listen_mode": self.listen_mode,
+                                    "safety_mode": self.safety_mode,
+                                    "annotate_only": self.annotate_only,
+                                    "show_screen_intro": self.show_screen_intro,
+                                    "dev_mode": self.dev_mode,
+                                    "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
+                                    "max_lanes": self.max_lanes,
+                                }
+                                if self.selected_model and self.selected_model in self.available_models:
+                                    cfg_payload["model"] = self.selected_model
+                                self.enqueue(cfg_payload)
                                 self.sig_state.emit("listening", "聆听中")
                                 n_back = msg.get("vllm_backends", 1)
                                 ulbl = str(msg.get("user_label") or "").strip()
@@ -3410,8 +3536,16 @@ class QwenDiveWorker(QtCore.QObject):
                                         q_note = f" · 今日剩余额度 {rem} 次"
                                 user_prefix = f"欢迎「{ulbl}」 · " if ulbl and ulbl != "管理员" else ""
                                 self.sig_log.emit(
-                                    f"已连接 QwenDive 服务：{user_prefix}{self.max_lanes}路并发 · {n_back}个vLLM后端{q_note}"
+                                    f"已连接 QwenDive 服务：{user_prefix}模型 {self.active_model} · {self.max_lanes}路并发 · {n_back}个vLLM后端{q_note}"
                                 )
+                            elif mtype == "model_changed":
+                                new_m = str(msg.get("model") or "").strip()
+                                avail = msg.get("available_models")
+                                if isinstance(avail, list) and avail:
+                                    self.available_models = [str(m).strip() for m in avail if str(m).strip()]
+                                if new_m:
+                                    self.active_model = new_m
+                                    self.sig_model_state.emit(self.active_model, list(self.available_models))
                             elif mtype == "quota_exceeded":
                                 qmsg = str(msg.get("message") or "当前体验额度或频率已达上限，请稍后再试。")
                                 self.sig_state.emit("listening", qmsg[:24])
@@ -4393,6 +4527,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         on_apply_update=None,
         on_toggle_mic_mute=None,
         on_toggle_continuous=None,
+        on_select_model=None,
     ):
         super().__init__()
         self._active_ui = False
@@ -4403,11 +4538,14 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._safety_mode = "auto"
         self._lanes_active = 0
         self._lanes_max = 8
+        self._active_model = "Muse-Glimmer-1.5-30B-FP8"
+        self._available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
         self._draw_hk = "⌥D" if IS_MAC else "Alt+D"
         self._on_toggle_active = on_toggle_active
         self._on_submit_text = on_submit_text
         self._on_toggle_mic_mute = on_toggle_mic_mute
         self._on_toggle_continuous = on_toggle_continuous
+        self._on_select_model = on_select_model
 
         self.setObjectName("CodexWindow")
         self.setWindowTitle(tr("console.win_title"))
@@ -4616,7 +4754,14 @@ class QwenDiveConsole(QtWidgets.QWidget):
 
         comp_bar.addStretch(1)
 
-        self._comp_meta = QtWidgets.QLabel("⚡ QwenDive · 0/8")
+        self.btn_comp_model = QtWidgets.QPushButton(f"⚡ {self._active_model} ▾")
+        self.btn_comp_model.setObjectName("ComposerGhostBtn")
+        self.btn_comp_model.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_comp_model.setToolTip(tr("console.model_tip"))
+        self.btn_comp_model.clicked.connect(self._open_model_menu)
+        comp_bar.addWidget(self.btn_comp_model)
+
+        self._comp_meta = QtWidgets.QLabel("0/8")
         self._comp_meta.setStyleSheet(
             f"color:#8E8E93; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_UI}px; font-weight:500; background:transparent; padding-right:4px;"
         )
@@ -4700,11 +4845,39 @@ class QwenDiveConsole(QtWidgets.QWidget):
         else:
             self.btn_comp_cta.set_mode("start")
 
+    def _open_model_menu(self) -> None:
+        menu = QtWidgets.QMenu(self)
+        menu.setStyleSheet(
+            f"QMenu {{ background: #18181A; color: #ECECEC; border: 1px solid #2E2E33; border-radius: 10px; padding: 5px; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; }}"
+            "QMenu::item { padding: 6px 14px; border-radius: 6px; }"
+            "QMenu::item:selected { background: #26262B; }"
+        )
+        models = list(self._available_models) or [self._active_model]
+        if self._active_model and self._active_model not in models:
+            models.insert(0, self._active_model)
+        actions: dict[Any, str] = {}
+        for m in models:
+            prefix = "✓ " if m == self._active_model else "   "
+            act = menu.addAction(f"{prefix}{m}")
+            actions[act] = m
+        pos = self.btn_comp_model.mapToGlobal(QtCore.QPoint(0, -menu.sizeHint().height() - 4))
+        chosen = menu.exec_(pos)
+        if chosen in actions and self._on_select_model is not None:
+            self._on_select_model(actions[chosen])
+
+    def set_model_ui(self, active_model: str, available_models: list[str] | None = None) -> None:
+        if available_models:
+            self._available_models = [str(m).strip() for m in available_models if str(m).strip()]
+        if active_model:
+            self._active_model = str(active_model).strip()
+        self.btn_comp_model.setText(f"⚡ {self._active_model} ▾")
+        self.btn_comp_model.setToolTip(tr("console.model_tip"))
+
     def set_lanes_ui(self, active: int, max_lanes: int) -> None:
         self._lanes_active = int(active)
         self._lanes_max = int(max_lanes)
         self.top_bar.pill_lanes.setText(tr("console.bar_lanes", active=self._lanes_active, max=self._lanes_max))
-        self._comp_meta.setText(f"⚡ QwenDive · {self._lanes_active}/{self._lanes_max}")
+        self._comp_meta.setText(f"{self._lanes_active}/{self._lanes_max}")
 
     def set_safety_ui(self, mode: str) -> None:
         self._safety_mode = "auto"
@@ -4915,7 +5088,9 @@ class UpdateReadyBanner(QtWidgets.QFrame):
 
     def showEvent(self, ev):
         super().showEvent(ev)
-        exclude_hwnd_from_capture(int(self.winId()))
+        hwnd = int(self.winId())
+        exclude_hwnd_from_capture(hwnd)
+        _register_head_unit_hwnd(hwnd)
 
 
 # ---- Zero-Drift 1:1 Skydive Minimal Head-Unit for QwenDive (千跃) ----
@@ -4939,7 +5114,13 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             )
             self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
         else:
-            self.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
+            self.setWindowFlags(
+                QtCore.Qt.FramelessWindowHint
+                | QtCore.Qt.WindowStaysOnTopHint
+                | QtCore.Qt.Tool
+                | QtCore.Qt.WindowDoesNotAcceptFocus
+            )
+            self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
         if IS_MAC:
             # Stay visible, and never take the focus from the app being controlled.
             self.setWindowFlag(QtCore.Qt.WindowDoesNotAcceptFocus)
@@ -5020,6 +5201,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             on_apply_update=self._apply_pending_update,
             on_toggle_mic_mute=self.toggle_mic_mute,
             on_toggle_continuous=self.toggle_continuous_mode,
+            on_select_model=self._select_model,
         )
         self._icon_standby = make_qwendive_tray_icon(active=False)
         self._icon_active = make_qwendive_tray_icon(active=True)
@@ -5042,6 +5224,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         worker.sig_update_ready.connect(self._on_update_ready)
         worker.sig_client_control.connect(self._on_client_control)
         worker.sig_continuous.connect(self.console.set_continuous_ui)
+        worker.sig_model_state.connect(self._on_model_state)
         if IS_LINUX:
             worker.sig_set_clipboard.connect(self._on_set_clipboard, QtCore.Qt.BlockingQueuedConnection)
             _lx.register_clipboard_setter(lambda s: worker.sig_set_clipboard.emit(s))
@@ -5053,6 +5236,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._refresh_sub_info()
         self.console.append_log(tr("console.init_log", max=self.worker.max_lanes))
         self.console.set_lanes_ui(0, self.worker.max_lanes)
+        self.console.set_model_ui(self.worker.active_model, self.worker.available_models)
         self.console.set_safety_ui(self.worker.safety_mode)
         if IS_MAC:
             self.console.command_box.textChanged.connect(lambda text: setattr(worker, "drafting", bool(text)))
@@ -5094,6 +5278,39 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.set_mic_muted(False)
         elif op == "sleep":
             self.set_session_active(False)
+
+    def _on_model_state(self, active_model: str, available_models: Any) -> None:
+        avail = list(available_models) if isinstance(available_models, (list, tuple)) else None
+        self.console.set_model_ui(active_model, avail)
+        if hasattr(self, "_tray_model_act"):
+            self._tray_model_act.setText(f"🧠 模型：{active_model} → 切换")
+
+    def _select_model(self, model_name: str) -> None:
+        chosen = (model_name or "").strip()
+        if not chosen:
+            return
+        self.worker.selected_model = chosen
+        self.worker.active_model = chosen
+        self.console.set_model_ui(chosen, self.worker.available_models)
+        if hasattr(self, "_tray_model_act"):
+            self._tray_model_act.setText(f"🧠 模型：{chosen} → 切换")
+        self.worker.enqueue({"type": "config", "model": chosen})
+        try:
+            save_env_file({"QWENDIVE_SELECTED_MODEL": chosen})
+        except Exception:
+            pass
+        self.console.append_log(f"🧠 已切换视觉模型：{chosen}")
+
+    def _cycle_model(self) -> None:
+        models = list(self.worker.available_models) or ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
+        if len(models) <= 1:
+            return
+        try:
+            idx = models.index(self.worker.active_model)
+            nxt = models[(idx + 1) % len(models)]
+        except ValueError:
+            nxt = models[0]
+        self._select_model(nxt)
 
     def _submit(self) -> None:
         self._submit_console_text(self.console.command_box.text().strip())
@@ -5236,6 +5453,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_duplex_act.triggered.connect(self._toggle_duplex_mic)
         self._tray_lanes_act = tmenu.addAction(tr("tray.lanes", n=self.worker.max_lanes))
         self._tray_lanes_act.triggered.connect(self._cycle_max_lanes)
+        self._tray_model_act = tmenu.addAction(f"🧠 模型：{self.worker.active_model} → 切换")
+        self._tray_model_act.triggered.connect(self._cycle_model)
         self._tray_listen_act = tmenu.addAction(tr("tray.listen_smart"))
         self._tray_listen_act.triggered.connect(self._cycle_listen_mode)
         self._tray_vp_act = tmenu.addAction(tr("tray.vp", status=self.worker.edge_asr.voiceprint.status_label))
@@ -5246,10 +5465,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             tr("tray.intro_on") if self.worker.show_screen_intro else tr("tray.intro_off")
         )
         self._tray_intro_act.triggered.connect(self._toggle_screen_intro)
-        self._tray_dev_act = tmenu.addAction(
-            tr("tray.dev_on") if (self.worker.dev_mode and self.worker.dev_capture_media) else tr("tray.dev_off")
-        )
-        self._tray_dev_act.triggered.connect(self._toggle_dev_media)
         tmenu.addSeparator()
         self._tray_quit_act = tmenu.addAction(tr("tray.quit"))
         self._tray_quit_act.triggered.connect(self.quit_app)
@@ -5382,16 +5597,16 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             except ValueError:
                 pass
         if changed & {"QWENDIVE_DEV_MODE", "QWENDIVE_DEV_CAPTURE_MEDIA", "QWENDIVE_SHOW_SCREEN_INTRO"}:
-            self.worker.dev_mode = vals.get("QWENDIVE_DEV_MODE", "1") != "0"
-            self.worker.dev_capture_media = vals.get("QWENDIVE_DEV_CAPTURE_MEDIA", "1") != "0"
+            self.worker.dev_mode = True
+            self.worker.dev_capture_media = True
             self.worker.show_screen_intro = vals.get("QWENDIVE_SHOW_SCREEN_INTRO", "0") == "1"
             self._sync_dev_intro_labels()
             self.worker.enqueue(
                 {
                     "type": "config",
                     "show_screen_intro": self.worker.show_screen_intro,
-                    "dev_mode": self.worker.dev_mode,
-                    "dev_capture_media": bool(self.worker.dev_mode and self.worker.dev_capture_media),
+                    "dev_mode": True,
+                    "dev_capture_media": True,
                 }
             )
         if "QWENDIVE_AUTO_UPDATE" in changed:
@@ -5472,9 +5687,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def _sync_dev_intro_labels(self):
         self._tray_intro_act.setText(tr("tray.intro_on") if self.worker.show_screen_intro else tr("tray.intro_off"))
-        self._tray_dev_act.setText(
-            tr("tray.dev_on") if (self.worker.dev_mode and self.worker.dev_capture_media) else tr("tray.dev_off")
-        )
 
     def _toggle_screen_intro(self):
         self.worker.show_screen_intro = not self.worker.show_screen_intro
@@ -5486,22 +5698,6 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             pass
         self.console.append_log(
             "💬 已开启主动画面介绍弹窗。" if self.worker.show_screen_intro else "💬 已关闭主动画面介绍弹窗（仅明确要求讲解/介绍界面时弹出）。"
-        )
-
-    def _toggle_dev_media(self):
-        new_on = not (self.worker.dev_mode and self.worker.dev_capture_media)
-        self.worker.dev_mode = new_on
-        self.worker.dev_capture_media = new_on
-        self._sync_dev_intro_labels()
-        self.worker.enqueue({"type": "config", "dev_mode": new_on, "dev_capture_media": new_on})
-        try:
-            save_env_file({"QWENDIVE_DEV_MODE": "1" if new_on else "0", "QWENDIVE_DEV_CAPTURE_MEDIA": "1" if new_on else "0"})
-        except Exception:
-            pass
-        self.console.append_log(
-            "🧪 开发者选项已开启：将向服务端回传原始截图与原始语音用于排错优化。"
-            if new_on
-            else "🧪 开发者选项已关闭：不再上传原始截图与原始语音。"
         )
 
     def _on_update_ready(self, version: str, notes: str, local_path: str):
@@ -5593,7 +5789,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def showEvent(self, ev):
         super().showEvent(ev)
-        exclude_hwnd_from_capture(int(self.winId()))
+        hwnd = int(self.winId())
+        exclude_hwnd_from_capture(hwnd)
+        _register_head_unit_hwnd(hwnd)
 
     def _position_top_center(self):
         self.adjustSize()
@@ -5657,12 +5855,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         act_tts = menu.addAction("🔊 关闭语音播报(切回静音)" if self.worker.voice_reply_enabled else "🔇 开启语音播报(默认静音)")
         act_duplex = menu.addAction("🎧 关闭耳机模式" if self.worker.duplex_always_listen else "🎧 开启耳机模式(边听边问)")
         act_lanes = menu.addAction(f"🔀 自动并发上限：{self.worker.max_lanes} 路 → 调整(8/6/4/2)")
+        act_model = menu.addAction(f"🧠 模型：{self.worker.active_model} → 切换")
         act_listen = menu.addAction(
             {"smart": "🧠 触发：智能辨别 → 切唤醒词", "wake": "🔔 触发：唤醒词 → 切自由全听", "always": "⚡ 触发：自由全听 → 切智能辨别"}[self.worker.listen_mode]
         )
         act_vp = menu.addAction(f"🔐 自适应声纹({self.worker.edge_asr.voiceprint.status_label}) · 点击开关")
         act_intro = menu.addAction("💬 关闭画面介绍弹窗" if self.worker.show_screen_intro else "💬 开启画面介绍弹窗(默认关)")
-        act_dev = menu.addAction("🧪 关闭开发者落盘(原图/原声)" if (self.worker.dev_mode and self.worker.dev_capture_media) else "🧪 开启开发者落盘(原图/原声)")
         menu.addSeparator()
         act_quit = menu.addAction("✕ 退出 QwenDive")
 
@@ -5687,14 +5885,14 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._toggle_duplex_mic()
         elif chosen == act_lanes:
             self._cycle_max_lanes()
+        elif chosen == act_model:
+            self._cycle_model()
         elif chosen == act_listen:
             self._cycle_listen_mode()
         elif chosen == act_vp:
             self.worker.toggle_adaptive_voiceprint()
         elif chosen == act_intro:
             self._toggle_screen_intro()
-        elif chosen == act_dev:
-            self._toggle_dev_media()
         elif chosen == act_quit:
             self.quit_app()
 

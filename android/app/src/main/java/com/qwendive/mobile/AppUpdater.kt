@@ -160,7 +160,6 @@ object AppUpdater {
                         if (info != null && isNewerVersion(info.version, localVer)) {
                             return info
                         }
-                        if (info != null) return null
                     }
                 }
             } catch (_: Exception) {

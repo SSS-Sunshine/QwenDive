@@ -12,9 +12,12 @@ object AppConfig {
     private const val KEY_LANG = "lang"
     private const val KEY_TRUST_SELF_SIGNED = "trust_self_signed"
     private const val KEY_TTS_ENABLED = "tts_enabled"
+    private const val KEY_MODEL = "selected_model"
     private const val KEY_SAFETY_MODE = "safety_mode"
     private const val KEY_ANNOTATE_ONLY = "annotate_only"
 
+    const val DEFAULT_MODEL = "Muse-Glimmer-1.5-30B-FP8"
+    val BUILTIN_MODELS: List<String> = listOf("Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8")
     const val DEFAULT_SERVER_URL = "wss://YOUR_SERVER_HOST:8151/ws/skydive-native"
 
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -94,6 +97,15 @@ object AppConfig {
         prefs(ctx).edit().putBoolean(KEY_TTS_ENABLED, enabled).apply()
     }
 
+    fun getSelectedModel(ctx: Context): String {
+        return (prefs(ctx).getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL).trim().ifEmpty { DEFAULT_MODEL }
+    }
+
+    fun setSelectedModel(ctx: Context, model: String) {
+        val m = model.trim().ifEmpty { DEFAULT_MODEL }
+        prefs(ctx).edit().putString(KEY_MODEL, m).apply()
+    }
+
     fun getSafetyMode(ctx: Context): String = "auto"
 
     fun isAnnotateOnly(ctx: Context): Boolean = false
@@ -143,9 +155,13 @@ object I18n {
         "lbl.token" to Pair("Invite Code / Access Token", "专属体验码 / 访问密钥"),
         "chk.tls" to Pair("Accept self-signed HTTPS/WSS certificate", "信任自签名 HTTPS/WSS 证书"),
         "chk.tts" to Pair("Voice Reply (Muted by default)", "开启语音播报（默认静音）"),
+        "lbl.model" to Pair("Vision Model (Default: Muse-Glimmer-1.5-30B-FP8)", "视觉大模型（默认 Muse-Glimmer-1.5-30B-FP8）"),
         "perm.banner" to Pair("⚙ Tap to enable system toggles (%d/3)", "⚙ 点此开启系统开关（%d/3）"),
         "btn.verify" to Pair("🔍 Verify Code", "🔍 验证体验码"),
         "btn.save" to Pair("💾 Save", "💾 保存配置"),
+        "btn.check_upd" to Pair("🔄 Check for Updates", "🔄 检查更新"),
+        "upd.checking" to Pair("⏳ Checking for updates…", "⏳ 正在检查更新…"),
+        "upd.latest" to Pair("✅ Up to date (v%s)", "✅ 已是最新版本（v%s）"),
         "msg.saved" to Pair("✅ Saved", "✅ 已保存"),
         "msg.saved_log" to Pair("Settings saved", "配置已保存"),
         "msg.verifying" to Pair("⏳ Verifying…", "⏳ 正在验证…"),

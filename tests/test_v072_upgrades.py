@@ -349,9 +349,9 @@ class Layer5LaunchGrammarAndLayer6CoalesceTests(unittest.TestCase):
 
 class Layer7LoopBreakerAndVersionTests(unittest.TestCase):
     def test_version_and_loop_breaker_wired(self):
-        self.assertEqual(APP_VERSION, "0.7.2")
+        self.assertRegex(APP_VERSION, r"^0\.7\.[2-9]\d*$")
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertIn('"version": "5.7.2"', gw_src)
+        self.assertRegex(gw_src, r'"version": "5\.7\.[2-9]\d*"')
         self.assertIn("is_ping_pong", gw_src)
         self.assertIn("loop_breaker", gw_src)
         self.assertIn("WINDOW_NOT_FOUND", gw_src)

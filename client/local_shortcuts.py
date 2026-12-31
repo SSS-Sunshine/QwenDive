@@ -340,15 +340,28 @@ def launch_local_app(name: str) -> LaunchResult:
     name = name.strip()
     if not is_app_name(name):
         return LaunchResult("blocked", "")
-    if name.lower() in (LINUX_APP_CANDIDATES if IS_LINUX else FAST_APP_MAP):
+    low = name.lower()
+    if low in (LINUX_APP_CANDIDATES if IS_LINUX else FAST_APP_MAP):
         try:
             if launch_known_app(name):
                 return LaunchResult("launched", name)
         except (OSError, ValueError):
-            return LaunchResult("failed", name)
+            # Fall through to installed Start Menu catalog & generic OS category fallback below!
+            pass
     res = installed_apps.launch(name)
     if res.status == "launched":
         return res
+    # Generic OS browser category fallback (opens the system's default HTTP browser when Edge/Chrome alias isn't on PATH)
+    if low in ("浏览器", "browser", "默认浏览器", "网页浏览器"):
+        for fallback_name in ("Microsoft Edge", "Google Chrome", "Firefox"):
+            r_fb = installed_apps.launch(fallback_name)
+            if r_fb.status == "launched":
+                return r_fb
+        try:
+            if launch_known_app("https://www.bing.com"):
+                return LaunchResult("launched", name)
+        except (OSError, ValueError):
+            pass
     site_url = resolve_web_site(name)
     if site_url:
         try:

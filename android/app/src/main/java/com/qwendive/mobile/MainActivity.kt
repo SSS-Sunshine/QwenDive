@@ -84,9 +84,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lblToken: TextView
     private lateinit var edToken: EditText
     private lateinit var lblTokenHint: TextView
+    private lateinit var lblModel: TextView
+    private lateinit var btnModelPick: Button
     private lateinit var chkTts: CheckBox
     private lateinit var btnVerify: Button
     private lateinit var btnSave: Button
+    private lateinit var btnCheckUpd: Button
     private lateinit var lblVerifyResult: TextView
 
     private lateinit var lblGrpPerms: TextView
@@ -392,6 +395,23 @@ class MainActivity : AppCompatActivity() {
         }
         connCard.addView(lblTokenHint)
 
+        lblModel = makeFieldLabel()
+        btnModelPick = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            isAllCaps = false
+            textSize = UiTokens.SIZE_UI
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_input_dark)
+            setTextColor(Color.parseColor("#F5F5F5"))
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setOnClickListener { cycleModelSelection() }
+        }
+        connCard.addView(lblModel)
+        connCard.addView(btnModelPick, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(6) })
+
         chkTts = CheckBox(this).apply {
             typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#D4D4D8"))
@@ -430,6 +450,20 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnVerify, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
         btnRow.addView(btnSave, LinearLayout.LayoutParams(0, dp(40), 1f))
         connCard.addView(btnRow)
+
+        btnCheckUpd = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            isAllCaps = false
+            textSize = UiTokens.SIZE_UI
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            setTextColor(Color.parseColor("#ECECEC"))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener { manualCheckUpdate() }
+        }
+        connCard.addView(btnCheckUpd, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
 
         lblVerifyResult = TextView(this).apply {
             typeface = UiTokens.FONT_FAMILY
@@ -571,6 +605,26 @@ class MainActivity : AppCompatActivity() {
             while (isActive) {
                 checkUpdateOnce()
                 delay(AppUpdater.CHECK_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun manualCheckUpdate() {
+        btnCheckUpd.isEnabled = false
+        lblVerifyResult.setTextColor(Color.parseColor("#9A9AA0"))
+        lblVerifyResult.text = I18n.tr(this, "upd.checking")
+        uiScope.launch {
+            val found = withContext(Dispatchers.IO) { AppUpdater.fetchLatestUpdate(this@MainActivity) }
+            btnCheckUpd.isEnabled = true
+            if (found != null) {
+                latestUpdate = found
+                lblVerifyResult.setTextColor(Color.parseColor("#4ADE80"))
+                lblVerifyResult.text = String.format(I18n.tr(this@MainActivity, "upd.found"), found.version)
+                refreshUpdateBannerUi()
+                startApkDownload(found)
+            } else {
+                lblVerifyResult.setTextColor(Color.parseColor("#4ADE80"))
+                lblVerifyResult.text = String.format(I18n.tr(this@MainActivity, "upd.latest"), BuildConfig.VERSION_NAME)
             }
         }
     }
@@ -766,9 +820,25 @@ class MainActivity : AppCompatActivity() {
         return Triple(row, lbl, btn)
     }
 
+    private fun cycleModelSelection() {
+        val list = AppConfig.BUILTIN_MODELS
+        val cur = AppConfig.getSelectedModel(this)
+        val idx = list.indexOfFirst { it.equals(cur, ignoreCase = true) }
+        val nxt = list[(if (idx >= 0) idx + 1 else 0) % list.size]
+        AppConfig.setSelectedModel(this, nxt)
+        refreshModelButton()
+        SessionLogBus.post("🧠 Model selected: $nxt")
+        syncRunningServiceConfig()
+    }
+
+    private fun refreshModelButton() {
+        btnModelPick.text = "⚡ ${AppConfig.getSelectedModel(this)} ▾"
+    }
+
     private fun loadConfig() {
         edToken.setText(AppConfig.getToken(this))
         chkTts.isChecked = AppConfig.isTtsEnabled(this)
+        refreshModelButton()
         refreshHostedBadge()
     }
 
@@ -825,9 +895,12 @@ class MainActivity : AppCompatActivity() {
         lblToken.text = I18n.tr(this, "lbl.token")
         lblTokenHint.text = I18n.tr(this, "token.prefilled")
         lblTokenHint.visibility = if (AppConfig.hasBuiltInToken()) View.VISIBLE else View.GONE
+        lblModel.text = I18n.tr(this, "lbl.model")
+        refreshModelButton()
         chkTts.text = I18n.tr(this, "chk.tts")
         btnVerify.text = I18n.tr(this, "btn.verify")
         btnSave.text = I18n.tr(this, "btn.save")
+        btnCheckUpd.text = "${I18n.tr(this, "btn.check_upd")} (v${BuildConfig.VERSION_NAME.substringBefore("-")})"
         lblGrpPerms.text = I18n.tr(this, "grp.perms")
         lblA11y.text = I18n.tr(this, "perm.a11y")
         lblOverlay.text = I18n.tr(this, "perm.overlay")

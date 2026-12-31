@@ -130,6 +130,14 @@ _ZH_OPEN_HELPER_VERB_RE = re.compile(
 _ZH_OPEN_LOC_ATTR_RE = re.compile(
     r"(?:桌面|电脑|屏幕|网页|页面|窗口|目录|文件夹|任务栏|列表)(?:上|里|里面|中|左[侧边]|右[侧边])的$"
 )
+# General sequential dictation / character-by-character spelling continuation openness
+# (e.g. "先是大写的P", "然后再是A", "密码是大写的P", "然后是下划线")
+_ZH_OPEN_DICTATION_RE = re.compile(
+    r"(?:^(?:(?:嗯|呃|额|然后|接着)?(?:再|先)?是(?:大写的|小写的)?[A-Za-z0-9_@.\-]{1,4})$"
+    r"|(?:密码|账号|地址|网址|编号)(?:是|为)?(?:大写的|小写的)[A-Za-z0-9]{1,3}$"
+    r"|(?:然后|接着)(?:再)?(?:是|加)(?:大写的|小写的)?[A-Za-z0-9艾特下划线点杠]{1,4}$)",
+    re.I,
+)
 
 # Unclosed prepositional topic phrase (e.g. "写一个关于端侧", "针对手机端")
 # or dangling relational/temporal attributive awaiting a head noun (e.g. "关于AI的", "明天的", "智能的相关").
@@ -203,6 +211,7 @@ def is_incomplete_clause(text: str) -> bool:
         or _ZH_OPEN_HELPER_VERB_RE.search(body)
         or _ZH_OPEN_TOPIC_PREP_RE.search(body)
         or _ZH_OPEN_ATTRIBUTIVE_RE.search(body)
+        or _ZH_OPEN_DICTATION_RE.search(body)
     ):
         return True
 

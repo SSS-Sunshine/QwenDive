@@ -70,7 +70,7 @@ object AppCatalog {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
         val resolved = try {
-            pm.queryIntentActivities(intent, 0)
+            pm.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_ALL)
         } catch (e: Exception) {
             Log.w(TAG, "queryIntentActivities failed: ${e.message}")
             emptyList()
@@ -93,6 +93,31 @@ object AppCatalog {
                     phonetic = phoneticEn(label).ifEmpty { phoneticEn(pkg.substringAfterLast('.')) },
                 )
             )
+        }
+        // OEM fallback: scan installed applications with valid launch intents (catches apps hidden by strict launcher filters)
+        try {
+            val installed = pm.getInstalledApplications(0)
+            for (ai in installed) {
+                val pkg = ai.packageName ?: continue
+                if (pkg == ctx.packageName || seen.contains(pkg)) continue
+                if (pm.getLaunchIntentForPackage(pkg) == null) continue
+                seen.add(pkg)
+                val label = try {
+                    pm.getApplicationLabel(ai)?.toString()?.trim().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }.ifEmpty { pkg.substringAfterLast('.') }
+                list.add(
+                    InstalledAppEntry(
+                        label = label,
+                        packageName = pkg,
+                        normLabel = normalizeText(label),
+                        phonetic = phoneticEn(label).ifEmpty { phoneticEn(pkg.substringAfterLast('.')) },
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "getInstalledApplications fallback failed: ${e.message}")
         }
         list.sortBy { it.label.lowercase() }
         cached = list
