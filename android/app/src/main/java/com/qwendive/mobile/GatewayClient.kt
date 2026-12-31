@@ -367,6 +367,11 @@ class GatewayClient(
                 if (mdl.isNotEmpty()) SessionLogBus.post("🧠 Model switched: $mdl")
             }
 
+            "continuous_mode" -> {
+                val on = data.optBoolean("on", false)
+                SessionLogBus.post(if (on) "♾️ Continuous mode ON" else "⏹️ Continuous mode OFF")
+            }
+
             "steering_ack" -> {
                 val txt = data.optString("text", "")
                 if (txt.isNotEmpty()) {

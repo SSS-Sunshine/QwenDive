@@ -2524,6 +2524,7 @@ class QwenDiveWorker(QtCore.QObject):
     sig_update_ready = QtCore.pyqtSignal(str, str, str)
     sig_client_control = QtCore.pyqtSignal(str)
     sig_model_state = QtCore.pyqtSignal(str, object)
+    sig_continuous = QtCore.pyqtSignal(bool)
 
     def __init__(self, server_wss: str, token: str, overlay: QwenDiveOverlay):
         super().__init__()
@@ -2539,6 +2540,7 @@ class QwenDiveWorker(QtCore.QObject):
         self._batch_id: str | None = None
         self.session_active = threading.Event()  # DEFAULT OFF (Privacy Tray Standby!)
         self.mic_muted = False
+        self.continuous_mode = False
         self.ai_playing = False
         self.voice_reply_enabled = False  # DEFAULT SILENT! QwenDive executes quietly & shows pill text (0 speaker echo!)
         self.duplex_always_listen = os.environ.get("QWENDIVE_DUPLEX_MIC", "0") == "1"
@@ -2621,6 +2623,7 @@ class QwenDiveWorker(QtCore.QObject):
                     "show_screen_intro": self.show_screen_intro,
                     "dev_mode": self.dev_mode,
                     "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
+                    "continuous_mode": bool(self.continuous_mode),
                 }
             )
         else:
@@ -3503,6 +3506,7 @@ class QwenDiveWorker(QtCore.QObject):
                                     "dev_mode": self.dev_mode,
                                     "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
                                     "max_lanes": self.max_lanes,
+                                    "continuous_mode": bool(self.continuous_mode),
                                 }
                                 if self.selected_model and self.selected_model in self.available_models:
                                     cfg_payload["model"] = self.selected_model
@@ -3543,6 +3547,9 @@ class QwenDiveWorker(QtCore.QObject):
                                 lid = str(msg.get("lane_id", ""))
                                 if stxt:
                                     self.sig_log.emit(f"⚡ [句中预判 {lid}] 正在并行预热视觉推理: {stxt}")
+                            elif mtype == "continuous_mode":
+                                self.continuous_mode = bool(msg.get("on", False))
+                                self.sig_continuous.emit(self.continuous_mode)
                             elif mtype == "state":
                                 self.sig_state.emit(msg.get("state", "listening"), msg.get("caption", "聆听中"))
                             elif mtype == "transcript_final":
@@ -4423,6 +4430,73 @@ class _ComposerCtaButton(QtWidgets.QPushButton):
         p.end()
 
 
+class _ContinuousButton(QtWidgets.QPushButton):
+    """Round toggle button left of the main CTA: continuous / autonomous mode."""
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self._on: bool = False
+        self._hovered: bool = False
+        self.setFixedSize(34, 34)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setFlat(True)
+        self.setStyleSheet("background: transparent; border: none;")
+        self.setToolTip(tr("console.cont_tip_off"))
+
+    @property
+    def is_on(self) -> bool:
+        return self._on
+
+    def apply_language(self) -> None:
+        self.setToolTip(tr("console.cont_tip_on") if self._on else tr("console.cont_tip_off"))
+
+    def set_on(self, on: bool) -> None:
+        self._on = bool(on)
+        self.apply_language()
+        self.update()
+
+    def enterEvent(self, ev):
+        self._hovered = True
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, _ev):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        r = QtCore.QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        grad = QtGui.QLinearGradient(r.topLeft(), r.bottomRight())
+        pressed = self.isDown()
+        if self._on:
+            c0 = "#B45309" if pressed else ("#F59E0B" if self._hovered else "#D97706")
+            c1 = "#EA580C" if pressed else ("#FBBF24" if self._hovered else "#F59E0B")
+        else:
+            c0 = "#27272A" if pressed else ("#3F3F46" if self._hovered else "#2E2E33")
+            c1 = "#3F3F46" if pressed else ("#52525B" if self._hovered else "#3A3A40")
+        grad.setColorAt(0.0, QtGui.QColor(c0))
+        grad.setColorAt(1.0, QtGui.QColor(c1))
+        p.setBrush(QtGui.QBrush(grad))
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 70 if self._on else (52 if self._hovered else 30)), 1.0))
+        p.drawEllipse(r)
+        fg = QtGui.QColor("#FFFFFF" if self._on else "#A1A1AA")
+        pen = QtGui.QPen(fg, 2.0, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(QtCore.Qt.NoBrush)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        path = QtGui.QPainterPath()
+        path.moveTo(cx, cy)
+        path.cubicTo(cx - 4.5, cy - 5.6, cx - 9.5, cy - 4.8, cx - 9.5, cy)
+        path.cubicTo(cx - 9.5, cy + 4.8, cx - 4.5, cy + 5.6, cx, cy)
+        path.cubicTo(cx + 4.5, cy - 5.6, cx + 9.5, cy - 4.8, cx + 9.5, cy)
+        path.cubicTo(cx + 9.5, cy + 4.8, cx + 4.5, cy + 5.6, cx, cy)
+        p.drawPath(path)
+        p.end()
+
+
 # ---- QwenDive Codex-Style Desktop Console with Integrated Dark Top Status Bar ----
 class QwenDiveConsole(QtWidgets.QWidget):
     def __init__(
@@ -4442,9 +4516,11 @@ class QwenDiveConsole(QtWidgets.QWidget):
         on_apply_update=None,
         on_toggle_mic_mute=None,
         on_select_model=None,
+        on_toggle_continuous=None,
     ):
         super().__init__()
         self._active_ui = False
+        self._continuous_ui = False
         self._mic_muted_ui = False
         self._voice_reply_on = False
         self._annotate_only = False
@@ -4458,6 +4534,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._on_submit_text = on_submit_text
         self._on_toggle_mic_mute = on_toggle_mic_mute
         self._on_select_model = on_select_model
+        self._on_toggle_continuous = on_toggle_continuous
 
         self.setObjectName("CodexWindow")
         self.setWindowTitle(tr("console.win_title"))
@@ -4687,6 +4764,11 @@ class QwenDiveConsole(QtWidgets.QWidget):
             self.btn_comp_mic.clicked.connect(on_toggle_mic_mute)
         comp_bar.addWidget(self.btn_comp_mic)
 
+        self.btn_comp_cont = _ContinuousButton()
+        self.btn_comp_cont.setObjectName("ContinuousCircleBtn")
+        self.btn_comp_cont.clicked.connect(self._on_continuous_clicked)
+        comp_bar.addWidget(self.btn_comp_cont)
+
         self.btn_comp_cta = _ComposerCtaButton()
         self.btn_comp_cta.setObjectName("ComposerCircleBtn")
         self.btn_comp_cta.clicked.connect(self._on_cta_clicked)
@@ -4727,6 +4809,14 @@ class QwenDiveConsole(QtWidgets.QWidget):
             return
         if self._on_submit_text is not None:
             self._on_submit_text(txt)
+
+    def _on_continuous_clicked(self) -> None:
+        if self._on_toggle_continuous is not None:
+            self._on_toggle_continuous()
+
+    def set_continuous_ui(self, on: bool) -> None:
+        self._continuous_ui = bool(on)
+        self.btn_comp_cont.set_on(self._continuous_ui)
 
     def _on_cta_clicked(self) -> None:
         txt = self.command_box.text().strip()
@@ -4831,6 +4921,8 @@ class QwenDiveConsole(QtWidgets.QWidget):
             self.btn_settings.setText(tr("console.btn_settings"))
             self.btn_settings.setToolTip(tr("console.btn_settings_tip"))
         self.btn_quit.setText(tr("console.btn_quit"))
+        self.btn_comp_model.setToolTip(tr("console.model_tip"))
+        self.btn_comp_cont.apply_language()
         self.set_mic_muted_ui(self._mic_muted_ui)
         if IS_MAC:
             self.text_only.setText(tr("console.mac_text_only"))
@@ -5100,6 +5192,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             on_apply_update=self._apply_pending_update,
             on_toggle_mic_mute=self.toggle_mic_mute,
             on_select_model=self._select_model,
+            on_toggle_continuous=self.toggle_continuous_mode,
         )
         self._icon_standby = make_qwendive_tray_icon(active=False)
         self._icon_active = make_qwendive_tray_icon(active=True)
@@ -5122,6 +5215,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         worker.sig_update_ready.connect(self._on_update_ready)
         worker.sig_client_control.connect(self._on_client_control)
         worker.sig_model_state.connect(self._on_model_state)
+        worker.sig_continuous.connect(self.console.set_continuous_ui)
         if IS_LINUX:
             worker.sig_set_clipboard.connect(self._on_set_clipboard, QtCore.Qt.BlockingQueuedConnection)
             _lx.register_clipboard_setter(lambda s: worker.sig_set_clipboard.emit(s))
@@ -5153,6 +5247,20 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def toggle_mic_mute(self) -> None:
         self.set_mic_muted(not self.worker.mic_muted)
+
+    def toggle_continuous_mode(self) -> None:
+        on = not self.worker.continuous_mode
+        self.worker.continuous_mode = on
+        self.console.set_continuous_ui(on)
+        self.worker.enqueue({"type": "config", "continuous_mode": on})
+        if on:
+            if not self.worker.is_active:
+                self.set_session_active(True)
+            self.console.append_log(tr("console.cont_log_on"))
+            self._on_caption(tr("console.cont_cap_on"))
+        else:
+            self.console.append_log(tr("console.cont_log_off"))
+            self._on_caption(tr("console.cont_cap_off"))
 
     def _on_client_control(self, op: str) -> None:
         if op == "mute_mic":
