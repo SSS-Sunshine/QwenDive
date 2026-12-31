@@ -185,11 +185,16 @@ def find_text_center(
     img_h: int,
     *,
     occurrence: int = 1,
+    fg_rect: tuple[int, int, int, int] | None = None,
+    hint_xy: tuple[int, int] | None = None,
 ) -> tuple[int, int, str] | None:
     """Locate exact pixel center (px, py, matched_label) of `query` across WinRT OCR word spans.
 
     Matches exact grouped token first, then contiguous word-span substring inside a line
     so clicking '自定义游戏' inside '首页 自定义游戏 天梯' hits ONLY the '自定义游戏' box!
+    When `fg_rect` (active window bounds) and/or `hint_xy` (visual target hint) are provided,
+    strictly prefers hits inside the active window and closest to `hint_xy`, avoiding accidental
+    hits on the Windows taskbar (e.g. taskbar '搜索') when targeting an in-app button/search box.
     """
     q_norm = _norm_ocr_text(query)
     if not q_norm or not raw_lines or img_w <= 0 or img_h <= 0:
@@ -238,7 +243,32 @@ def find_text_center(
                 sub_hits.append((px, py, matched))
             start = pos + len(q_norm)
 
-    candidates = exact_hits if len(exact_hits) >= target_occ else (exact_hits + sub_hits)
+    def _in_rect(pt: tuple[int, int, str], rect: tuple[int, int, int, int]) -> bool:
+        l, t, r, b = rect
+        return l <= pt[0] <= r and t <= pt[1] <= b
+
+    def _rank(pool: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+        if not pool:
+            return pool
+        if fg_rect is not None:
+            inside = [p for p in pool if _in_rect(p, fg_rect)]
+            outside = [p for p in pool if not _in_rect(p, fg_rect)]
+            # Never hijack bottom OS taskbar when all matches lie in the taskbar strip outside an active app window
+            if not inside and hint_xy is not None and _in_rect((hint_xy[0], hint_xy[1], ""), fg_rect):
+                outside = [p for p in outside if p[1] < img_h - 64]
+            if hint_xy is not None and target_occ == 1:
+                hx, hy = hint_xy
+                inside.sort(key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
+                outside.sort(key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
+            return inside + outside
+        if hint_xy is not None and target_occ == 1:
+            hx, hy = hint_xy
+            return sorted(pool, key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
+        return pool
+
+    exact_ranked = _rank(exact_hits)
+    sub_ranked = _rank(sub_hits)
+    candidates = exact_ranked if len(exact_ranked) >= target_occ else (exact_ranked + sub_ranked)
     if not candidates:
         return None
     pick_idx = min(len(candidates) - 1, target_occ - 1)
@@ -367,9 +397,18 @@ class WinScreenOCR:
         lines, w, h = self.scan_image(pil_im, max_age_s=max_age_s)
         return group_ocr_tokens(lines, w, h, max_tokens=max_tokens)
 
-    def find_text(self, pil_im: Any, query: str, *, occurrence: int = 1, max_age_s: float = 0.4) -> tuple[int, int, str] | None:
+    def find_text(
+        self,
+        pil_im: Any,
+        query: str,
+        *,
+        occurrence: int = 1,
+        max_age_s: float = 0.4,
+        fg_rect: tuple[int, int, int, int] | None = None,
+        hint_xy: tuple[int, int] | None = None,
+    ) -> tuple[int, int, str] | None:
         lines, w, h = self.scan_image(pil_im, max_age_s=max_age_s)
-        return find_text_center(lines, query, w, h, occurrence=occurrence)
+        return find_text_center(lines, query, w, h, occurrence=occurrence, fg_rect=fg_rect, hint_xy=hint_xy)
 
     def close(self) -> None:
         if self._proc is not None:

@@ -24,8 +24,8 @@ android {
         applicationId = "com.qwendive.mobile"
         minSdk = 30
         targetSdk = 35
-        versionCode = ((project.findProperty("QWENDIVE_VERSION_CODE") as? String)?.toIntOrNull()) ?: 70
-        versionName = ((project.findProperty("QWENDIVE_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() }) ?: "0.7.0-android"
+        versionCode = ((project.findProperty("QWENDIVE_VERSION_CODE") as? String)?.toIntOrNull()) ?: 71
+        versionName = ((project.findProperty("QWENDIVE_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() }) ?: "0.7.1-android"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedServer\"")
         buildConfigField("String", "DEFAULT_TOKEN", "\"$escapedToken\"")
     }

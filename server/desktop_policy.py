@@ -291,6 +291,72 @@ def _normalize_pointer_coords(action: dict, ctx: dict) -> None:
                 action[k] = nv
 
 
+_OS_APP_EQUIVALENTS: dict[str, tuple[str, ...]] = {
+    "notepad": ("notepad", "记事本"),
+    "记事本": ("notepad", "记事本"),
+    "calc": ("calc", "calculator", "计算器"),
+    "calculator": ("calc", "calculator", "计算器"),
+    "计算器": ("calc", "calculator", "计算器"),
+    "mspaint": ("mspaint", "paint", "画图"),
+    "画图": ("mspaint", "paint", "画图"),
+    "msedge": ("msedge", "edge", "浏览器"),
+    "edge": ("msedge", "edge", "浏览器"),
+    "浏览器": ("msedge", "chrome", "firefox", "brave", "opera", "360chrome", "edge"),
+    "explorer": ("explorer", "资源管理器", "文件资源管理器"),
+    "资源管理器": ("explorer", "资源管理器", "文件资源管理器"),
+    "wps": ("wps", "wpsoffice"),
+    "wechat": ("wechat", "weixin", "微信"),
+    "微信": ("wechat", "weixin", "微信"),
+    "cloudmusic": ("cloudmusic", "网易云音乐"),
+    "网易云音乐": ("cloudmusic", "网易云音乐"),
+}
+_TAB_CLOSE_LABEL_RE = re.compile(r"(?:关闭|关掉|close).{0,16}(?:标签|页签|tab)", re.I)
+
+
+def app_matches_foreground(app_name: str, fg_title: str) -> bool:
+    """True when `app_name` clearly refers to the window already active in `fg_title`."""
+    raw_app = (app_name or "").strip()
+    raw_fg = (fg_title or "").strip()
+    if not raw_app or not raw_fg or raw_app.lower().startswith(("http://", "https://")):
+        return False
+    app_norm = re.sub(r"[\s\-_\.]+", "", raw_app.lower()).removesuffix("exe")
+    fg_norm = re.sub(r"[\s\-_\.]+", "", raw_fg.lower())
+    if not app_norm or len(app_norm) < 2:
+        return False
+    tokens = _OS_APP_EQUIVALENTS.get(app_norm, (app_norm,))
+    for tok in tokens:
+        if len(tok) >= 2 and tok in fg_norm:
+            return True
+    return False
+
+
+def _prevent_batch_tab_close_drift(actions: list[dict]) -> list[dict]:
+    """Stop batching 2+ fixed-coordinate clicks in the top tab strip (`y <= 68`) when closing tabs.
+
+    Closing tab #1 immediately shifts and resizes every remaining tab in Edge/Chrome/Firefox/WPS,
+    so subsequent pre-computed fixed-coordinate clicks in the same batch miss or close the wrong tab.
+    Truncating after the 1st tab-close click lets the planner observe fresh post-shift coordinates.
+    """
+    out: list[dict] = []
+    tab_closes = 0
+    for a in actions:
+        act = str(a.get("act", "")).lower()
+        y_val = a.get("y")
+        lbl = str(a.get("label") or "")
+        is_tab_close_click = (
+            act == "click"
+            and isinstance(y_val, int)
+            and y_val <= 68
+            and bool(_TAB_CLOSE_LABEL_RE.search(lbl))
+        )
+        if is_tab_close_click:
+            tab_closes += 1
+            if tab_closes >= 2:
+                break
+        out.append(a)
+    return out
+
+
 def _sanitize_gesture_pairs(actions: list[dict]) -> list[dict]:
     """Ensure stateful hold/release primitives within a single batch are paired cleanly.
 
@@ -460,4 +526,4 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
         bound.append(action)
         if act in ("open_app", "focus_window") or is_high_risk_transition_action(action):
             break
-    return _sanitize_gesture_pairs(bound)
+    return _prevent_batch_tab_close_drift(_sanitize_gesture_pairs(bound))

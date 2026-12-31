@@ -349,6 +349,20 @@ def _activate_hwnd(hwnd: int) -> bool:
         if _same_process_foreground(hwnd):
             return True
 
+        # Pass 1.5: If a topmost Windows Search / Start flyout currently owns foreground capture,
+        # dismiss it cleanly with Esc so SetForegroundWindow can transfer focus to the target app!
+        fg_pre = user32.GetForegroundWindow()
+        if fg_pre and int(fg_pre) != int(hwnd):
+            fg_proc = _get_proc_name_for_hwnd(int(fg_pre)).lower()
+            tgt_proc = _get_proc_name_for_hwnd(int(hwnd)).lower()
+            if fg_proc in ("searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe") and tgt_proc != fg_proc:
+                try:
+                    _send_vk(0x1B, up=False)  # VK_ESCAPE
+                    _send_vk(0x1B, up=True)
+                    time.sleep(0.06)
+                except Exception:
+                    pass
+
         # Pass 2: Unlock Windows Foreground Lock via harmless Alt tap + AttachThreadInput
         try:
             _send_vk(0x12, up=False)  # VK_MENU (Alt)
@@ -1021,14 +1035,38 @@ def _execute(
                 except Exception:
                     pass
                 # Universal visual path: native Windows WinRT OCR word-span center
-                # Also retry with Win32 accelerator stripped (e.g. "保存(S)" -> "保存", since Windows 11 hides "(S)" unless Alt is held).
+                # Scope OCR hits to the active foreground app window + model (x, y) hint so generic labels
+                # like "搜索" inside an app never accidentally click the Windows Taskbar search button!
                 if hit_xy is None:
                     screen_im = ImageGrab.grab(all_screens=False)
-                    found = WIN_OCR.find_text(screen_im, query_txt, occurrence=occ, max_age_s=0.35)
+                    fg_rect: tuple[int, int, int, int] | None = None
+                    if IS_WIN and user32 is not None:
+                        try:
+                            fg_h = user32.GetForegroundWindow()
+                            blocked_d, _ = is_desktop_or_shell_hwnd(fg_h, user32)
+                            if fg_h and not blocked_d:
+                                rc = wt.RECT()
+                                if user32.GetWindowRect(wt.HWND(fg_h), ctypes.byref(rc)):
+                                    l, t, r, b = max(0, rc.left), max(0, rc.top), min(sw, rc.right), min(sh, rc.bottom)
+                                    if (r - l) >= 160 and (b - t) >= 120:
+                                        fg_rect = (l, t, r, b)
+                        except Exception:
+                            fg_rect = None
+                    hint_xy = (
+                        (px, py)
+                        if all(isinstance(a.get(k), (int, float)) and 0 <= a[k] <= 1000 for k in ("x", "y"))
+                        else None
+                    )
+                    def _ocr_find(q_str: str):
+                        try:
+                            return WIN_OCR.find_text(screen_im, q_str, occurrence=occ, max_age_s=0.35, fg_rect=fg_rect, hint_xy=hint_xy)
+                        except TypeError:
+                            return WIN_OCR.find_text(screen_im, q_str, occurrence=occ, max_age_s=0.35)
+                    found = _ocr_find(query_txt)
                     if found is None:
                         stripped_q = normalize_control_text(query_txt)
                         if stripped_q and stripped_q != query_txt.strip().lower():
-                            found = WIN_OCR.find_text(screen_im, stripped_q, occurrence=occ, max_age_s=0.35)
+                            found = _ocr_find(stripped_q)
                     if found is not None:
                         hit_xy = (found[0], found[1])
                         hit_src = f"ocr:{found[2][:16]}"

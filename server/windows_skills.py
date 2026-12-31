@@ -100,9 +100,10 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
         "2) 触发保存对话框优先用 `hotkey:[\"ctrl\",\"shift\",\"s\"]`（或新建空白页后 `ctrl+s`），且保存快捷键后必须结束本批次、观察下帧确认弹窗已出现再填文件名！"
     ),
     "browser": (
-        "[WIN_SKILL:BROWSER] 优先使用语义原语 `browser_op`（goto/new_tab/close_tab/next_tab/prev_tab/switch_tab/back/refresh/find），"
+        "[WIN_SKILL:BROWSER] 1) 优先使用语义原语 `browser_op`（goto/new_tab/close_tab/next_tab/prev_tab/switch_tab/back/refresh/find），"
         "少去瞄准浏览器顶部小图标；站内搜索可直接用当前页搜索框或直达搜索 URL，关闭当前页用 `browser_op(close_tab)`；"
-        "若网页富文本/评论框普通 `type` 未输上，可点击输入框后用 `system_op(clipboard_paste, value=文本)` 稳定粘贴。"
+        "2) **批量关闭多个标签页严禁在同一批连发多个固定坐标的点击**：关掉第 1 个标签后其余标签会动态左移重排，后续坐标必偏！请逐个观察关闭，或选中后用 `browser_op(close_tab)` / `Ctrl+W`；"
+        "3) 若网页富文本/评论框普通 `type` 未输上，可点击输入框后用 `system_op(clipboard_paste, value=文本)` 稳定粘贴。"
     ),
     "explorer": (
         "[WIN_SKILL:EXPLORER] 打开已知路径优先用 `system_op(explorer_path, value=路径)`；"
@@ -121,9 +122,10 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
     ),
     "office_doc": (
         "[WIN_SKILL:OFFICE] 通用办公套件（表格/文档/演示文稿）操作准则："
-        "1) **表格选区与公式**：选中多行/大范围单元格区域时，优先点左上角名称框或按 `hotkey:[\"ctrl\",\"g\"]`（定位）输入区域回车，切勿编造不存在的快捷键或把 `drag` 拖出屏幕边界；批量计算直接输入标准公式（如 `=AVERAGE(范围)` / `=SUM(范围)`）回车；"
-        "2) **跨文档类型新建**：在表格/文档中按 `Ctrl+N` 只会新建**同类型**文件（在表格里按 `Ctrl+N` 只会新建工作簿，绝不会新建幻灯片）；若要新建**其他类型**文档（如在表格中新建演示文稿/PPT或文字文档），必须点顶部新建/首页菜单选择对应组件，或直接 `open_app` 启动对应应用，严禁重复连按 `Ctrl+N`；"
-        "3) **快捷键与输入**：任何 `hotkey` 都必须带明确的 `keys` 数组（如 `[\"ctrl\",\"s\"]`）；大段文字优先 `system_op(clipboard_paste, value=...)`。"
+        "1) **新建空白文档防卡模板页**：若关闭模板弹窗或单击「空白文档」一次后窗口仍停留在首页/新建页（标题仍是新建文档/首页），**严禁重复同样的单击空转**，立即改用 `hotkey:[\"ctrl\",\"n\"]` 或 `double_click` 空白文档卡片进入编辑区；"
+        "2) **表格选区与公式**：选中多行/大范围单元格区域时，优先点左上角名称框或按 `hotkey:[\"ctrl\",\"g\"]`（定位）输入区域回车，切勿编造不存在的快捷键或把 `drag` 拖出屏幕边界；批量计算直接输入标准公式（如 `=AVERAGE(范围)` / `=SUM(范围)`）回车；"
+        "3) **跨文档类型新建**：在表格/文档中按 `Ctrl+N` 只会新建**同类型**文件；若要新建其他类型文档（如在表格中新建演示文稿/文字文档），必须点顶部新建/首页菜单选择对应组件，或直接 `open_app` 启动对应应用；"
+        "4) **多行或长文本写入（>=24字）**：点击文档正文编辑区后**务必优先使用 `system_op(clipboard_paste, value=正文内容)` 整段粘贴**（切勿用逐字 `type` 容易丢失或被输入法吞字）；任何 `hotkey` 都必须带明确的 `keys` 数组。"
     ),
     "canvas_paint": (
         "[WIN_SKILL:CANVAS_PAINT] 通用绘图/白板软件操作准则："
@@ -133,9 +135,9 @@ _SKILL_PLAYBOOKS: dict[str, str] = {
     ),
     "media_player": (
         "[WIN_SKILL:MEDIA] 通用桌面音视频播放器准则："
-        "1) 切换歌曲/搜索前先确认窗口已聚焦，搜索输入务必 `clear:true, press_enter:true`；"
-        "2) 双击播放结果行时仔细核对曲名，若用户未要求伴奏/翻唱/Live，优先选原版，切勿点偏到「取消收藏」或底部无关按钮；"
-        "3) 以播放器底部/顶部「正在播放」曲名栏作为完成依据，切勿用 `annotate` 画圈充当播放完成。"
+        "1) 切换歌曲/搜索前先确认播放器窗口已聚焦，搜索输入务必 `clear:true, press_enter:true`；点搜索框优先用播放器窗口内部的精确坐标，切勿用宽泛的 `click_text(\"搜索\")` 误点到 Windows 任务栏；"
+        "2) **搜索回车只是打开结果列表，尚未播放！** 必须再点击/双击结果列表中的目标原版歌曲行（若用户未要求伴奏/翻唱/Live 优先选原版），绝不能在仅搜完或 `wait` 后就提前宣告 `done:true`；"
+        "3) 必须以播放器底部/顶部「正在播放」曲名栏已切换为目标歌曲作为完成依据，切勿用 `annotate` 画圈充当播放完成。"
     ),
     "visual_only": (
         "[WIN_SKILL:VISUAL_UI] 当前窗口无 UIA 控件树（如游戏/卡牌/Canvas/Qt/Electron）："
