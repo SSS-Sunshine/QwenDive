@@ -31,15 +31,27 @@ class TestUbuntuStartupAndPackagingFix(unittest.TestCase):
                 "QWENDIVE_MAX_LANES=8\n",
                 encoding="utf-8",
             )
+            (root_dir / ".env.example").write_text(
+                "QWENDIVE_SERVER=wss://YOUR_SERVER_HOST:8151/ws/skydive-native\n"
+                "QWENDIVE_TOKEN=change-me-to-a-strong-token\n",
+                encoding="utf-8",
+            )
             user_env = user_dir / ".env"
-            with patch.object(env_config, "ROOT", root_dir), patch.object(env_config, "DEFAULT_ENV_PATH", user_env):
+            with (
+                patch.object(env_config, "ROOT", root_dir),
+                patch.object(env_config, "DEFAULT_ENV_PATH", user_env),
+                patch.object(env_config, "DEFAULT_TEMPLATE_PATH", root_dir / ".env.example"),
+            ):
                 # First run (user ~/.qwendive/.env does not exist yet): must inherit bundled /opt/qwendive/.env!
                 cfg1 = env_config.load_effective_settings()
                 self.assertEqual(cfg1["QWENDIVE_SERVER"], "wss://example.com:8151/ws/skydive-native")
                 self.assertEqual(cfg1["QWENDIVE_TOKEN"], "ENTER_YOUR_INVITE_CODE")
 
-                # After user activates code into ~/.qwendive/.env: user values override bundled .env cleanly!
-                user_env.write_text("QWENDIVE_TOKEN=qd-user-activated\n", encoding="utf-8")
+                # First-run save_env_file (e.g. invite activation or language toggle) MUST seed from bundled .env,
+                # NOT overwrite QWENDIVE_SERVER with YOUR_SERVER_HOST from .env.example!
+                saved_path, changed = env_config.save_env_file({"QWENDIVE_TOKEN": "qd-user-activated"})
+                self.assertEqual(saved_path, user_env)
+                self.assertIn("QWENDIVE_TOKEN", changed)
                 cfg2 = env_config.load_effective_settings()
                 self.assertEqual(cfg2["QWENDIVE_SERVER"], "wss://example.com:8151/ws/skydive-native")
                 self.assertEqual(cfg2["QWENDIVE_TOKEN"], "qd-user-activated")

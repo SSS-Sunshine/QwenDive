@@ -426,8 +426,16 @@ def save_env_file(
     """
     target = Path(env_path) if env_path is not None else DEFAULT_ENV_PATH
     template = Path(template_path) if template_path is not None else DEFAULT_TEMPLATE_PATH
+    bundled_env = ROOT / ".env"
+    seed_from_bundled = (
+        template_path is None
+        and env_path is None
+        and not target.is_file()
+        and bundled_env.is_file()
+        and target.resolve() != bundled_env.resolve()
+    )
 
-    old_values = read_env_file(target)
+    old_values = read_env_file(bundled_env) if seed_from_bundled else read_env_file(target)
     sanitized: dict[str, str] = {}
     for k in MANAGED_KEYS:
         if k not in values:
@@ -440,10 +448,12 @@ def save_env_file(
         else:
             sanitized[k] = sanitize_env_value(raw_v)
 
-    # Read existing `.env`, or seed from `.env.example` if creating for the first time
+    # Read existing `.env`, or seed from read-only bundled `.env` (`.deb`/`.app`) before `.env.example`
     source_lines: list[str]
     if target.is_file():
         source_lines = target.read_text(encoding="utf-8-sig").splitlines()
+    elif seed_from_bundled:
+        source_lines = bundled_env.read_text(encoding="utf-8-sig").splitlines()
     elif template.is_file():
         source_lines = template.read_text(encoding="utf-8-sig").splitlines()
     else:
