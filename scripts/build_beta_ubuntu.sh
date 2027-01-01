@@ -131,10 +131,51 @@ cat > "$APP_DIR/bin/qwendive" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${APP_DIR}"
+
+# Isolate bundled Python 3.11 + PyQt5 from conflicting host Conda / ROS / Qt5 / Qt6 env vars
+unset PYTHONHOME QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML2_IMPORT_PATH QT_STYLE_OVERRIDE
 export PYTHONUTF8=1
 export PYTHONNOUSERSITE=1
 export PYTHONPATH="${APP_DIR}:${APP_DIR}/client"
-exec "${APP_DIR}/runtime/python/bin/python3" -s "${APP_DIR}/client/qwendive_app.py" "$@"
+# Use X11 / XWayland xcb backend by default on Ubuntu 20.04/22.04/24.04 (GNOME Wayland + Xorg)
+if [[ -z "${QT_QPA_PLATFORM:-}" && -n "${DISPLAY:-}" ]]; then
+  export QT_QPA_PLATFORM=xcb
+fi
+if [[ -d "/usr/lib/x86_64-linux-gnu" ]]; then
+  export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH}:}/usr/lib/x86_64-linux-gnu"
+fi
+
+PY_BIN="${APP_DIR}/runtime/python/bin/python3"
+ENTRY="${APP_DIR}/client/qwendive_app.py"
+
+# Interactive terminal launch: keep stdout/stderr directly attached for easy debugging
+if [[ -t 1 || -t 2 ]]; then
+  exec "${PY_BIN}" -s "${ENTRY}" "$@"
+fi
+
+# Desktop menu / GUI launch: capture startup diagnostics so crashes are NEVER silent!
+LOG_DIR="${HOME}/.qwendive"
+LOG_FILE="${LOG_DIR}/launch.log"
+mkdir -p "${LOG_DIR}"
+{
+  echo "=== QwenDive launch $(date '+%Y-%m-%d %H:%M:%S') DISPLAY=${DISPLAY:-} XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-} QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-} ==="
+} >> "${LOG_FILE}"
+
+set +e
+"${PY_BIN}" -s "${ENTRY}" "$@" >> "${LOG_FILE}" 2>&1
+RC=$?
+set -e
+if [[ "${RC}" -ne 0 ]]; then
+  ERR_TAIL="$(tail -n 12 "${LOG_FILE}" 2>/dev/null || true)"
+  if command -v zenity >/dev/null 2>&1; then
+    zenity --error --width=540 --title="QwenDive 启动失败 (exit ${RC})" \
+      --text="QwenDive 未能正常启动，请查看日志：${LOG_FILE}\n\n${ERR_TAIL}" 2>/dev/null || true
+  elif command -v notify-send >/dev/null 2>&1; then
+    notify-send -u critical "QwenDive 启动失败 (exit ${RC})" "详情请查看 ${LOG_FILE}" 2>/dev/null || true
+  fi
+fi
+exit "${RC}"
 SH
 chmod +x "$APP_DIR/bin/qwendive"
 
@@ -142,9 +183,14 @@ cat > "$APP_DIR/bin/qwendive-settings" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${APP_DIR}"
+unset PYTHONHOME QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML2_IMPORT_PATH QT_STYLE_OVERRIDE
 export PYTHONUTF8=1
 export PYTHONNOUSERSITE=1
 export PYTHONPATH="${APP_DIR}:${APP_DIR}/client"
+if [[ -z "${QT_QPA_PLATFORM:-}" && -n "${DISPLAY:-}" ]]; then
+  export QT_QPA_PLATFORM=xcb
+fi
 exec "${APP_DIR}/runtime/python/bin/python3" -s "${APP_DIR}/client/settings_ui.py" "$@"
 SH
 chmod +x "$APP_DIR/bin/qwendive-settings"
@@ -171,13 +217,16 @@ cat > "${HOME}/.local/share/applications/qwendive.desktop" <<DESK
 Name=QwenDive
 Comment=QwenDive Full-Duplex Voice Desktop Assistant
 Exec=${TARGET_DIR}/bin/qwendive
+Path=${TARGET_DIR}
 Icon=qwendive
 Terminal=false
 Type=Application
 Categories=Utility;Accessibility;
+StartupWMClass=qwendive_app.py
 DESK
-echo "[OK] 已安装到 ${TARGET_DIR}！请从应用菜单打开「QwenDive 体验版」，或终端运行 ~/.local/bin/qwendive"
-echo "     若缺少系统工具，请运行：sudo apt install -y ffmpeg xdotool xclip libportaudio2 libxcb-xinerama0"
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "${HOME}/.local/share/applications" || true
+echo "[OK] 已安装到 ${TARGET_DIR}！请从应用菜单打开「QwenDive」，或终端运行 ~/.local/bin/qwendive"
+echo "     若缺少系统依赖，请运行：sudo apt install -y ffmpeg xdotool xclip libportaudio2 libgl1 libdbus-1-3 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 libxcb-xkb1 libxcb-util1 libxkbcommon-x11-0"
 SH
 chmod +x "$APP_DIR/install.sh"
 
@@ -205,21 +254,34 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 Name=QwenDive
 Comment=QwenDive Full-Duplex Voice Desktop Assistant
 Exec=/opt/qwendive/bin/qwendive
+Path=/opt/qwendive
 Icon=qwendive
 Terminal=false
 Type=Application
 Categories=Utility;Accessibility;
+StartupWMClass=qwendive_app.py
 DESK
+  cat > "$DEB_ROOT/DEBIAN/postinst" <<'POST'
+#!/usr/bin/env bash
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+POST
+  chmod 0755 "$DEB_ROOT/DEBIAN/postinst"
   cat > "$DEB_ROOT/DEBIAN/control" <<CTRL
 Package: qwendive-beta
 Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: ffmpeg, xdotool, xclip, libportaudio2, libxcb-xinerama0
+Depends: ffmpeg, xdotool, xclip, libportaudio2, libgl1, libdbus-1-3, libxcb-xinerama0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-xfixes0, libxcb-xkb1, libxcb-util1, libxkbcommon-x11-0
 Maintainer: QwenDive Maintainers <noreply@github.com>
 Description: QwenDive (千跃) Full-Duplex Voice Desktop Agent (Beta Client)
- Self-contained Ubuntu X11 client with bundled Python 3.11 runtime and edge ONNX ASR/VAD models.
+ Self-contained Ubuntu 20.04/22.04/24.04+ client with bundled Python 3.11 runtime and edge ONNX ASR/VAD models.
 CTRL
   OUT_DEB="$ROOT/dist/qwendive-beta_${VERSION}_amd64${SUFFIX}.deb"
   dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DEB"

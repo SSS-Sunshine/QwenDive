@@ -50,7 +50,12 @@ if __name__ == "__main__" and IS_MAC:
     raise SystemExit
 
 import numpy as np
-import sounddevice as sd
+try:
+    import sounddevice as sd
+    _SD_IMPORT_ERR = ""
+except Exception as _sd_exc:
+    sd = None  # type: ignore[assignment]
+    _SD_IMPORT_ERR = str(_sd_exc)
 import websockets
 from PIL import Image, ImageDraw, ImageGrab
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -159,7 +164,28 @@ from memory_store import LocalMemoryStore
 from subtask_runner import BackgroundSubtaskRunner
 from uia_inspector import extract_foreground_uia, click_uia_target, match_uia_by_text, normalize_control_text, verify_uia_focus
 from grounding import has_keypad
-from win_ocr import WIN_OCR
+
+
+class _NullScreenOCR:
+    """Safe cross-platform OCR no-op shim for Linux/non-Windows runtimes."""
+
+    def find_text(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+    def close(self) -> None:
+        pass
+
+    def _ensure_started(self) -> None:
+        pass
+
+
+if IS_WIN:
+    from win_ocr import WIN_OCR
+else:
+    try:
+        from win_ocr import WIN_OCR
+    except ImportError:
+        WIN_OCR = _NullScreenOCR()  # type: ignore[assignment]
 from win_os_interface import (
     _get_clipboard_text,
     _set_clipboard_text,
@@ -1754,7 +1780,7 @@ class InstantWindowsSpeaker:
                 self._on_state(True)
                 try:
                     x, sr = _decode_tts_audio(raw, mime)
-                    if len(x):
+                    if len(x) and sd is not None:
                         sd.play(x, sr, blocking=True)
                 except Exception:
                     pass
@@ -1778,7 +1804,8 @@ class InstantWindowsSpeaker:
                 break
         self._stop_playback.set()
         try:
-            sd.stop()  # cut any in-progress blocking server-audio playback (barge-in)
+            if sd is not None:
+                sd.stop()  # cut any in-progress blocking server-audio playback (barge-in)
         except Exception:
             pass
         self._q.put(("stop", ""))
@@ -3501,6 +3528,13 @@ class QwenDiveWorker(QtCore.QObject):
                             self.sig_state.emit("listening", "聆听中")
                     pre_roll.append(f32.copy())
 
+            if sd is None:
+                self.sig_caption.emit(f"麦克风不可用（缺少音频库 PortAudio: {_SD_IMPORT_ERR[:60]}）")
+                self.sig_log.emit(
+                    "⚠️ 未检测到 PortAudio（Ubuntu 请运行 sudo apt install -y libportaudio2），语音采集暂不可用，可继续打字操控。"
+                )
+                time.sleep(3.0)
+                continue
             try:
                 with sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=512, callback=_cb):
                     self.mic_stream_open = True
@@ -3970,7 +4004,7 @@ class QwenDiveWorker(QtCore.QObject):
                                                     self._on_speaker_state(True)
                                                     try:
                                                         x, sr = _decode_tts_audio(data, m)
-                                                        if len(x):
+                                                        if len(x) and sd is not None:
                                                             sd.play(x, sr, blocking=True)
                                                     except Exception:
                                                         pass
@@ -6306,7 +6340,8 @@ def main() -> None:
     app.aboutToQuit.connect(worker.shutdown)
     app.aboutToQuit.connect(WIN_OCR.close)
     # Pre-warm native Windows WinRT OCR worker quietly in background so first `click_text` is fast
-    threading.Thread(target=WIN_OCR._ensure_started, daemon=True).start()
+    if IS_WIN:
+        threading.Thread(target=WIN_OCR._ensure_started, daemon=True).start()
 
     worker.start()
     if args.wake:

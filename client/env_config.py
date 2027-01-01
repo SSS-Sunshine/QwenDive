@@ -255,8 +255,14 @@ def load_effective_settings(
     *,
     include_process_env: bool = False,
 ) -> dict[str, str]:
-    """Return effective settings for all MANAGED_KEYS (defaults <- `.env` <- optional `os.environ`)."""
+    """Return effective settings for all MANAGED_KEYS (defaults <- bundled `.env` <- user `.env` <- optional `os.environ`)."""
     vals = dict(DEFAULT_VALUES)
+    if env_path is None:
+        bundled_env = ROOT / ".env"
+        if bundled_env != DEFAULT_ENV_PATH and bundled_env.is_file():
+            for k, v in read_env_file(bundled_env).items():
+                if k in vals:
+                    vals[k] = v
     file_vals = read_env_file(env_path)
     for k in MANAGED_KEYS:
         if k in file_vals:
