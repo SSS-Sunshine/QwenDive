@@ -52,6 +52,7 @@ if __package__:
     )
     from .utterance import (
         is_meaningless_noise,
+        is_replacement_directive,
         parse_request,
         parse_self_control_intent,
         parse_self_control_intents,
@@ -125,6 +126,7 @@ else:
     )
     from utterance import (
         is_meaningless_noise,
+        is_replacement_directive,
         parse_request,
         parse_self_control_intent,
         parse_self_control_intents,
@@ -209,8 +211,10 @@ COMPLEX_REASONING_EFFORT = resolve_complex_reasoning_effort("low")
 THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
+NO_PROGRESS_EXPLORE_LIMIT = max(8, int(os.environ.get("QWENDIVE_NO_PROGRESS_LIMIT", "14")))
+TURN_QUEUE_TTL_S = float(os.environ.get("QWENDIVE_TURN_QUEUE_TTL_S", "14.0"))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.7.9")
+app = FastAPI(title="QwenDive-Gateway", version="5.8.2")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -666,7 +670,8 @@ _SKYDIVE_SYSTEM_BASE = (
     "If `voice_reply_tts=off` and the user asks why they cannot hear your voice, truthfully tell them QwenDive defaults to silent text/action replies and they can say '打开语音播报' (or you can call `client_control(op=\"tts_on\")` directly when they ask you to enable it!) — NEVER pretend '我现在就说话给你听' while `voice_reply_tts=off`! "
     "To check current OS volume, use `system_op(op=\"volume_get\")` directly instead of clicking taskbar icons! "
     "NEVER falsely claim normal mode requires per-step user confirmation (QwenDive executes autonomously without per-step confirmation!). "
-    "Also note `bg_subtask` runs asynchronously (its stdout does NOT return to this turn), so NEVER repeat `bg_subtask` in a loop."
+    "Also note `bg_subtask` runs asynchronously (its stdout does NOT return to this turn), so NEVER repeat `bg_subtask` in a loop.\n"
+    "10. DECLARATIVE / SELF-TALK ZERO-ACTION DISCIPLINE: If the user is only making a factual statement, observation, thinking aloud, or reporting a missing prerequisite WITHOUT an explicit action request (e.g. '目前没有某应用', '这个好像有规律', '试试看效果'), reply concisely with `actions:[]` and `done:true` (or `addressed:false` if side-talk) — NEVER invent exploratory clicks, reload loops, or unrequested demo apps!"
 )
 
 COMPOUND_GOAL_HINTS = (
@@ -1383,8 +1388,37 @@ async def _verify_screen(
     return False, "已操作，暂时没能从屏幕确认结果。"
 
 
-def detect_action_loop(recent_sigs: list[str]) -> tuple[bool, str]:
-    """Detect general Period-k (k=1..4) multi-step cycles or high-frequency signature thrashing.
+def _action_template_signature(actions: list[dict[str, Any]]) -> str:
+    """Parameter-agnostic structural template signature (ignores text/search variations & fine coords).
+
+    Catches exploratory strategy loops where the VLM keeps repeating the exact same multi-step
+    pattern with slightly varied search keywords (e.g. click -> Ctrl+F -> type 'A' / 'B' / 'C' / 'D')
+    or keeps repeating focus_window / open_app without progressing.
+    """
+    tpl: list[str] = []
+    for a in actions:
+        act = str(a.get("act") or "").strip().lower()
+        if act == "wait":
+            continue
+        if act == "hotkey":
+            ks = "+".join(sorted(str(k).strip().lower() for k in (a.get("keys") or []) if str(k).strip()))
+            tpl.append(f"hotkey:{ks}")
+        elif act in ("window_op", "browser_op", "system_op", "phone_op"):
+            tpl.append(f"{act}:{str(a.get('op') or '').strip().lower()}")
+        elif act in ("click", "click_text", "double_click", "right_click"):
+            tpl.append("click")
+        else:
+            tpl.append(act)
+    if not tpl:
+        return "wait"
+    return "|".join(tpl)
+
+
+def detect_action_loop(
+    recent_sigs: list[str],
+    recent_templates: list[str] | None = None,
+) -> tuple[bool, str]:
+    """Detect general Period-k (k=1..4) multi-step cycles, signature thrashing, or parameter-varied strategy loops.
 
     Pure algorithmic cycle detector (zero app-specific rules):
       - Period 1: A, A (consecutive repeat)
@@ -1392,6 +1426,8 @@ def detect_action_loop(recent_sigs: list[str]) -> tuple[bool, str]:
       - Period 3: A, B, C, A, B, C (e.g. Start->Search->Browser->Start->Search->Browser)
       - Period 4: A, B, C, D, A, B, C, D (e.g. Edit->Save->Run->Fix->Edit->Save->Run->Fix)
       - Thrashing: same non-scroll signature appearing >= 4 times within the last 12 steps
+      - Template thrashing: same parameter-agnostic exploratory template (e.g. click|hotkey:ctrl+f|type
+        or focus_window) appearing >= 4 times within the last 10 steps (even with varied query words!)
     """
     n = len(recent_sigs)
     if n < 2:
@@ -1408,7 +1444,52 @@ def detect_action_loop(recent_sigs: list[str]) -> tuple[bool, str]:
     tail12 = recent_sigs[-12:]
     if tail12.count(cur) >= 4:
         return True, "高频重复空转(4/12)"
+    if recent_templates:
+        cur_t = recent_templates[-1]
+        if cur_t and cur_t not in ("wait", "scroll", "click", "drag", "swipe"):
+            tail10 = recent_templates[-10:]
+            if tail10.count(cur_t) >= 4:
+                return True, "变参策略循环(T4/10)"
     return False, ""
+
+
+_USER_HANDOFF_REPLY_RE = re.compile(
+    r"请(?:提供|确认|告诉|输入|扫码|手动|先|补充|检查|重新|核对)|"
+    r"只有\d+位|无法(?:登录|发布|操作|找到|打开|完成|确认)|没有.{0,8}输入框|等待扫码|请用.{0,10}扫码|"
+    r"please\s+(?:provide|confirm|scan|enter|complete)",
+    re.I,
+)
+_UNDO_OR_CANCEL_STEERING_RE = re.compile(
+    r"不对|不要|别[点打开发搜]|不用|不是[这那]|错了|关闭|关掉|撤回|撤销|删除|返回|取消",
+    re.I,
+)
+_SHORT_DIGIT_CONTINUATION_RE = re.compile(r"^[\d\s\-－—]{1,12}[。！!？?]?$")
+
+
+def _is_user_handoff_reply(text: str) -> bool:
+    return bool(_USER_HANDOFF_REPLY_RE.search(text or ""))
+
+
+def _is_undo_or_cancel_steering(corrections: list[str]) -> bool:
+    return any(_UNDO_OR_CANCEL_STEERING_RE.search(c or "") for c in (corrections or []))
+
+
+def _should_early_merge_step1(step1_text: str, incoming: str, intent: str) -> bool:
+    """True when `incoming` arrived seconds after `step1_text` before Step-1 executed any action
+    and clearly continues/completes the unfinished first utterance (e.g. split OTP '814'+'649'
+    or paused clause '不要快照，我想'+'做一个滑块')."""
+    if not step1_text or not incoming or intent in ("abort", "parallel_qa"):
+        return False
+    if _SHORT_DIGIT_CONTINUATION_RE.fullmatch(incoming.strip()):
+        return True
+    if is_incomplete_clause(step1_text):
+        # Don't merge an unrelated explicit app launch into an incomplete sentence
+        app_new, _ = parse_launch_goal(incoming)
+        if not app_new:
+            return True
+    if intent in ("steering", "review") and len(incoming) <= 28:
+        return True
+    return False
 
 
 _INCOMPLETE_IGNORE_RE = re.compile(
@@ -1857,7 +1938,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.8.0",
+            "version": "5.8.2",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -2257,6 +2338,10 @@ class NativeSkydiveSession:
         self._incomplete_carry_text: str = ""
         self._incomplete_carry_ts: float = 0.0
         self._incomplete_carry_vp: str = "owner"
+        self._step1_inflight_ts: float = 0.0
+        self._step1_executed: bool = True
+        self._step1_text: str = ""
+        self._step1_item: dict[str, Any] | None = None
 
     def _runtime_quota_summary(self) -> str:
         """Concise truthful quota/expiry summary for RUNTIME_STATE (never exposes secrets)."""
@@ -2693,6 +2778,10 @@ class NativeSkydiveSession:
     async def trigger_barge_in(self, reason: str) -> None:
         self._cancel_coalesce()
         self._incomplete_carry_text = ""
+        self._step1_inflight_ts = 0.0
+        self._step1_executed = True
+        self._step1_text = ""
+        self._step1_item = None
         was_continuous = self.continuous_mode
         self.continuous_mode = False
         self.turn_id += 1
@@ -2748,6 +2837,9 @@ class NativeSkydiveSession:
         """Autonomous long-horizon loop (progress-aware, unlimited in continuous mode; guarded by stagnation breaker & user stop)."""
         self.history = []
         self.current_utt_id = utt_id
+        self._step1_inflight_ts = time.perf_counter()
+        self._step1_executed = False
+        self._step1_text = user_text
         app, tail = parse_launch_goal(user_text)
         launched = False
         scoped = False
@@ -2760,6 +2852,11 @@ class NativeSkydiveSession:
         goal_plan: list[str] = []
         goal_completed: list[str] = []
         recent_sigs: list[str] = []
+        recent_templates: list[str] = []
+        visited_frame_fps: list[bytes] = []
+        visual_cycle_hits = 0
+        no_progress_steps = 0
+        prev_completed_len = 0
         loop_strikes = 0
         consec_scrolls = 0
         scrolls_per_fg: dict[str, int] = {}
@@ -2865,6 +2962,7 @@ class NativeSkydiveSession:
                             uia_count=len(ctx.get("uia") or []),
                             screenshot_b64=frame_b64,
                         )
+                        self.turn_queue.clear()
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
                         await self.speak(turn_id, "连续几步画面没有变化，我先停一下，你可以直接告诉我改点哪里或怎么拖动。")
                         return
@@ -2876,10 +2974,36 @@ class NativeSkydiveSession:
                     )
             elif step >= 2 and cur_frame_fp:
                 stagnant_steps = 0
+            # Visual state revisit cycle detector: catches alternating A -> B -> A -> B visual loops
+            # even when individual actions/search strings vary between steps!
+            if step >= 3 and cur_frame_fp and len(visited_frame_fps) >= 2:
+                # Compare against non-adjacent earlier frames (at least 2 steps ago)
+                if any(_frames_stagnant(past_fp, cur_frame_fp) for past_fp in visited_frame_fps[:-1]):
+                    visual_cycle_hits += 1
+                    if not continuous_mode and visual_cycle_hits >= 4:
+                        self._log_telemetry(
+                            "loop_breaker",
+                            turn_id=turn_id,
+                            step=step,
+                            track="plan",
+                            asr_text=user_text,
+                            done=False,
+                            exec_ok=False,
+                            exec_error="visual_state_revisit_loop",
+                            uia_count=len(ctx.get("uia") or []),
+                            screenshot_b64=frame_b64,
+                        )
+                        self.turn_queue.clear()
+                        await self.send_json({"type": "quality_event", "outcome": "unverified"})
+                        await self.speak(turn_id, "检测到画面在相同状态之间反复打转，已自动暂停，请告诉我下一步或换一种方式。")
+                        return
             if cur_frame_fp:
                 prev_frame_fp = cur_frame_fp
                 prev_stagnant_fg = cur_stagnant_fg
                 prev_stagnant_uia = cur_stagnant_uia
+                visited_frame_fps.append(cur_frame_fp)
+                if len(visited_frame_fps) > 14:
+                    visited_frame_fps = visited_frame_fps[-14:]
 
             now_t = time.perf_counter()
             last_age = (now_t - self.last_addressed_ts) if self.last_addressed_ts > 0 else 999.0
@@ -3345,6 +3469,7 @@ class NativeSkydiveSession:
                 t_e0 = time.perf_counter()
                 if self.live_steering:
                     continue
+                self._step1_executed = True
                 if act_types & {"open_app", "focus_window"}:
                     pass
                 is_spec_open = bool(
@@ -3418,6 +3543,7 @@ class NativeSkydiveSession:
                 max_fg_scrolls = max(scrolls_per_fg.values(), default=0)
 
                 cur_sig = _action_loop_signature(exec_actions)
+                cur_tpl = _action_template_signature(exec_actions)
                 step_lbls = [str(a.get("label") or a.get("act") or "") for a in exec_actions]
                 executed_labels.extend(x for x in step_lbls if x)
                 if len(executed_labels) > 12:
@@ -3441,8 +3567,11 @@ class NativeSkydiveSession:
                     recent_sigs.append(cur_sig)
                     if len(recent_sigs) > 16:
                         recent_sigs = recent_sigs[-16:]
+                    recent_templates.append(cur_tpl)
+                    if len(recent_templates) > 16:
+                        recent_templates = recent_templates[-16:]
                     if not is_pure_scroll_step:
-                        loop_hit, loop_kind = detect_action_loop(recent_sigs)
+                        loop_hit, loop_kind = detect_action_loop(recent_sigs, recent_templates)
 
                 if repeated_post_wait_step:
                     loop_strikes += 2
@@ -3518,13 +3647,42 @@ class NativeSkydiveSession:
                             exec_ok=False,
                             exec_error="excessive_scroll_loop",
                         )
+                        self.turn_queue.clear()
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
                         await self.speak(turn_id, "已连续滚动多次仍未定位到目标，我先停一下，你可以告诉我关键词或翻到对应区域。")
+                        return
+                if not is_pure_wait_step:
+                    made_progress = (
+                        len(goal_completed) > prev_completed_len
+                        or (bool(new_fg) and bool(prev_fg) and new_fg != prev_fg and not loop_hit)
+                    )
+                    if made_progress:
+                        no_progress_steps = 0
+                        prev_completed_len = len(goal_completed)
+                    else:
+                        no_progress_steps += 1
+                    if not continuous_mode and not done and no_progress_steps >= NO_PROGRESS_EXPLORE_LIMIT:
+                        self._log_telemetry(
+                            "step_limit_stop",
+                            turn_id=turn_id,
+                            step=step,
+                            track=track,
+                            asr_text=user_text,
+                            done=False,
+                            exec_ok=False,
+                            exec_error=f"连续 {no_progress_steps} 步未推进目标阶段，自动熔断防空转",
+                            uia_count=len(ctx.get("uia") or []),
+                            screenshot_b64=frame_b64,
+                        )
+                        self.turn_queue.clear()
+                        await self.send_json({"type": "quality_event", "outcome": "unverified"})
+                        await self.speak(turn_id, f"已连续尝试 {no_progress_steps} 步仍未推进到下一步，我先停一下，你可以直接告诉我改点哪里。")
                         return
                 if loop_strikes >= 3 and not done:
                     if continuous_mode:
                         loop_strikes = 0
                         recent_sigs.clear()
+                        recent_templates.clear()
                         stuck_hint = (
                             "LOOP_CONTINUOUS: 刚才的动作在无效重复，但持续模式不能停。"
                             "请立即换策略（不同按钮/快捷键/滚动/拖拽/切窗口），不要再用相同动作。"
@@ -3540,6 +3698,7 @@ class NativeSkydiveSession:
                             exec_ok=False,
                             exec_error="oscillation_or_repeat_loop",
                         )
+                        self.turn_queue.clear()
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
                         await self.speak(turn_id, "检测到连续重复或来回切窗未能推进任务，已自动暂停，请告诉我下一步或换一种方式。")
                         return
@@ -3830,6 +3989,7 @@ class NativeSkydiveSession:
                 or str(a.get("act", "")).lower() == "recall_memory"
                 for a in exec_actions
             )
+            is_user_handoff = bool(done and not exec_actions and _is_user_handoff_reply(speak_txt))
             needs_self_verify = (
                 SELF_VERIFY_ENABLED
                 and (done or not exec_actions)
@@ -3840,6 +4000,7 @@ class NativeSkydiveSession:
                 and not is_zero_uia_dynamic
                 and not is_single_toggle_on_target
                 and not is_readonly_query_step
+                and not is_user_handoff
                 and mutated_this_turn
             )
             if needs_self_verify:
@@ -3852,11 +4013,16 @@ class NativeSkydiveSession:
                 if v_ctx:
                     self.win_ctx = v_ctx
                 if v_frame and turn_id == self.turn_id and not self.live_steering:
-                    effective_verify_goal = (
-                        f"【以用户最新改道/修正目标为准】{'；'.join(correction)}（原初始背景：{user_text}，如已被最新指令替代则切勿要求旧目标同时成立）"
-                        if correction
-                        else user_text
-                    )
+                    if correction and _is_undo_or_cancel_steering(correction):
+                        # When user cancelled/undid the original goal mid-flight, NEVER feed the rejected
+                        # original goal back to self_verify (prevents re-clicking the rejected item!).
+                        effective_verify_goal = f"【以用户最新撤销/改道指令为准】{'；'.join(correction)}"
+                    elif correction:
+                        effective_verify_goal = (
+                            f"【以用户最新改道/修正目标为准】{'；'.join(correction)}（原初始背景：{user_text}，如已被最新指令替代则切勿要求旧目标同时成立）"
+                        )
+                    else:
+                        effective_verify_goal = user_text
                     v_ok, v_msg = await _verify_screen(
                         v_frame,
                         "desktop",
@@ -3897,6 +4063,12 @@ class NativeSkydiveSession:
                     )
                     if v_ok:
                         verified_this_turn = True
+                    elif str(v_msg).startswith("LOADING:"):
+                        # Page is still legitimately loading after grace wait: settle calmly instead of
+                        # triggering a panic retry (which can minimize/close the loading window!).
+                        verified_this_turn = True
+                        if not speak_txt:
+                            speak_txt = "操作已触发，页面仍在加载中，请稍候查看。"
                     elif not exec_actions and self_verify_retries >= 1:
                         # Model already observed screen and concluded no further action is needed; avoid futile empty retry loops
                         verified_this_turn = True
@@ -3934,6 +4106,7 @@ class NativeSkydiveSession:
                 await self.speak(turn_id, "持续模式已关闭。")
                 return
             self._log_telemetry("step_limit_stop", turn_id=turn_id, step=step, track="plan", asr_text=user_text, done=False, exec_ok=False, exec_error=f"达到上限 {max_steps} 步暂停")
+            self.turn_queue.clear()
             await self.send_json({"type": "quality_event", "outcome": "unverified"})
             await self.speak(turn_id, f"已连续执行 {step} 步，我先停一下，你可以说「继续」让我接着做。")
             return
@@ -4427,10 +4600,58 @@ class NativeSkydiveSession:
             "memory_recent": memory_recent,
             "utt_id": utt_id,
             "voiceprint_zone": voiceprint_zone,
+            "enqueued_at": time.perf_counter(),
+            "enqueue_fg": fg_now,
         }
 
         # Unfinished speech may warm inference, but only a final correction can edit the task.
         self.lanes.cancel_role("speculative")
+
+        # Early Step-1 Continuation Merge (<= 3.5s, ZERO OS actions executed yet!):
+        # If a split second half (e.g. OTP '814'+'649' or paused clause '不要快照，我想'+'做滑块')
+        # arrives while Step-1 LLM is still thinking, merge into ONE coherent turn immediately!
+        if (
+            actuator_busy
+            and not self._step1_executed
+            and self._step1_inflight_ts > 0
+            and (time.perf_counter() - self._step1_inflight_ts) <= 3.5
+            and self.pending_approval_ev is None
+            and not override_frame_b64
+            and _should_early_merge_step1(self._step1_text, clean, intent)
+        ):
+            merged_txt = stitch_clauses(self._step1_text, clean)
+            base_item = dict(self._step1_item or item)
+            base_item["text"] = merged_txt
+            base_item["enqueued_at"] = time.perf_counter()
+            base_item["force_addr"] = True
+            self.turn_id += 1
+            self.lanes.cancel_role("actuator")
+            self.live_steering.clear()
+            self._step1_executed = True
+            self._step1_inflight_ts = 0.0
+            self.turn_queue.insert(0, base_item)
+            self._drain_pending()
+            return
+
+        # Rejection-Replacement Preemption (e.g. "不用画了，直接关闭" / "为什么找文件，我是说打开XX"):
+        # Immediately abort the rejected active actuator, flush stale queued zombies, and run replacement!
+        if (
+            actuator_busy
+            and self.pending_approval_ev is None
+            and is_replacement_directive(clean)
+        ):
+            self.turn_id += 1
+            self.turn_queue.clear()
+            self.live_steering.clear()
+            self.lanes.cancel_role("actuator")
+            for rid in list(self.pending_exec):
+                await self.send_json({"type": "cancel_batch", "req_id": rid})
+            self._log_telemetry("live_steering", asr_text=clean, reply_text="preempt_replace", vp_zone=voiceprint_zone)
+            await self.send_json({"type": "steering_ack", "text": clean})
+            self.turn_queue.append(item)
+            self._drain_pending()
+            return
+
         if actuator_busy and intent == "steering" and self.pending_approval_ev is not None:
             # Corrections invalidate the pending preview. Do not let an old approval
             # authorize a new plan or silently execute the correction later.
@@ -4523,6 +4744,7 @@ class NativeSkydiveSession:
         turn = self.turn_id
         while turn == self.turn_id and not self.closed and not lane.cancel_event.is_set():
             self._action_revision += 1
+            self._step1_item = cur
             lane.prompt = cur["text"]
             self.lanes.update_status(lane.lane_id, "acting")
             await self.lanes.notify()
@@ -4547,10 +4769,20 @@ class NativeSkydiveSession:
             if self.live_steering and turn == self.turn_id:
                 correction = "，".join(self.live_steering)
                 self.live_steering.clear()
-                self.turn_queue.insert(0, {**cur, "text": correction, "override_frame_b64": None, "utt_id": ""})
-            if not self.turn_queue:
+                self.turn_queue.insert(0, {**cur, "text": correction, "override_frame_b64": None, "utt_id": "", "enqueued_at": time.perf_counter()})
+            # Drop stale zombie items that sat in the queue longer than TURN_QUEUE_TTL_S while a
+            # previous multi-step task was spinning (prevents 20-96s old commands detonating later!).
+            now_q = time.perf_counter()
+            while self.turn_queue:
+                cand = self.turn_queue.pop(0)
+                enq_t = float(cand.get("enqueued_at") or now_q)
+                if (now_q - enq_t) > TURN_QUEUE_TTL_S:
+                    print(f"[QUEUE-EXPIRED] age={now_q - enq_t:.1f}s text={cand.get('text', '')!r}", flush=True)
+                    continue
+                cur = cand
                 break
-            cur = self.turn_queue.pop(0)
+            else:
+                break
 
 
 @app.websocket("/ws/skydive-video")
@@ -4946,7 +5178,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.8.0",
+            "version": "5.8.2",
             "vlm_model": SYSTEM2_MODEL,
             "available_models": _available_models(),
             "active_sessions": len(_native_sessions),

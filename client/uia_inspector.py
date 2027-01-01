@@ -54,8 +54,18 @@ def normalize_control_text(text: str) -> str:
     return " ".join(s.split())
 
 
-def match_uia_by_text(uia_controls: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
-    """Match foreground UIA controls against visible button/dialog text, prioritizing exact accelerator-stripped hits."""
+def match_uia_by_text(
+    uia_controls: list[dict[str, Any]],
+    query: str,
+    *,
+    hint_xy: tuple[int, int] | None = None,
+) -> list[dict[str, Any]]:
+    """Match foreground UIA controls against visible button/dialog text.
+
+    Prioritizes exact accelerator-stripped hits; when multiple controls share the same text
+    (e.g. a foreground modal '登录' vs a dimmed page-header '登录'), ranks closest to the
+    model's normalized `hint_xy` (0..1000) first so clicks never jump to the wrong layer.
+    """
     q_raw = " ".join((query or "").strip().lower().split())
     q_norm = normalize_control_text(query)
     if not q_norm and not q_raw:
@@ -86,7 +96,21 @@ def match_uia_by_text(uia_controls: list[dict[str, Any]], query: str) -> list[di
         elif (q_norm and q_norm in n_norm) or (q_raw and q_raw in n_raw):
             substr_norm.append(c)
 
+    def _dist_to_hint(c: dict[str, Any]) -> int:
+        if hint_xy is None:
+            return 0
+        try:
+            cx, cy = int(c.get("x", 500)), int(c.get("y", 500))
+            return abs(cx - int(hint_xy[0])) + abs(cy - int(hint_xy[1]))
+        except (TypeError, ValueError):
+            return 2000
+
     def _sort_bucket(bucket: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if hint_xy is not None and len(bucket) > 1:
+            return sorted(
+                bucket,
+                key=lambda c: (_dist_to_hint(c), interactive_rank.get(str(c.get("t") or ""), 9), len(str(c.get("n") or ""))),
+            )
         return sorted(bucket, key=lambda c: (interactive_rank.get(str(c.get("t") or ""), 9), len(str(c.get("n") or ""))))
 
     for bucket in (exact_raw, exact_norm, prefix_norm, substr_norm):

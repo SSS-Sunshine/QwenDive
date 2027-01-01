@@ -244,9 +244,10 @@ class TestV080SidebandSelfControlAndGatewayRuntime(unittest.TestCase):
         asyncio.run(_run())
 
     def test_versions_and_android_source_wiring(self):
-        self.assertEqual(APP_VERSION, "0.8.0")
+        from client.version import parse_version
+        self.assertGreaterEqual(parse_version(APP_VERSION), (0, 8, 0))
         gw_src = (ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertIn('"version": "5.8.0"', gw_src)
+        self.assertRegex(gw_src, r'"version":\s*"5\.8\.\d+"')
         self.assertIn("sess.ingest_local_transcript", gw_src)
         self.assertIn("LOADING:", gw_src)
 

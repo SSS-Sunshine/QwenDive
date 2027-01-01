@@ -620,7 +620,41 @@ def _is_own_process_hwnd(hwnd: int) -> bool:
         return False
 
 
-def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
+def _window_intersects_primary_monitor(hwnd: int) -> bool:
+    """True when `hwnd` visibly overlaps the captured primary monitor `[0, 0, sw, sh]`."""
+    if not hwnd or not IS_WIN or user32 is None:
+        return True
+    try:
+        if user32.IsIconic(wt.HWND(hwnd)):
+            return False
+        rc = wt.RECT()
+        if not user32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(rc)):
+            return True
+        sw, sh = get_screen_size()
+        inter_w = min(int(rc.right), int(sw)) - max(int(rc.left), 0)
+        inter_h = min(int(rc.bottom), int(sh)) - max(int(rc.top), 0)
+        return inter_w >= 80 and inter_h >= 60
+    except Exception:
+        return True
+
+
+_BROWSER_PROC_OR_TITLE_RE = re.compile(
+    r"chrome|msedge|edge|firefox|browser|brave|opera|vivaldi|safari|arc|360se|360chrome|"
+    r"qqbrowser|sogouexplorer|liebao|quark|ucbrowser|2345explorer|centbrowser|waterfox|librewolf|floorp|zen\.exe",
+    re.I,
+)
+
+
+def _is_browser_process_or_window(proc_name: str, win_title: str = "") -> bool:
+    """Generic foreground browser detector (works across all Chromium/Gecko/WebKit browsers)."""
+    p = (proc_name or "").strip().lower()
+    if p and _BROWSER_PROC_OR_TITLE_RE.search(p):
+        return True
+    t = (win_title or "").strip().lower()
+    return bool(t and any(tok in t for tok in ("google chrome", "microsoft edge", "firefox", "极速浏览器", "安全浏览器", "浏览器")))
+
+
+def focus_open_window(query: str, *, exact: bool = False, require_primary_monitor: bool = False) -> tuple[bool, str]:
     """Bring ANY already-open/minimized Windows desktop app to foreground in ~5 ms by process name OR title!"""
     q = (query or "").strip().lower()
     if not q:
@@ -690,7 +724,10 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
                         if exact and nd_c not in (fp_low.removesuffix("exe"), ft_low):
                             continue
                         if nd_c and (nd_c in fp_low or nd_c in ft_low):
-                            return True, f"{fg_pname} | {fg_title[:40]}"
+                            desc_fg = f"{fg_pname} | {fg_title[:40]}"
+                            if require_primary_monitor and not _window_intersects_primary_monitor(cur_fg):
+                                return False, f"目标窗口({desc_fg})已激活但位于副屏（不在当前采集的主屏画面内），请勿重复 focus_window，可提醒用户将窗口拖回主屏"
+                            return True, desc_fg
         except Exception:
             pass
 
@@ -766,6 +803,8 @@ def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
         for _, hwnd, desc in matches[:4]:
             last_hwnd = hwnd
             if _activate_hwnd(hwnd):
+                if require_primary_monitor and not _window_intersects_primary_monitor(hwnd):
+                    return False, f"目标窗口({desc})已激活但位于副屏（不在当前采集的主屏画面内），请勿重复 focus_window，可提醒用户将窗口拖回主屏"
                 return True, desc
         if is_uipi_blocked(last_hwnd):
             return False, "当前前台窗口受系统保护，无法直接切换"
@@ -1275,7 +1314,7 @@ def _execute(
 
             if act == "focus_window":
                 target = str(a.get("app") or a.get("title") or a.get("label") or "").strip()
-                ok_f, desc_f = focus_open_window(target)
+                ok_f, desc_f = focus_open_window(target, require_primary_monitor=True)
                 if not ok_f:
                     return {
                         "ok": False,
@@ -1388,11 +1427,17 @@ def _execute(
                             query_variants.append(p_clean)
                 hit_xy: tuple[int, int] | None = None
                 hit_src = "ocr"
-                # Fast path: check foreground UIA controls first (with accelerator normalization e.g. 保存(S) <-> 保存)
+                # Fast path: check foreground UIA controls first (with accelerator normalization AND spatial hint_xy
+                # so duplicate button labels like background header '登录' vs foreground modal '登录' pick the right layer!)
+                uia_hint_xy = (
+                    (int(round(float(a["x"]))), int(round(float(a["y"]))))
+                    if all(isinstance(a.get(k), (int, float)) and 0 <= a[k] <= 1000 for k in ("x", "y"))
+                    else None
+                )
                 try:
                     uia_now = extract_foreground_uia(max_elements=80, time_budget_ms=130.0)
                     for qv in query_variants:
-                        uia_matches = match_uia_by_text(uia_now, qv)
+                        uia_matches = match_uia_by_text(uia_now, qv, hint_xy=uia_hint_xy)
                         if uia_matches:
                             chosen = uia_matches[min(len(uia_matches) - 1, occ - 1)]
                             hit_xy = (
@@ -1492,15 +1537,17 @@ def _execute(
                 details.append(desc_w)
             elif act == "browser_op":
                 fg_browser_now = ""
+                fg_title_now = ""
                 if IS_WIN:
                     try:
-                        fg_browser_now = _get_proc_name_for_hwnd(int(user32.GetForegroundWindow() or 0)).lower()
+                        fg_h_b = int(user32.GetForegroundWindow() or 0)
+                        fg_browser_now = _get_proc_name_for_hwnd(fg_h_b).lower()
+                        b_buf = ctypes.create_unicode_buffer(256)
+                        user32.GetWindowTextW(wt.HWND(fg_h_b), b_buf, 256)
+                        fg_title_now = b_buf.value.strip()
                     except Exception:
                         fg_browser_now = ""
-                is_browser_fg = fg_browser_now in (
-                    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
-                    "vivaldi.exe", "360chrome.exe", "360se.exe", "qqbrowser.exe", "centbrowser.exe",
-                )
+                is_browser_fg = _is_browser_process_or_window(fg_browser_now, fg_title_now)
                 ok_b, desc_b = execute_browser_op(
                     str(a.get("op", "")),
                     url=str(a.get("url") or a.get("value") or ""),

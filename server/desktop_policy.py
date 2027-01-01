@@ -305,8 +305,8 @@ def _clamp_coord_int(v: Any, dim: int = 0, use_pixels: bool = False) -> int | No
 def _normalize_pointer_coords(action: dict, ctx: dict) -> None:
     """Normalize numeric coordinates into [0, 1000] ints.
 
-    Distinguishes true native pixel space (e.g. x > 1050, or y > 1050 on >1080p screens)
-    from mild 0..1000 overshoot (e.g. y2=1040) so normalized axes are never distorted.
+    Distinguishes true native pixel space (e.g. x > 1000, y > 1000 on >1000px screens,
+    or exact half-resolution pixel center like 960,540 on 1920x1080) from normalized 0..1000 coords.
     """
     sw = int((ctx or {}).get("screen_w") or 0)
     sh = int((ctx or {}).get("screen_h") or 0)
@@ -316,7 +316,21 @@ def _normalize_pointer_coords(action: dict, ctx: dict) -> None:
     y_nums = [float(action[k]) for k in y_keys if type(action.get(k)) is not bool and isinstance(action.get(k), (int, float))]
     if not x_nums and not y_nums:
         return
-    use_px = any(v > 1050.0 for v in x_nums) or (sh > 1080 and any(v > 1050.0 for v in y_nums))
+    # Detect exact half-screen pixel center leakage (e.g. 960,540 on 1920x1080 -> 500,500)
+    half_px_center = (
+        sw >= 1600
+        and sh >= 900
+        and len(x_nums) == 1
+        and len(y_nums) == 1
+        and abs(x_nums[0] - (sw / 2.0)) <= 2.0
+        and abs(y_nums[0] - (sh / 2.0)) <= 2.0
+    )
+    use_px = (
+        half_px_center
+        or any(v > 1000.0 for v in x_nums)
+        or (sh > 1080 and any(v > 1000.0 for v in y_nums))
+        or (sh > 1000 and any(v > 1050.0 for v in y_nums))
+    )
     eff_w = sw if sw > 1000 else (max(int(max(x_nums, default=1920)), 1920) if use_px else 0)
     eff_h = sh if sh > 1000 else (max(int(max(y_nums, default=1080)), 1080) if use_px else 0)
     for k in x_keys:
@@ -329,6 +343,17 @@ def _normalize_pointer_coords(action: dict, ctx: dict) -> None:
             nv = _clamp_coord_int(action[k], eff_h, use_px)
             if nv is not None:
                 action[k] = nv
+
+
+_INNER_MODAL_CLOSE_RE = re.compile(
+    r"(?:关闭|关掉|取消|dismiss|close).{0,16}(?:弹窗|弹框|对话框|登录框|验证框|广告|浮窗|遮罩|popup|modal|dialog)"
+    r"|(?:弹窗|弹框|对话框|登录框|验证框|popup|modal|dialog).{0,16}(?:关闭|关掉|右上角.{0,4}[xX×叉]|close)",
+    re.I,
+)
+_EXPLICIT_HOST_WINDOW_CLOSE_RE = re.compile(
+    r"整个窗口|关闭窗口|关闭浏览器|关闭应用|退出浏览器|close\s+window",
+    re.I,
+)
 
 
 _OS_APP_EQUIVALENTS: dict[str, tuple[str, ...]] = {
@@ -562,6 +587,40 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
         if act in _POINTER or (act == "type" and action.get("click_first", True)):
             if any(type(action.get(k)) is not int or not 0 <= action[k] <= 1000 for k in ("x", "y")):
                 continue
+        if act in _POINTER and not action.get("target_id"):
+            ax, ay = int(action["x"]), int(action["y"])
+            lbl_s = str(action.get("label") or "")
+            is_android_ctx = str((ctx or {}).get("client_os") or "").strip().lower() == "android"
+            # Guard 1: Closing an INNER modal/popup must NEVER click the host OS window's top-right X (x>=960, y<=38)!
+            if (
+                not is_android_ctx
+                and ax >= 960
+                and ay <= 38
+                and _INNER_MODAL_CLOSE_RE.search(lbl_s)
+                and not _EXPLICIT_HOST_WINDOW_CLOSE_RE.search(lbl_s)
+                and not _EXPLICIT_HOST_WINDOW_CLOSE_RE.search(user_text or "")
+            ):
+                raise Reobserve(
+                    "MODAL_CLOSE_GUARD: 目标是关闭页内弹窗/对话框，但坐标落在宿主机窗口右上角关闭按钮(X)上，"
+                    "已安全拦截以防误关整个应用窗口！请点击弹窗内部的关闭按钮或直接按 Esc。"
+                )
+            # Guard 2: Dead-on 1px extreme right screen edge mid-screen (x==1000, 40<y<960) is always pixel overflow/drift!
+            if ax == 1000 and 40 < ay < 960:
+                raise Reobserve(
+                    "EDGE_COORD_GUARD: 坐标 x=1000 落在屏幕最右 1px 边缘外，疑似像素坐标溢出或定位漂移。"
+                    "请重新核对目标的 0..1000 归一化中心坐标，或改用 click_text / UIA target_id！"
+                )
+            # Guard 3: Android system navigation bar safe-area clamp so bottom-tab taps never hit OS Home/Recents!
+            if is_android_ctx:
+                raw_safe = (ctx or {}).get("safe_bottom_y")
+                if raw_safe is not None:
+                    nav_top_y = max(860, min(995, int(raw_safe)))
+                elif (ctx or {}).get("has_nav_bar") is False:
+                    nav_top_y = 988
+                else:
+                    nav_top_y = 948
+                if ay >= nav_top_y:
+                    action["y"] = max(840, nav_top_y - 12)
         if act in ("drag", "swipe"):
             if any(type(action.get(k)) is not int or not 0 <= action[k] <= 1000 for k in ("x", "y", "x2", "y2")):
                 continue

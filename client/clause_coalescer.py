@@ -148,13 +148,22 @@ _ZH_OPEN_HELPER_VERB_RE = re.compile(
 _ZH_OPEN_LOC_ATTR_RE = re.compile(
     r"(?:桌面|电脑|屏幕|网页|页面|窗口|目录|文件夹|任务栏|列表)(?:上|里|里面|中|左[侧边]|右[侧边])的$"
 )
-# General sequential dictation / character-by-character spelling continuation openness
-# (e.g. "先是大写的P", "然后再是A", "密码是大写的P", "然后是下划线")
+# General sequential dictation / character-by-character / partial-code continuation openness
+# (e.g. "先是大写的P", "然后再是A", "密码是大写的P", "我的验证码是814", "手机号是159")
 _ZH_OPEN_DICTATION_RE = re.compile(
     r"(?:^(?:(?:嗯|呃|额|然后|接着)?(?:再|先)?是(?:大写的|小写的)?[A-Za-z0-9_@.\-]{1,4})$"
     r"|(?:密码|账号|地址|网址|编号)(?:是|为)?(?:大写的|小写的)[A-Za-z0-9]{1,3}$"
+    r"|(?:验证码|校验码|动态码|口令)(?:是|为)?\s*\d{2,4}$"
+    r"|(?:手机号|手机号码|电话|电话号码)(?:是|为)?\s*\d{3,8}$"
     r"|(?:然后|接着)(?:再)?(?:是|加)(?:大写的|小写的)?[A-Za-z0-9艾特下划线点杠]{1,4}$)",
     re.I,
+)
+# Trailing open mental/desire verb or existential determiner awaiting its object/clause
+# (e.g. "不要快照，我想", "桌面上有一个", "发给刚才我打开的那个", "右下角有一个哦")
+_ZH_OPEN_EXISTENTIAL_OR_DESIRE_RE = re.compile(
+    r"(?:(?:[，,]\s*|^)(?:我|你)?(?:想|想要|希望|打算|准备|需要)$"
+    r"|有一个(?:哦|啊|呀)?$"
+    r"|(?:刚才|刚刚|前面|上面|下面)(?:我|你)?(?:打开|看到|说的|提到|进入|选)的(?:那个|这个)$)"
 )
 
 # Unclosed prepositional topic phrase (e.g. "写一个关于端侧", "针对手机端")
@@ -241,6 +250,7 @@ def is_incomplete_clause(text: str) -> bool:
         or _ZH_OPEN_TOPIC_PREP_RE.search(body)
         or _ZH_OPEN_ATTRIBUTIVE_RE.search(body)
         or _ZH_OPEN_DICTATION_RE.search(body)
+        or _ZH_OPEN_EXISTENTIAL_OR_DESIRE_RE.search(body)
     ):
         return True
 
@@ -265,7 +275,10 @@ def stitch_clauses(head: str, tail: str) -> str:
     if not h:
         return t
 
-    # Insert a space only when joining two ASCII alphanumeric tokens (English words/numbers)
+    # Keep contiguous multi-breath digit chunks joined cleanly (e.g. OTP "814" + "649" -> "814649"),
+    # while still inserting a space between ASCII words (e.g. "open" + "chrome" -> "open chrome").
+    if h[-1].isdigit() and t[0].isdigit():
+        return f"{h}{t}"
     if h[-1].isascii() and h[-1].isalnum() and t[0].isascii() and t[0].isalnum():
         return f"{h} {t}"
     return f"{h}{t}"

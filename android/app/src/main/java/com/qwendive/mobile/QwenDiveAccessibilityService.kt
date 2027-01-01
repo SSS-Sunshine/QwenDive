@@ -95,6 +95,22 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun getNavigationBarInsetBottomPx(): Int {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val insets = wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.navigationBars()
+                )
+                max(0, insets.bottom)
+            } else {
+                0
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     private fun resolveAppLabel(pkg: String): String {
         if (pkg.isEmpty()) return ""
         return try {
@@ -245,10 +261,20 @@ class QwenDiveAccessibilityService : AccessibilityService() {
             }
         }
 
+        val navBottomPx = getNavigationBarInsetBottomPx()
+        val hasNavBar = navBottomPx >= 48
+        val safeBottomY = if (hasNavBar) {
+            (((sh - navBottomPx).toFloat() / sh.toFloat()) * 1000f).roundToInt().coerceIn(860, 990)
+        } else {
+            988
+        }
+
         val ctx = JSONObject().apply {
             put("client_os", "android")
             put("screen_w", sw)
             put("screen_h", sh)
+            put("has_nav_bar", hasNavBar)
+            put("safe_bottom_y", safeBottomY)
             put("foreground_app", fgPkg)
             put("foreground_title", fgTitle)
             put("uipi_blocked", false)
@@ -499,7 +525,16 @@ class QwenDiveAccessibilityService : AccessibilityService() {
             }
         }
         val px = normToPx(action.optDouble("x", 500.0), sw)
-        val py = normToPx(action.optDouble("y", 500.0), sh)
+        var py = normToPx(action.optDouble("y", 500.0), sh)
+        // Guard against accidental clicks inside the Android 3-button system navigation bar
+        // (Home / Back / Recents), which ejects the user out of the active app to launcher!
+        val navBottomPx = getNavigationBarInsetBottomPx()
+        if (navBottomPx >= 48) {
+            val safeMaxY = (sh - navBottomPx - 8).toFloat().coerceAtLeast(sh * 0.84f)
+            if (py > safeMaxY) {
+                py = safeMaxY
+            }
+        }
         return Pair(px, py)
     }
 

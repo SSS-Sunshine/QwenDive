@@ -327,6 +327,25 @@ class AppCatalog:
                 kind_hits = {app.target.casefold(): app for app in apps if _key(app.name) == sk}
                 if len(kind_hits) == 1:
                     exact = kind_hits
+        if not exact and key in ("计算机", "计算器", "calculator", "calc"):
+            # General OS calculator synonym normalization across Windows/macOS locales
+            calc_keys = {"计算器", "calculator", "calc"}
+            calc_hits = {app.target.casefold(): app for app in apps if _key(app.name) in calc_keys}
+            if len(calc_hits) == 1:
+                exact = calc_hits
+        if not exact and len(key) >= 4:
+            # Unique version/edition-suffix prefix match (e.g. "360极速浏览器" -> "360 极速浏览器X",
+            # "Photoshop" -> "Photoshop 2025"): ONLY when the remaining suffix is a short version/edition tag
+            # so a specific query ("QQ浏览器") can NEVER match a shorter unrelated sibling ("QQ").
+            pref_hits: dict[str, AppEntry] = {}
+            for app in apps:
+                ak = _key(app.name)
+                if ak.startswith(key) and 1 <= len(ak) - len(key) <= 4:
+                    suffix = ak[len(key):]
+                    if re.fullmatch(r"[0-9a-z]{1,4}|(?:专业|极速|企业|社区|青春|国际)?版", suffix):
+                        pref_hits[app.target.casefold()] = app
+            if len(pref_hits) == 1:
+                exact = pref_hits
         if len(exact) > 1:
             return LaunchResult("ambiguous", name, (name,))
         if not exact:

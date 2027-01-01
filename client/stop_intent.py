@@ -34,6 +34,7 @@ _ZH = re.compile(
     r"停(?:一停|下(?:来)?|住|手|一会儿?)?(?:(?:不要|别)动)?|暂停|停止|取消掉?|中止|终止|急停|打住|到此为止"
     rf"|(?:把|将){_OBJECT}(?:先|立刻|马上)?(?:停下(?:来)?|暂停|停止|终止|中止|取消掉?)"
     r"|算了|我操|等(?:一下|一等|一会儿?|会儿?|等)"
+    r"|(?:没事[，,\s]*)?我(?:自己)?来(?:就行|就好|吧|弄|做|搜|操作|点|处理)?|(?:不用|别)你(?:了|来|管|弄|操作)?|(?:不用|别)管了"
     rf"|(?:停止|暂停|取消|中止|终止)(?:{_OBJECT}|{_ACTION})"
     r"|(?:不要|不用|别|不许|不准|不必|禁止)(?:再|给我|先|继续|一直){0,3}"
     rf"(?:继续(?:下去|{_OBJECT})?|{_ACTION})"
@@ -44,11 +45,13 @@ _EN = re.compile(
     r"(?: (?:it|that|this|here|everything|all|(?:the |this |all |current )?(?:operation|task|command)s?"
     r"|typing|clicking|moving|scrolling|posting|sending|doing that|what you(?:'re| are) doing))?"
     r"|wait (?:a |one )?(?:sec(?:ond)?|minute|moment)|hold on|hang on|never ?mind"
+    r"|i(?:'ll| will) do it(?: myself)?|let me do it|i got it"
     r"|(?:don't|do not) (?:continue|proceed|click|type|move|post|send|keep (?:clicking|typing|scrolling|posting|sending)"
     r"|(?:click|touch|do|execute|post|send) (?:it|that|anything)))"
     r"(?: (?:now|right now|immediately|please|anymore)){0,2}"
 )
 _DEFER = {"停", "暂停", "停止", "取消", "中止", "终止", "我操", "算了", "等会", "等会儿",
+          "我来", "我来吧",
           "stop", "pause", "wait", "cancel", "halt", "abort"}
 _REPEAT_STOP = re.compile(r"停{2,}|(?:停止){2,}(?:操作|任务)?|(?:别动){2,}|stop(?: stop)+")
 _MENTION = re.compile(r"^(?:这个(?:词|字|按钮)|是什么|什么意思|怎么|为什么|如何|在哪|what does|what is|how do)")

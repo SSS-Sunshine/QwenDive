@@ -37,11 +37,12 @@ _MENTION = re.compile(
     r"(?:什么意思|是什么意思|这个词怎么(?:读|说|写)|这句话怎么(?:读|说|翻译)|为何失败|是怎么回事|为什么会这样)[？?。！!]*$"
 )
 _CORRECT = re.compile(
-    r"^(?:(?:你|你又|刚才|刚刚|又|还是|这次|一直|都|操作|根本|已经|我说的)[，,\s]*){0,6}"
+    r"^(?:(?:你|你又|现在|正在|刚才|刚刚|又|还是|这次|一直|都|操作|根本|已经|我说的)[，,\s]*){0,6}"
     r"(?:错了|不对|不是[这那]|我说的是|我指的是|应该(?:点|选|按|输)|"
     r"我没(?:有)?让你|谁让你|不是让你|我让你|我是说(?:让你|你)|我是让你|"
+    r"(?:画|写|打|点|选|开|发|找|搜)的?都是错的|"
     r"(?:顺序|方向|位置|对象|目标|内容|左右|上下|弄|搞|拖|选|放)(?:弄|搞)?(?:反|错|颠倒)了|"
-    r"(?:不是|不要|别|不要再|不用)[^，,。；;！？\n]{1,32}[，,。；;]\s*(?:而?是|应该|改|换|要|请|选|点|用|我没)|"
+    r"(?:不是|不要|别|不要再|不用)[^，,。；;！？\n]{1,32}[，,。；;]\s*(?:而?是|应该|直接|改|换|要|请|选|点|用|我没)|"
     r"(?:打开|输入|选择|点击|[按点输选搜找开做答])(?:错|偏|歪)(?:了|啦|对象|位置|地方)?|"
     r"没(?:打开|输入|选择|点击|[按点输选搜找开做答])(?:对|中|到)|"
     r"换成|改成|换一个|换旁边|换到|重新来|重来|(?:点|在|选)?[左右上下](?:边|面)(?:那|这)?|"
@@ -50,8 +51,8 @@ _CORRECT = re.compile(
 # Two-clause repairs can refer to an arbitrary attribute. Require both a
 # negative assessment and an explicit replacement, outside literal content.
 _REPAIR = re.compile(
-    r"^(?:不是|别选|不要|[^，。；！？\n]{0,32}(?:错了|偏了|不对|反了))[^，。；！？\n]{0,30}"
-    r"[，,。；;]\s*(?:我(?:说|指|想要)的是|应该|而?是|改(?:成|为|选)|换|往|向|请|用)"
+    r"^(?:不是|别选|不要|不用|[^，。；！？\n]{0,32}(?:错了|偏了|不对|反了))[^，。；！？\n]{0,30}"
+    r"[，,。；;]\s*(?:我(?:说|指|想要)的是|应该|而?是|直接|改(?:成|为|选)|换|往|向|请|用)"
     r"|^[^，,。；;！？\n]{2,18}[，,]\s*(?:不用|不要|别)[^，,。；;！？\n]{1,12}"
     r"|(?:你)?不要(?:再)?(?:下载|打开|安装|点|点击|选|加注|发送|删|删除|关闭|搜索)[^，,。；;！？\n]{1,20}[，,。]\s*(?:我没|我没有|不是)"
 )
@@ -76,23 +77,54 @@ class Request:
     current_view: bool = False
 
 
+_SPEECH_FRAME_PREFIX = re.compile(
+    r"^(?:(?:我(?:说|找|指|要|想|让)?的是|我的意思是|我是说|我是让|而?是|直接|说)(?:让你?|你)?[\s，,：:]*)+",
+    re.I,
+)
+_REJECTION_LEAD_RE = re.compile(
+    r"^(?:(?:呃|额|嗯|哎|喂|你|刚才|刚刚)[，,\s]*)*"
+    r"(?:(?:[这那][个里边]?[^，,。！？?]{0,8})?(?:不对|错了)|不用|不要|别|不是|为什么你|你怎么|谁让你|我没(?:有)?让你)",
+    re.I,
+)
+
+
 def _has_trailing_imperative(body: str) -> bool:
-    """True when a compound sentence starts with a question/complaint but ends with an explicit action clause."""
-    sub_clauses = [c.strip() for c in re.split(r"[？?。！!；;]+", body) if c.strip()]
+    """True when a compound sentence starts with a question/complaint/rejection but ends with an explicit action clause."""
+    sub_clauses = [c.strip() for c in re.split(r"[？?。！!；;，,]+", body) if c.strip()]
     if len(sub_clauses) < 2:
         return False
     for tail_c in sub_clauses[1:]:
         tail_clean = tail_c
-        for _ in range(6):
+        for _ in range(8):
             pm = _PREFIX.match(tail_clean)
-            if not pm:
-                break
-            tail_clean = tail_clean[pm.end():]
+            if pm:
+                tail_clean = tail_clean[pm.end():]
+                continue
+            sm = _SPEECH_FRAME_PREFIX.match(tail_clean)
+            if sm:
+                tail_clean = tail_clean[sm.end():]
+                continue
+            break
         if tail_clean and not _MENTION.search(tail_clean) and (
             _CONTROL.match(tail_clean) or _LITERAL.match(tail_clean) or _WEB.match(tail_clean)
         ):
             return True
     return False
+
+
+def is_replacement_directive(text: str) -> bool:
+    """True when the user rejects the active wrong action AND issues an explicit replacement command.
+
+    Examples (zero app-specific patterns):
+      - "不用画了，直接关闭"
+      - "不是打开文件，是把窗口拖过来"
+      - "为什么你去找文件了呢？我是说打开那个软件"
+      - "这个不对，关闭"
+    """
+    body = (text or "").strip(" \t，,。！？?!")
+    if not body or not _REJECTION_LEAD_RE.match(body):
+        return False
+    return _has_trailing_imperative(body)
 
 
 def parse_request(text: str) -> Request:
