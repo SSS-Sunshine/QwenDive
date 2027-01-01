@@ -73,8 +73,10 @@ class Gestures:
         self.deadline: float | None = None
 
     def check_batch(self) -> None:
-        if self.abort.is_set() or self.corner():
+        if self.abort.is_set():
             raise RuntimeError("已急停")
+        if self.corner():
+            raise RuntimeError("已急停 (鼠标正停留在屏幕左上角急停区，请将鼠标移离左上角即可恢复)")
         if self.batch_deadline is not None and time.monotonic() >= self.batch_deadline:
             raise TimeoutError("输入批次超时")
 

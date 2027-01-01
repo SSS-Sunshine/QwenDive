@@ -90,7 +90,7 @@ class TestV070ClassLevelFixes(unittest.TestCase):
     # 5. Gateway version & LockScreen ambient chatter guard presence
     def test_gateway_version_and_lockscreen_guard(self) -> None:
         src = (ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertRegex(src, r'"version":\s*"5\.7\.\d+"')
+        self.assertRegex(src, r'"version":\s*"5\.(?:7\.\d+|[89]\.\d+)"')
         self.assertIn("lockapp|logonui", src)
         self.assertIn("effective_verify_goal", src)
         self.assertIn("INVALID_ACTION_DROPPED", src)

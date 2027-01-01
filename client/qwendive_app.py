@@ -791,9 +791,18 @@ def get_window_context(include_uia: bool = False) -> dict[str, Any]:
     except Exception:
         pass
     cx, cy = get_cursor_pos()
+    mon_count = 1
+    try:
+        mc = int(user32.GetSystemMetrics(80))  # SM_CMONITORS
+        if mc >= 1:
+            mon_count = mc
+    except Exception:
+        mon_count = 1
     ctx: dict[str, Any] = {
         "screen_w": sw,
         "screen_h": sh,
+        "monitor_count": mon_count,
+        "capture_monitor": 1,
         "foreground_title": fg_title,
         "foreground_id": str(fg_hwnd),
         "client_is_admin": is_client_admin(),
@@ -1153,7 +1162,7 @@ def _execute(
     launch_hwnd = None
     artifact_check_result: dict[str, Any] | None = None
     readonly_check_only = bool(actions) and all(
-        str(a.get("act", "")).lower() == "system_op" and str(a.get("op", "")).lower() == "check_file"
+        str(a.get("act", "")).lower() == "system_op" and str(a.get("op", "")).lower() in ("check_file", "volume_get")
         for a in actions
     )
     if not readonly_check_only and any(
@@ -1343,19 +1352,29 @@ def _execute(
                 if not query_txt:
                     raise ValueError("click_text 缺少目标文字")
                 occ = max(1, int(a.get("occurrence", 1) or 1))
+                # Support slash/pipe composite button labels (e.g. "过牌/弃牌", "OK / Confirm"):
+                # try full string first, then each distinct token cleanly.
+                query_variants = [query_txt]
+                if "/" in query_txt or "|" in query_txt:
+                    for part in re.split(r"[/|｜]+", query_txt):
+                        p_clean = part.strip()
+                        if p_clean and p_clean not in query_variants:
+                            query_variants.append(p_clean)
                 hit_xy: tuple[int, int] | None = None
                 hit_src = "ocr"
                 # Fast path: check foreground UIA controls first (with accelerator normalization e.g. 保存(S) <-> 保存)
                 try:
                     uia_now = extract_foreground_uia(max_elements=80, time_budget_ms=130.0)
-                    uia_matches = match_uia_by_text(uia_now, query_txt)
-                    if uia_matches:
-                        chosen = uia_matches[min(len(uia_matches) - 1, occ - 1)]
-                        hit_xy = (
-                            min(sw - 1, round(int(chosen["x"]) * sw / 1000)),
-                            min(sh - 1, round(int(chosen["y"]) * sh / 1000)),
-                        )
-                        hit_src = f"uia:{str(chosen.get('n') or '')[:16]}"
+                    for qv in query_variants:
+                        uia_matches = match_uia_by_text(uia_now, qv)
+                        if uia_matches:
+                            chosen = uia_matches[min(len(uia_matches) - 1, occ - 1)]
+                            hit_xy = (
+                                min(sw - 1, round(int(chosen["x"]) * sw / 1000)),
+                                min(sh - 1, round(int(chosen["y"]) * sh / 1000)),
+                            )
+                            hit_src = f"uia:{str(chosen.get('n') or '')[:16]}"
+                            break
                 except Exception:
                     pass
                 # Universal visual path: native Windows WinRT OCR word-span center
@@ -1386,11 +1405,15 @@ def _execute(
                             return WIN_OCR.find_text(screen_im, q_str, occurrence=occ, max_age_s=0.35, fg_rect=fg_rect, hint_xy=hint_xy)
                         except TypeError:
                             return WIN_OCR.find_text(screen_im, q_str, occurrence=occ, max_age_s=0.35)
-                    found = _ocr_find(query_txt)
-                    if found is None:
-                        stripped_q = normalize_control_text(query_txt)
-                        if stripped_q and stripped_q != query_txt.strip().lower():
-                            found = _ocr_find(stripped_q)
+                    found = None
+                    for qv in query_variants:
+                        found = _ocr_find(qv)
+                        if found is None:
+                            stripped_q = normalize_control_text(qv)
+                            if stripped_q and stripped_q != qv.strip().lower():
+                                found = _ocr_find(stripped_q)
+                        if found is not None:
+                            break
                     if found is not None:
                         hit_xy = (found[0], found[1])
                         hit_src = f"ocr:{found[2][:16]}"
@@ -3455,7 +3478,7 @@ class QwenDiveWorker(QtCore.QObject):
                     if rms > utt_rms_peak[0]:
                         utt_rms_peak[0] = rms
                     speech_frames[0] += 1
-                    active_until[0] = now + 0.28
+                    active_until[0] = now + 0.48
                     utt_chunks.append(f32.copy())
                     if (speech_frames[0] >= 12 and (now - last_partial_t[0]) >= 0.35
                             and _dispatch_partial(list(utt_chunks), epoch)):
@@ -3869,9 +3892,14 @@ class QwenDiveWorker(QtCore.QObject):
                                     )
                                     if not self.is_active or sock is not self._main_ws:
                                         return
-                                    self.feedback.batch(actions, res)
-                                    if res.get("launch_status") in {"ambiguous", "not_found"}:
+                                    is_spec_local = bool(msg.get("speculative"))
+                                    if not is_spec_local:
+                                        self.feedback.batch(actions, res)
+                                    if res.get("launch_status") in {"ambiguous", "not_found"} and not is_spec_local:
                                         self.sig_callout.emit(500, 250, "本机应用", res["error"], False, 12000, "local-app", False, None)
+                                    if not res.get("ok") and "左上角急停区" in str(res.get("error") or ""):
+                                        self.sig_caption.emit("⚠️ 鼠标在左上角急停区，移开即可恢复")
+                                        self.sig_log.emit(f"⚠️ {res.get('error')}")
                                     # Persist trace to local SQLite episodic memory
                                     try:
                                         fg = (res.get("win_ctx") or {}).get("foreground_title", "")

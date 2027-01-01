@@ -118,7 +118,7 @@ _QUALIFIER = re.compile(
     rf"(?:{_LOCATION}的?|(?:已经|已|正在)?(?:安装|装|启动|打开|运行)(?:好|了|着)?的|我(?:自己)?登录的|"
     r"(?:哎|呃|诶|嗯|啊|额)+[，,\s]*|一个|一款|个(?!人|性)|[这那][个款])\s*"
 )
-_COURTESY = re.compile(r"(?:吧|啊|呀|好吗|行吗|可以吗|谢谢你?|麻烦你了)\??$")
+_COURTESY = re.compile(r"(?:给我看|我看|看看|吧|啊|呀|哦|好吗|行吗|可以吗|谢谢你?|麻烦你了)\??$")
 _REQUEST_END = re.compile(r"(?:吗\??|\?)$")
 _APP_KIND = r"(?:应用(?:程序)?|软件|程序|客户端|app)"
 _QUOTES = {'"': '"', '“': '”', '「': '」', '《': '》'}
@@ -152,9 +152,11 @@ _NOT_APP = re.compile(
     r"(?:^|我的|新的?|的|一[个份张段]|开始)?(?:文档|文件|表格|工作表|幻灯片|演示文稿|文本文档|笔记文件|表单|"
     r"密码|账号|账户|邮箱|验证码|聊天|消息|日程|备注|"
     r"视频|页面|图片|标签|窗口|附件|项目|报告|"
-    r"按钮|搜索框|菜单栏?|任务栏|工具栏|状态栏|托盘|图标|选项|开关|目录|结果|文章|评论|记录)$|"
+    r"按钮|搜索框|菜单栏?|任务栏|工具栏|状态栏|托盘|图标|选项|开关|目录|结果|文章|评论|记录|"
+    r"频道|节目|栏目|直播|回复|播报|模式|权限|画面|界面|弹窗|对话框)$|"
     r"(?:配置文件|设置文件|日志文件|工作空间|项目目录|目录夹)$|"
-    r"^(?:声音|音量|音频|语音播报|语言播报|麦克风)$|"
+    r"^(?:声音|音量|音频|语音播报|语言播报|麦克风|语音|回复)$|"
+    r"(?<!我)的|"
     r"这(?:句|段|个词|几个字)|\b(?:website|webpage|url|link|first|second|current page|this page|start menu|taskbar)\b", re.I,
 )
 _UNSAFE = re.compile(
@@ -226,7 +228,8 @@ def parse_launch_goal(text: str) -> tuple[str, str]:
         return "", ""
 
     app = _label(app, polite)
-    if (not is_app_name(app) or _NOT_APP.search(app) or _CANCEL.match(app)
+    cjk_count = sum(1 for ch in app if "\u4e00" <= ch <= "\u9fff")
+    if (not is_app_name(app) or cjk_count > 8 or _NOT_APP.search(app) or _CANCEL.match(app)
             or _QUESTION.search(app) or _OPEN.match(app)):
         return "", ""
     # Keep search terms and typed text literal, including trailing polite words.

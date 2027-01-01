@@ -82,7 +82,7 @@ BROWSER_OPS = {
 }
 SYSTEM_OPS = {
     "settings", "clipboard_copy", "clipboard_paste", "clipboard_set", "clipboard_read",
-    "explorer_path", "check_file", "volume_up", "volume_down", "volume_set", "volume_mute", "media_play_pause",
+    "explorer_path", "check_file", "volume_get", "volume_up", "volume_down", "volume_set", "volume_mute", "media_play_pause",
 }
 
 _FILE_DIALOG_TITLE_RE = re.compile(r"另存为|save\s*as|打开|open|导出|export|浏览|browse|选择文件", re.I)
@@ -752,6 +752,9 @@ def execute_system_op(
         txt = _get_clipboard_text(600)
         return True, f"system:clipboard_read({len(txt)} chars)", f"剪贴板内容: {txt or '(空)'}"
 
+    if op_k == "volume_get":
+        return get_master_volume_state()
+
     if op_k == "volume_set":
         pct = parse_volume_percent(value)
         if pct is None:
@@ -904,3 +907,118 @@ def set_master_volume_percent(pct: int) -> tuple[bool, str]:
                     pass
     except Exception as exc:
         return False, f"设置 Windows 音量异常: {exc}"
+
+
+def get_master_volume_state() -> tuple[bool, str, str]:
+    """Read current OS master output volume (%) and mute state without clicking any GUI tray icon."""
+    if sys.platform == "darwin":
+        try:
+            r = subprocess.run(
+                ["osascript", "-e", "output volume of (get volume settings) & \",\" & output muted of (get volume settings)"],
+                capture_output=True, text=True, check=True, timeout=3,
+            )
+            parts = [p.strip() for p in (r.stdout or "").split(",")]
+            pct = max(0, min(100, int(parts[0]))) if parts and parts[0].isdigit() else 0
+            muted = len(parts) > 1 and parts[1].lower() == "true"
+            note = f"当前系统音量 {pct}%（{'已静音' if muted else '未静音'}）"
+            return True, f"system:volume_get({pct}%, muted={muted})", note
+        except Exception as exc:
+            return False, f"读取 macOS 音量失败: {exc}", ""
+    if sys.platform != "win32":
+        import shutil
+
+        wpctl = shutil.which("wpctl")
+        pactl = shutil.which("pactl")
+        try:
+            if wpctl:
+                r = subprocess.run([wpctl, "get-volume", "@DEFAULT_AUDIO_SINK@"], capture_output=True, text=True, check=True, timeout=3)
+                m = re.search(r"([0-9]+(?:\.[0-9]+)?)", r.stdout or "")
+                pct = max(0, min(100, int(round(float(m.group(1)) * 100)))) if m else 0
+                muted = "MUTED" in (r.stdout or "").upper()
+                return True, f"system:volume_get({pct}%, muted={muted})", f"当前系统音量 {pct}%（{'已静音' if muted else '未静音'}）"
+            if pactl:
+                r = subprocess.run([pactl, "get-sink-volume", "@DEFAULT_SINK@"], capture_output=True, text=True, check=True, timeout=3)
+                m = re.search(r"(\d+)%", r.stdout or "")
+                pct = max(0, min(100, int(m.group(1)))) if m else 0
+                return True, f"system:volume_get({pct}%)", f"当前系统音量 {pct}%"
+            return False, "当前 Linux 环境未找到 wpctl / pactl", ""
+        except Exception as exc:
+            return False, f"读取 Linux 音量失败: {exc}", ""
+
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+        ole32 = ctypes.windll.ole32
+        ole32.CLSIDFromString.argtypes = [wt.LPCWSTR, ctypes.POINTER(_GUID)]
+        ole32.CLSIDFromString.restype = ctypes.c_long
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wt.DWORD]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoCreateInstance.argtypes = [
+            ctypes.POINTER(_GUID), ctypes.c_void_p, wt.DWORD, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
+        ]
+        ole32.CoCreateInstance.restype = ctypes.c_long
+
+        def _guid(s: str) -> _GUID:
+            g = _GUID()
+            if ole32.CLSIDFromString(s, ctypes.byref(g)) != 0:
+                raise OSError(f"CLSIDFromString failed: {s}")
+            return g
+
+        def _vtbl(obj_ptr: ctypes.c_void_p, idx: int, restype: Any, *argtypes: Any):
+            vtbl = ctypes.cast(obj_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+            return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vtbl[idx])
+
+        clsid_enum = _guid("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
+        iid_enum = _guid("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        iid_vol = _guid("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+
+        hr_init = ole32.CoInitializeEx(None, 0x2)
+        enum_ptr = ctypes.c_void_p()
+        dev_ptr = ctypes.c_void_p()
+        vol_ptr = ctypes.c_void_p()
+        try:
+            hr = ole32.CoCreateInstance(ctypes.byref(clsid_enum), None, 23, ctypes.byref(iid_enum), ctypes.byref(enum_ptr))
+            if hr != 0 or not enum_ptr.value:
+                return False, f"初始化音频设备枚举器失败 (0x{hr & 0xFFFFFFFF:08X})", ""
+            hr = _vtbl(enum_ptr, 4, ctypes.c_long, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_void_p))(
+                enum_ptr, 0, 1, ctypes.byref(dev_ptr)
+            )
+            if hr != 0 or not dev_ptr.value:
+                return False, f"未找到默认音频输出设备 (0x{hr & 0xFFFFFFFF:08X})", ""
+            hr = _vtbl(dev_ptr, 3, ctypes.c_long, ctypes.POINTER(_GUID), wt.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+                dev_ptr, ctypes.byref(iid_vol), 23, None, ctypes.byref(vol_ptr)
+            )
+            if hr != 0 or not vol_ptr.value:
+                return False, f"激活音频端点音量控制失败 (0x{hr & 0xFFFFFFFF:08X})", ""
+            cur_scalar = ctypes.c_float(0.0)
+            hr = _vtbl(vol_ptr, 9, ctypes.c_long, ctypes.POINTER(ctypes.c_float))(vol_ptr, ctypes.byref(cur_scalar))
+            if hr != 0:
+                return False, f"读取主音量失败 (0x{hr & 0xFFFFFFFF:08X})", ""
+            pct = max(0, min(100, int(round(float(cur_scalar.value) * 100.0))))
+            muted = False
+            try:
+                m_val = wt.BOOL(0)
+                if _vtbl(vol_ptr, 15, ctypes.c_long, ctypes.POINTER(wt.BOOL))(vol_ptr, ctypes.byref(m_val)) == 0:
+                    muted = bool(m_val.value)
+            except Exception:
+                pass
+            note = f"当前系统音量 {pct}%（{'已静音' if muted else '未静音'}）"
+            return True, f"system:volume_get({pct}%, muted={muted})", note
+        finally:
+            for ptr in (vol_ptr, dev_ptr, enum_ptr):
+                if ptr.value:
+                    try:
+                        _vtbl(ptr, 2, wt.ULONG)(ptr)
+                    except Exception:
+                        pass
+            if hr_init in (0, 1):
+                try:
+                    ole32.CoUninitialize()
+                except Exception:
+                    pass
+    except Exception as exc:
+        return False, f"读取 Windows 音量异常: {exc}", ""

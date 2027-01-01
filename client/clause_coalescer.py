@@ -26,10 +26,10 @@ else:
     except ImportError:
         from stop_intent import is_stop_intent
 
-DEFAULT_COALESCE_MS = 850
+DEFAULT_COALESCE_MS = 1100
 MAX_COALESCE_MS = 2500
-MAX_SPEECH_EXTENDED_HOLD_S = 6.0
-MAX_COALESCE_MERGES = 2
+MAX_SPEECH_EXTENDED_HOLD_S = 8.0
+MAX_COALESCE_MERGES = 4
 
 
 def resolve_coalesce_ms(raw: str | int | None = None, default: int = DEFAULT_COALESCE_MS) -> int:
@@ -67,12 +67,17 @@ _OPEN_PUNCT_RE = re.compile(r"[，,、：:…]+$")
 
 # Trailing Chinese discourse linkers, conjunctions, or hesitation fillers
 _ZH_TRAILING_LINKER_RE = re.compile(
-    r"(?:然后|并且|而且|但是|不过|或者|以及|还有|接着|接下来|顺便|比如|比如说|就是说|就是|呃|额|嗯)$"
+    r"(?:然后|并且|而且|但是|不过|或者|以及|还有|接着|接下来|顺便|比如|比如说|就是说|就是|同时|的同时|呃|额|嗯)$"
+)
+
+# Subordinated temporal / conditional clauses that grammatically require a main clause to follow
+_ZH_TRAILING_SUBORD_RE = re.compile(
+    r"(?:之后|以后|的时候|时候|的话)$"
 )
 
 # Bare polite/request opener with no action verb or object yet
 _ZH_BARE_FRAME_RE = re.compile(
-    r"^(?:(?:喂|那个|这个|先|再|请|请你|帮我|给我|麻烦|麻烦你|替我|我想|我要|你可以|能不能|能否|可不可以|帮他|帮她)[\s，,]*)+$"
+    r"^(?:(?:喂|那个|这个|先|再|请|请你|帮我|给我|麻烦|麻烦你|替我|我想|我要|我希望你?|我需要你?|你可以|能不能|能否|可不可以|帮他|帮她)[\s，,]*)+$"
 )
 
 # Dangling Chinese coverb / preposition at the very end
@@ -87,21 +92,34 @@ _ZH_PREDICATE_VERB_RE = re.compile(
 )
 
 # Unresolved coverb/locative frame with NO verb predicate yet:
-#   - "在这个目录里面" (locative phrase, no verb)
-#   - "把这个文档" (把 + NP, no verb)
-#   - "给产品经理" (给 + recipient, no verb)
+#   - "在这个目录里面" / "我现在需要你在最小的代码范围内" (locative phrase, no action verb)
+#   - "把这个文档" / "我希望你把..." (把 + NP, no action verb)
+#   - "给产品经理" (给 + recipient, no action verb)
+_ZH_OPT_LEAD = r"(?:(?:我(?:现在)?(?:需要|希望|想要|想让|要)你|请|请你|帮我|给我|麻烦你?|先|再|然后|现在|接着)[\s，,]*)*"
 _ZH_OPEN_LOCATIVE_RE = re.compile(
-    r"^(?:(?:请|请你|帮我|给我|麻烦你?|先|再|然后|现在|接着)[\s，,]*)*"
-    r"在[^，,。！？?!]{1,18}(?:里|里面|内|中|上|下|边|旁边|这边|那边|这里|那里)$"
+    rf"^{_ZH_OPT_LEAD}在[^，,。！？?!]{{1,20}}(?:里|里面|内|中|上|下|边|旁边|这边|那边|这里|那里)$"
 )
 _ZH_OPEN_BA_RE = re.compile(
-    r"^(?:(?:请|请你|帮我|给我|麻烦你?|先|再|然后|现在|接着)[\s，,]*)*"
-    r"(?:把|将)[^，,。！？?!]{1,16}$"
+    rf"^{_ZH_OPT_LEAD}(?:把|将)[^，,。！？?!]{{1,16}}$"
 )
 _ZH_OPEN_RECIPIENT_RE = re.compile(
-    r"^(?:(?:请|请你|帮我|给我|麻烦你?|先|再|然后|现在|接着)[\s，,]*)*"
-    r"(?:给|跟)[^，,。！？?!]{1,10}$"
+    rf"^{_ZH_OPT_LEAD}(?:给|跟)[^，,。！？?!]{{1,10}}$"
 )
+# Action verb + bare locative without object (e.g. "打开桌面上", "看屏幕上"; keeps "打开桌面" at 0 ms)
+_ZH_OPEN_LOC_VERB_RE = re.compile(
+    r"(?:打开|点击|点|找|看|关闭|关掉)(?:一下)?(?:当前|现在)?(?:桌面|屏幕|网页|页面|窗口|浏览器|文件夹|任务栏)(?:上|上面|里|里面|中)$"
+)
+# Dangling naming / copula / temporal-object-less verb (e.g. "然后要指定一本叫", "大概是在", "找一找上周")
+_ZH_OPEN_NAMING_COPULA_RE = re.compile(
+    r"(?:(?:叫做?|称为|名叫|大概是在|大约是在|应该是在|就是说|比如说我是|我是|是在)$"
+    r"|(?:找(?:一找|一下)?|搜(?:一搜|一下)?|查(?:一查|一下)?|看(?:一看|一下)?)(?:上周|本周|下周|昨天|今天|明天|最近|刚才|刚刚)$)"
+)
+# Standalone adjectives / colors / confirmations ending in 的 that ARE complete (must remain 0 ms)
+_ZH_COMPLETE_DE_TAIL_RE = re.compile(
+    r"(?:好的|是的|对的|真的|假的|可以的|行的|没问题的|一样的|差不多的|新的|旧的|大的|小的|高的|低的|"
+    r"长的|短的|快的|慢的|多的|少的|色的|[红蓝绿黑白黄紫橙灰粉棕金银]的|来的|去的|了的|做的|写的|说的|给的)$"
+)
+_ZH_COMPLETE_DE_LEAD_RE = re.compile(r"^(?:请|请你|帮我|给我)?(?:点|点击|选|选中|用|换|改|买|看|画|要|留|删|关闭|关掉|打开)")
 
 # Transitive verb + optional aspect + open indefinite numeral-classifier WITHOUT a head noun:
 #   e.g. "帮我写一个", "给他发一条", "新建一份", "画一张", "找一篇"
@@ -187,12 +205,12 @@ def is_incomplete_clause(text: str) -> bool:
     if norm_low in _COMPLETE_STANDALONE:
         return False
 
-    # 1. Trailing hesitation / coordinating conjunction / bare polite opener
-    if _ZH_TRAILING_LINKER_RE.search(body) or _ZH_BARE_FRAME_RE.match(body):
+    # 1. Trailing hesitation / coordinating conjunction / subordinated clause / bare polite opener
+    if _ZH_TRAILING_LINKER_RE.search(body) or _ZH_TRAILING_SUBORD_RE.search(body) or _ZH_BARE_FRAME_RE.match(body):
         return True
 
     # 2. Dangling coverb/preposition or unresolved prepositional/把/给 frame without a verb
-    if _ZH_DANGLING_COVERB_RE.search(body):
+    if _ZH_DANGLING_COVERB_RE.search(body) or _ZH_OPEN_LOC_VERB_RE.search(body) or _ZH_OPEN_NAMING_COPULA_RE.search(body):
         return True
     if not _ZH_PREDICATE_VERB_RE.search(body):
         if (
@@ -202,6 +220,17 @@ def is_incomplete_clause(text: str) -> bool:
             or _ZH_OPEN_LOC_ATTR_RE.search(body)
         ):
             return True
+
+    # 2.5 General dangling Chinese attributive modifier (`...的` / `...出的那个`) awaiting its head noun
+    if body.endswith(("的那个", "的这个")) and not _ZH_COMPLETE_DE_LEAD_RE.match(body):
+        return True
+    if (
+        body.endswith("的")
+        and 3 <= len(body) <= 14
+        and not _ZH_COMPLETE_DE_TAIL_RE.search(body)
+        and not _ZH_COMPLETE_DE_LEAD_RE.match(body)
+    ):
+        return True
 
     # 3. Open indefinite numeral-classifier / strictly transitive verb / quotative introducer / dangling attributive
     if (

@@ -156,9 +156,9 @@ class SpeechStopTests(unittest.TestCase):
                 feed(4000, 6)
                 w.trigger_stop()
                 feed(4000, 10)
-                feed(0, 12)
+                feed(0, 18)
                 feed(2000, 5)
-                feed(0, 12)
+                feed(0, 18)
                 w._stop_all = True
 
             def __exit__(self, *args):

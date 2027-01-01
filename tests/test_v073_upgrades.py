@@ -148,9 +148,9 @@ class SettingsUiAndAndroidWiringTests(unittest.TestCase):
         self.assertNotIn("_toggle_dev_media", app_src)
 
     def test_version_and_android_anr_protections_present(self):
-        self.assertRegex(APP_VERSION, r"^0\.7\.[3-9]\d*$")
+        self.assertRegex(APP_VERSION, r"^0\.(?:7\.[3-9]\d*|[89]\.\d+)$")
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertRegex(gw_src, r'"version": "5\.7\.[3-9]\d*"')
+        self.assertRegex(gw_src, r'"version": "5\.(?:7\.[3-9]\d*|[89]\.\d+)"')
         vc_src = (REPO_ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "qwendive" / "mobile" / "VoiceController.kt").read_text(encoding="utf-8")
         # VoiceController is ANR-proof via off-UI AudioRecord capture daemon (or legacy SpeechRecognizer circuit breaker)
         self.assertTrue("AudioRecord" in vc_src or "MAX_CONSECUTIVE_ERRORS" in vc_src)

@@ -415,7 +415,7 @@ class AndroidUxAndVersionTests(unittest.TestCase):
 
         self.assertGreaterEqual(tuple(int(x) for x in APP_VERSION.split(".")[:3]), (0, 7, 7))
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertRegex(gw_src, r'"version": "5\.7\.[7-9]\d*"')
+        self.assertRegex(gw_src, r'"version": "5\.(?:7\.[7-9]\d*|[89]\.\d+)"')
 
 
 if __name__ == "__main__":

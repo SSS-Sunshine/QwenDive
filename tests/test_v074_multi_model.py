@@ -76,7 +76,7 @@ class MultiModelBackendTests(unittest.TestCase):
         self.assertIn("Qwen4-35B-A3B-FP8", PRESETS["remote_gpu"]["suggested_models"])
 
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertRegex(gw_src, r'"version":\s*"5\.7\.[4-9]\d*"')
+        self.assertRegex(gw_src, r'"version":\s*"5\.(?:7\.[4-9]\d*|[89]\.\d+)"')
         self.assertIn('"available_models"', gw_src)
         self.assertIn('"model_changed"', gw_src)
 

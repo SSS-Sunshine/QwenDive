@@ -62,7 +62,7 @@ class Cat2AndCat3ParsingTests(unittest.TestCase):
         self.assertIn("voice_reply_tts=off", gateway.SKYDIVE_SYSTEM_PARALLEL_QA)
         self.assertGreaterEqual(tuple(int(x) for x in APP_VERSION.split(".")[:3]), (0, 7, 6))
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertRegex(gw_src, r'"version": "5\.7\.[6-9]\d*"')
+        self.assertRegex(gw_src, r'"version": "5\.(?:7\.[6-9]\d*|[89]\.\d+)"')
 
 
 class Cat5AndCat6ClientTests(unittest.TestCase):

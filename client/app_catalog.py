@@ -318,6 +318,15 @@ class AppCatalog:
             exe_hits = {app.target.casefold(): app for app in apps if _exe_stem_key(app.target) == key}
             if len(exe_hits) == 1:
                 exact = exe_hits
+        if not exact:
+            # General category-suffix disambiguation (e.g. "画图工具" -> unique exact "画图",
+            # "浏览器客户端" -> unique exact base name) without overriding genuinely ambiguous siblings.
+            stripped_kind = re.sub(r"(?:工具|软件|应用(?:程序)?|程序|客户端|app)$", "", name.strip(), flags=re.I).strip()
+            sk = _key(stripped_kind)
+            if sk and sk != key and len(sk) >= 2:
+                kind_hits = {app.target.casefold(): app for app in apps if _key(app.name) == sk}
+                if len(kind_hits) == 1:
+                    exact = kind_hits
         if len(exact) > 1:
             return LaunchResult("ambiguous", name, (name,))
         if not exact:

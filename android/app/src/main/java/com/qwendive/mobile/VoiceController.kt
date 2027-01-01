@@ -389,11 +389,11 @@ class VoiceController(
         const val FRAME_SAMPLES = 512 // 32 ms @ 16 kHz
         const val PRE_ROLL_FRAMES = 10 // 320 ms pre-roll
         const val ONSET_CONFIRM_FRAMES = 2 // 64 ms speech onset confirmation
-        const val END_SILENCE_FRAMES = 18 // 576 ms trailing silence -> finalize utterance
-        const val MIN_VOICED_FRAMES = 5 // >= 160 ms real speech energy
+        const val END_SILENCE_FRAMES = 20 // 640 ms trailing silence -> avoid mid-sentence chopping
+        const val MIN_VOICED_FRAMES = 6 // >= 192 ms real speech energy (reject brief transient noise)
         const val MAX_SPEECH_FRAMES = 375 // 12 s max utterance cap
         const val MIN_UTTERANCE_BYTES = 2400 // >= 150 ms u-law @ 16 kHz
-        const val SPEECH_MIN_RMS = 0.016f
+        const val SPEECH_MIN_RMS = 0.022f
         const val TTS_ECHO_TAIL_COOLDOWN_MS = 450L
 
         private val STOP_SET = setOf(
