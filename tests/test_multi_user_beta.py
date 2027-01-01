@@ -104,12 +104,21 @@ class AccessControllerTests(unittest.TestCase):
                 {"code": "good-code", "user_id": "alice", "label": "alice", "enabled": True},
                 {"code": "bad-expiry", "user_id": "bob", "label": "bob", "expires_at": "next-week"},
                 {"code": "nan-expiry", "user_id": "nan", "label": "nan", "expires_at": float("nan")},
+                {"code": "bool-expiry", "user_id": "bf", "label": "bf", "expires_at": False},
+                {"code": "neg-expiry", "user_id": "neg", "label": "neg", "expires_at": -100},
+                {"code": "bool-limits", "user_id": "bl", "label": "bl", "rpm_limit": False, "daily_quota": False},
                 {"code": "revoked-code", "user_id": "carol", "label": "carol", "enabled": "false"},
             ]}), encoding="utf-8")
             ac = AccessController(master_token="", invite_file=inv_path)
             self.assertTrue(ac.authenticate("good-code").ok)
             self.assertFalse(ac.authenticate("bad-expiry").ok)
             self.assertFalse(ac.authenticate("nan-expiry").ok)
+            self.assertFalse(ac.authenticate("bool-expiry").ok)
+            self.assertFalse(ac.authenticate("neg-expiry").ok)
+            bool_lim = ac.authenticate("bool-limits")
+            self.assertTrue(bool_lim.ok)
+            self.assertEqual(bool_lim.principal.rpm_limit, 30)
+            self.assertEqual(bool_lim.principal.daily_quota, 300)
             revoked = ac.authenticate("revoked-code")
             self.assertFalse(revoked.ok)
             self.assertEqual(revoked.reason_code, "revoked")

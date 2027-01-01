@@ -58,7 +58,9 @@ def _parse_bool(value: Any, default: bool = True) -> bool:
 
 
 def _parse_float(value: Any, default: float) -> float | None:
-    """Finite float or None; NaN/Infinity must never mean "never expires"."""
+    """Finite float or None; bool/NaN/Infinity must never become 0 (unlimited / never expires)."""
+    if isinstance(value, bool):
+        return None
     if value is None or value == "":
         return default
     try:
@@ -150,10 +152,10 @@ class _InviteRecord:
         code = raw_code.strip() if isinstance(raw_code, str) else ""
         if not code:
             return None
-        # A damaged expiry must deny this invite, not crash the whole file
+        # A damaged or negative expiry must deny this invite, not crash the whole file
         # load and not fall back to 0 ("never expires").
         expires_at = _parse_float(d.get("expires_at"), 0.0)
-        if expires_at is None:
+        if expires_at is None or expires_at < 0.0:
             return None
         created_at = _parse_float(d.get("created_at"), 0.0)
         uid_raw = d.get("user_id") or d.get("label")
