@@ -24,8 +24,9 @@ android {
         applicationId = "com.qwendive.mobile"
         minSdk = 30
         targetSdk = 35
-        versionCode = ((project.findProperty("QWENDIVE_VERSION_CODE") as? String)?.toIntOrNull()) ?: 77
-        versionName = ((project.findProperty("QWENDIVE_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() }) ?: "0.7.7-android"
+        versionCode = ((project.findProperty("QWENDIVE_VERSION_CODE") as? String)?.toIntOrNull()) ?: 78
+        versionName = ((project.findProperty("QWENDIVE_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() }) ?: "0.7.8-android"
+        resourceConfigurations += listOf("en", "zh", "zh-rCN")
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedServer\"")
         buildConfigField("String", "DEFAULT_TOKEN", "\"$escapedToken\"")
     }
@@ -36,7 +37,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Enable R8 code + resource shrinking to slash DEX size (~11 MB -> ~2 MB) for much faster Android installation,
+            // while preserving the exact same signing key as earlier beta builds for seamless in-place updates.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -51,12 +56,36 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/*.version",
+                "META-INF/*.kotlin_module",
+                "META-INF/androidx.*",
+                "DebugProbesKt.bin",
+                "kotlin/**/*.kotlin_builtins",
+                "kotlin-tooling-metadata.json",
+                "assets/dexopt/**",
+            )
+        }
+    }
+}
+
+configurations.all {
+    // Exclude profileinstaller so Android 11+ skips synchronous install-time speed-profile dex2oat AOT compilation
+    exclude(group = "androidx.profileinstaller", module = "profileinstaller")
+}
+
+// Disable ART baseline profile packaging so the OS installer uses fast verify-only install (~1-2s)
+tasks.configureEach {
+    if (name.contains("ArtProfile", ignoreCase = true)) {
+        enabled = false
+    }
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.core:core:1.13.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 

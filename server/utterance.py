@@ -54,6 +54,8 @@ _REPAIR = re.compile(
 )
 _CONTROL = re.compile(
     r"^(?:打开|启动|关闭|关掉|点击|点|按|选择|选中|选第|双击|右键|拖|拖动|拉到|滑|滑动|滚|翻到|"
+    r"画(?:个|一|张|幅|出|线|圆|框|图|的)|涂(?:成|色|上)|绘制|擦除|清空|清理|勾选|取消勾选|折叠|展开|"
+    r"下载|克隆|拉取|解压|安装|配置|创建|生成|"
     r"开一把|开一局|玩一下|玩几关|打一把|出牌|结束回合|跳过回合|继续玩|"
     r"给[^，,。；;！？?!\n]{1,20}(?:发|说|回|点|转|留)|跟[^，,。；;！？?!\n]{1,16}(?:说|发)|告诉(?!我)[^，,。；;！？?!\n]{1,16}|"
     r"松开|快捷键|新建|删除|卸载|发送|提交|保存|切换|切到|最小化|最大化|执行|运行|重启|"
@@ -193,7 +195,7 @@ _SELF_CONT_OFF_RE = re.compile(
 )
 _SELF_TTS_ON_RE = re.compile(
     r"^(?:(?:好的?|那|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,4}"
-    r"(?:(?:打开|开启|恢复|启用|取消静音)(?:你的)?(?:语音播报|语音回复|语音朗读|声音播报|播报声音)|"
+    r"(?:(?:打开|开启|恢复|启用|取消静音)(?:你的)?(?:[语声][音言](?:播报|回复|朗读|播放|输出)|声音播报|播报声音)|"
     r"(?:打开|开启)你的声音|取消静音回复|(?:可以)?发出(?:声音|语音)|"
     r"(?:turn\s+on|enable|unmute)\s+(?:voice\s+reply|tts|speech\s+output))"
     r"(?:吧|了|啊|呀|一下|吗|please)?[？?。！!\s]*$",
@@ -201,8 +203,8 @@ _SELF_TTS_ON_RE = re.compile(
 )
 _SELF_TTS_OFF_RE = re.compile(
     r"^(?:(?:好的?|那|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,4}"
-    r"(?:(?:关闭|关掉|停止|取消)(?:你的)?(?:语音播报|语音回复|语音朗读|声音播报|播报声音)|"
-    r"(?:切回|切换(?:到|成)?|开启)?静音回复|(?:不要|别)(?:再)?(?:出声|说话|语音播报)了?|"
+    r"(?:(?:关闭|关掉|停止|取消)(?:你的)?(?:[语声][音言](?:播报|回复|朗读|播放|输出)|声音播报|播报声音)|"
+    r"(?:切回|切换(?:到|成)?|开启)?静音回复|(?:不要|别)(?:再)?(?:出声|说话|[语声][音言]播报)了?|"
     r"(?:turn\s+off|disable|mute)\s+(?:voice\s+reply|tts|speech\s+output))"
     r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
     re.I,
@@ -267,6 +269,27 @@ def parse_sideband_system_op(text: str) -> dict[str, str] | None:
     if _SIDEBAND_VOL_MUTE_RE.fullmatch(clean):
         return {"act": "system_op", "op": "volume_mute", "label": "切换系统静音"}
     return None
+
+
+def parse_self_control_intents(text: str) -> list[str]:
+    """Parse one or more direct assistant self-control directives (e.g. '同时开启语音播报和持续模式')."""
+    single = parse_self_control_intent(text)
+    if single:
+        return [single]
+    clean = (text or "").strip()
+    if not clean or len(clean) > 96 or _EXTERNAL_AUDIO_SCOPE_RE.search(clean):
+        return []
+    if re.search(r"同时(?:开启|打开)|都(?:开启|打开)|一起(?:开启|打开)|并(?:开启|打开)", clean):
+        found: list[str] = []
+        if re.search(r"[语声][音言](?:播报|回复|播放)|听语音", clean):
+            found.append("tts_on")
+        if re.search(r"持续模式|连续对话|持续对话", clean):
+            found.append("continuous_on")
+        if re.search(r"开麦|打开麦克风", clean):
+            found.append("unmute_mic")
+        if found:
+            return found
+    return []
 
 
 def parse_self_control_intent(text: str) -> str:

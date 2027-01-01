@@ -27,8 +27,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 
 /**
  * Foreground overlay service providing QwenDive's compact dark floating status pill and overlay canvas.
@@ -123,7 +121,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val ch = NotificationChannel(channelId, "QwenDive", NotificationManager.IMPORTANCE_LOW)
         nm.createNotificationChannel(ch)
-        val notif: Notification = NotificationCompat.Builder(this, channelId)
+        val notif: Notification = Notification.Builder(this, channelId)
             .setContentTitle("QwenDive")
             .setContentText("Listening")
             .setSmallIcon(R.drawable.ic_qwendive_orb)
@@ -131,7 +129,7 @@ class FloatingOrbService : Service(), GatewayEventSink {
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
             val fgsType = if (hasMic) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE

@@ -83,7 +83,7 @@ DIRECT_INTENT_HINTS = (
     "滑到", "滚动", "往上", "往下", "回到", "切换", "截图", "解释", "看看", "屏幕上", "圈出来", "后台",
     "已忽略", "为什么不", "不是这个", "开错了", "搜错了", "打错了", "点错了", "不对",
     "开启持续", "关闭持续", "退出持续", "持续模式", "休眠", "闭麦", "关麦", "开麦", "麦克风",
-    "语音播报", "语音回复", "发出声音", "发出语音", "静音回复", "系统声音", "系统音量", "调低", "调高",
+    "语音播报", "语言播报", "语音回复", "语言回复", "语音播放", "语言播放", "发出声音", "发出语音", "静音回复", "系统声音", "系统音量", "调低", "调高",
     "open", "launch", "search", "find", "click", "close", "minimize", "maximize", "refresh", "scroll", "type", "write", "send", "save",
 )
 
@@ -107,8 +107,8 @@ def adaptive_rms_floor(voiceprint_zone: str = "owner", *, has_direct_intent: boo
         return 0.005 if has_direct_intent else 0.008
     if zone == "short" and has_direct_intent:
         return 0.006
-    if zone in ("learning", "uncalibrated", "disabled") and has_direct_intent:
-        return 0.007
+    if zone in ("learning", "uncalibrated", "disabled"):
+        return 0.007 if has_direct_intent else 0.010
     return 0.020
 
 

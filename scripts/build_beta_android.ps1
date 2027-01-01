@@ -9,9 +9,12 @@ param(
     [Parameter(Mandatory = $false)]
     [string]$Token = "",
     [Parameter(Mandatory = $false)]
-    [string]$VersionName = "0.7.7-android",
+    [string]$VersionName = "0.7.8-android",
     [Parameter(Mandatory = $false)]
-    [int]$VersionCode = 77,
+    [int]$VersionCode = 78,
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("release", "debug")]
+    [string]$BuildType = "release",
     [Parameter(Mandatory = $false)]
     [string]$GradleBin = "",
     [Parameter(Mandatory = $false)]
@@ -39,21 +42,28 @@ if (-not $GradleBin) {
 $env:ANDROID_HOME = $AndroidSdk
 $env:ANDROID_SDK_ROOT = $AndroidSdk
 
+$AssembleTask = if ($BuildType -eq "release") { "assembleRelease" } else { "assembleDebug" }
 $argsList = @(
     "-p", $AndroidDir,
+    "--parallel",
+    "--max-workers=8",
     "-PQWENDIVE_DEFAULT_SERVER=$Server",
     "-PQWENDIVE_DEFAULT_TOKEN=$Token",
     "-PQWENDIVE_VERSION_NAME=$VersionName",
     "-PQWENDIVE_VERSION_CODE=$VersionCode",
     "testDebugUnitTest",
-    "assembleDebug"
+    $AssembleTask
 )
 
-Write-Host "[Android Beta Build] Running Gradle testDebugUnitTest + assembleDebug..."
+Write-Host "[Android Beta Build] Running Gradle testDebugUnitTest + $AssembleTask (8 workers)..."
 & $GradleBin @argsList
 if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
 
-$BuiltApk = Join-Path $AndroidDir "app\build\outputs\apk\debug\app-debug.apk"
+$BuiltApk = if ($BuildType -eq "release") {
+    Join-Path $AndroidDir "app\build\outputs\apk\release\app-release.apk"
+} else {
+    Join-Path $AndroidDir "app\build\outputs\apk\debug\app-debug.apk"
+}
 $CleanVer = $VersionName -replace "-android$", ""
 $OutName = "QwenDive-v$CleanVer.apk"
 $OutPath = Join-Path $DistDir $OutName

@@ -48,6 +48,7 @@ WEB_SEARCH_TEMPLATES: dict[str, tuple[str, str]] = {
 
 _SITE_PATTERN = "|".join(sorted((re.escape(k) for k in WEB_SEARCH_TEMPLATES), key=len, reverse=True))
 _POST_ACTION_RE = re.compile(r"(?:然后|接着|并且|并|再)?(?:点开|点进|播放|打开第|选第|看第|下载|点赞|评论|收藏)")
+_NEGATED_QUERY_RE = re.compile(r"^(?:不要用?|别用?|不用|不是|别在|不要在|换成?|改成?|而不是)")
 
 
 def resolve_web_site(name: str) -> str:
@@ -94,7 +95,7 @@ def resolve_web_search(text: str) -> tuple[str, str, str, bool] | None:
         return None
     has_followup = bool(_POST_ACTION_RE.search(raw_q))
     q = _POST_ACTION_RE.split(raw_q, maxsplit=1)[0].strip(" \t，,。；;“”\"'「」")
-    if not q:
+    if not q or _NEGATED_QUERY_RE.match(q):
         return None
     label, base = WEB_SEARCH_TEMPLATES[site_key]
     return label, q, base + urllib.parse.quote(q), has_followup
@@ -152,6 +153,8 @@ _NOT_APP = re.compile(
     r"密码|账号|账户|邮箱|验证码|聊天|消息|日程|备注|"
     r"视频|页面|图片|标签|窗口|附件|项目|报告|"
     r"按钮|搜索框|菜单栏?|任务栏|工具栏|状态栏|托盘|图标|选项|开关|目录|结果|文章|评论|记录)$|"
+    r"(?:配置文件|设置文件|日志文件|工作空间|项目目录|目录夹)$|"
+    r"^(?:声音|音量|音频|语音播报|语言播报|麦克风)$|"
     r"这(?:句|段|个词|几个字)|\b(?:website|webpage|url|link|first|second|current page|this page|start menu|taskbar)\b", re.I,
 )
 _UNSAFE = re.compile(

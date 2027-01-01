@@ -1,7 +1,9 @@
 package com.qwendive.mobile
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -16,6 +18,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.CheckBox
@@ -25,14 +29,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.widget.CompoundButtonCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,7 +50,7 @@ import java.io.File
  *   - Codex conversation stream + centered floating status pill + sticky bottom Composer Pill (#222225)
  *     with sleek custom-painted gradient vector CTA button (`CtaActionButton`).
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var updateLoopJob: Job? = null
@@ -117,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private var downloadPercent: Int = -1
     private var downloadFailed: Boolean = false
     private var pendingInstallAfterPerm: Boolean = false
+    private var installingApk: Boolean = false
 
     private val logListener: (String) -> Unit = {
         runOnUiThread {
@@ -127,12 +124,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
+        @Suppress("DEPRECATION")
+        window.setDecorFitsSystemWindows(false)
         buildUi()
+        window.insetsController?.setSystemBarsAppearance(
+            0,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+        )
         loadConfig()
         applyInitialSetupCollapse()
         applyLanguage()
@@ -148,11 +147,42 @@ class MainActivity : AppCompatActivity() {
         refreshPermissions()
         refreshWakeButton()
         val apk = downloadedApk
-        if (pendingInstallAfterPerm && apk != null && apk.isFile &&
-            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())
-        ) {
+        if (pendingInstallAfterPerm && apk != null && apk.isFile && AppUpdater.hasInstallPermission(this)) {
             pendingInstallAfterPerm = false
-            AppUpdater.launchApkInstaller(this, apk)
+            launchFastApkInstall(apk)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == AppUpdater.ACTION_INSTALL_COMMIT) {
+            installingApk = false
+            refreshUpdateBannerUi()
+            val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+            when (status) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    @Suppress("DEPRECATION")
+                    val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    if (confirm != null) {
+                        try {
+                            startActivity(confirm)
+                        } catch (_: Exception) {
+                            downloadedApk?.let { AppUpdater.launchLegacyApkInstaller(this, it) }
+                        }
+                    }
+                }
+                PackageInstaller.STATUS_SUCCESS -> {
+                    SessionLogBus.post("✅ Update installed")
+                }
+                PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                    SessionLogBus.post("Update installation canceled")
+                }
+                else -> {
+                    val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+                    SessionLogBus.post("⚠️ PackageInstaller status=$status $msg — falling back")
+                    downloadedApk?.let { AppUpdater.launchLegacyApkInstaller(this, it) }
+                }
+            }
         }
     }
 
@@ -417,12 +447,9 @@ class MainActivity : AppCompatActivity() {
             typeface = UiTokens.FONT_FAMILY
             setTextColor(Color.parseColor("#D4D4D8"))
             textSize = UiTokens.SIZE_UI
-            CompoundButtonCompat.setButtonTintList(
-                this,
-                ColorStateList(
-                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(Color.parseColor("#4F7CFF"), Color.parseColor("#71717A")),
-                ),
+            buttonTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.parseColor("#4F7CFF"), Color.parseColor("#71717A")),
             )
         }
         connCard.addView(chkTts)
@@ -493,7 +520,7 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 perms.add(Manifest.permission.POST_NOTIFICATIONS)
             }
-            ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
+            requestPermissions(perms.toTypedArray(), 101)
         }
         lblMic = t3; btnMicPerm = b3; permCard.addView(r3)
         setupPanel.addView(permCard, cardParams(topDp = 10))
@@ -584,17 +611,17 @@ class MainActivity : AppCompatActivity() {
         compOuter.addView(composer)
         root.addView(compOuter)
 
-        // Android 15/16 Edge-to-Edge WindowInsets: keep Top Bar clear of status bar & Composer clear of gesture bar + IME!
-        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        // Android 11-16 native Edge-to-Edge WindowInsets: keep Top Bar clear of status bar & Composer clear of gesture bar + IME!
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val sysBars = insets.getInsets(WindowInsets.Type.systemBars())
+            val ime = insets.getInsets(WindowInsets.Type.ime())
             topBar.setPadding(dp(14), sysBars.top + dp(10), dp(10), dp(10))
             compOuter.setPadding(dp(14), 0, dp(14), maxOf(sysBars.bottom, ime.bottom) + dp(12))
             insets
         }
 
         setContentView(root)
-        ViewCompat.requestApplyInsets(root)
+        root.requestApplyInsets()
     }
 
     // ---- Auto-Updater Polling & One-Tap Install ----
@@ -676,15 +703,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun launchFastApkInstall(apk: File) {
+        if (!AppUpdater.hasInstallPermission(this)) {
+            pendingInstallAfterPerm = true
+            AppUpdater.requestInstallPermission(this)
+            Toast.makeText(this, I18n.tr(this, "upd.perm_hint"), Toast.LENGTH_LONG).show()
+            return
+        }
+        if (installingApk) return
+        installingApk = true
+        refreshUpdateBannerUi()
+        uiScope.launch {
+            val committed = withContext(Dispatchers.IO) {
+                AppUpdater.commitPackageInstallerSession(this@MainActivity, apk)
+            }
+            if (!committed) {
+                installingApk = false
+                refreshUpdateBannerUi()
+                AppUpdater.launchLegacyApkInstaller(this@MainActivity, apk)
+            }
+        }
+    }
+
     private fun onUpdateActionClicked() {
         val info = latestUpdate ?: return
         val apk = downloadedApk
         if (apk != null && apk.isFile) {
-            val started = AppUpdater.launchApkInstaller(this, apk)
-            if (!started) {
-                pendingInstallAfterPerm = true
-                Toast.makeText(this, I18n.tr(this, "upd.perm_hint"), Toast.LENGTH_LONG).show()
-            }
+            launchFastApkInstall(apk)
             return
         }
         if (downloadJob?.isActive != true) {
@@ -704,6 +749,11 @@ class MainActivity : AppCompatActivity() {
         updateBanner.visibility = View.VISIBLE
         lblUpdateTitle.text = String.format(I18n.tr(this, "upd.found"), info.version)
         when {
+            installingApk -> {
+                lblUpdateSub.text = String.format(I18n.tr(this, "upd.ready"), info.version)
+                btnUpdateAction.text = "…"
+                btnUpdateAction.isEnabled = false
+            }
             downloadedApk?.isFile == true -> {
                 lblUpdateSub.text = String.format(I18n.tr(this, "upd.ready"), info.version)
                 btnUpdateAction.text = I18n.tr(this, "upd.btn_install")
@@ -922,7 +972,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshPermissions() {
         val a11yOk = QwenDiveAccessibilityService.isConnected
         val overlayOk = Settings.canDrawOverlays(this)
-        val micOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         btnA11y.text = if (a11yOk) "✅ ${I18n.tr(this, "perm.ok")}" else I18n.tr(this, "perm.missing")
         btnOverlay.text = if (overlayOk) "✅ ${I18n.tr(this, "perm.ok")}" else I18n.tr(this, "perm.missing")
         btnMicPerm.text = if (micOk) "✅ ${I18n.tr(this, "perm.ok")}" else I18n.tr(this, "perm.missing")
@@ -960,7 +1010,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startFloatingOrbServiceNow() {
         val itn = Intent(this, FloatingOrbService::class.java)
-        ContextCompat.startForegroundService(this, itn)
+        startForegroundService(itn)
         btnWakeCta.postDelayed({ refreshWakeButton() }, 250L)
     }
 
@@ -975,7 +1025,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+        val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
             pendingStartOrbAfterMic = true
@@ -983,7 +1033,7 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 perms.add(Manifest.permission.POST_NOTIFICATIONS)
             }
-            ActivityCompat.requestPermissions(this, perms.toTypedArray(), 102)
+            requestPermissions(perms.toTypedArray(), 102)
             return
         }
         startFloatingOrbServiceNow()

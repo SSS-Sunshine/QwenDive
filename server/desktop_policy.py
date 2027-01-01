@@ -562,6 +562,15 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
         if act in _POINTER or (act == "type" and action.get("click_first", True)):
             if any(type(action.get(k)) is not int or not 0 <= action[k] <= 1000 for k in ("x", "y")):
                 continue
+        if act in ("drag", "swipe"):
+            if any(type(action.get(k)) is not int or not 0 <= action[k] <= 1000 for k in ("x", "y", "x2", "y2")):
+                continue
+        if act in ("scroll", "long_press"):
+            if ("x" in action or "y" in action) and any(
+                type(action.get(k)) is not int or not 0 <= action[k] <= 1000 for k in ("x", "y")
+            ):
+                action.pop("x", None)
+                action.pop("y", None)
         if ctx.get("platform") == "macOS":
             action["_foreground_id"] = ctx.get("foreground_id", "0")
         bound.append(action)

@@ -1,11 +1,21 @@
 package com.qwendive.mobile
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class ProtocolAndCatalogTest {
 
@@ -70,6 +80,10 @@ class ProtocolAndCatalogTest {
         assertTrue(VoiceController.isStopPhrase("stop"))
         assertTrue(VoiceController.isStopPhrase("Cancel!"))
         assertFalse(VoiceController.isStopPhrase("open calendar"))
+        // Acoustic echo gate: drop ASR while TTS is speaking or within tail cooldown
+        assertTrue(VoiceController.isEchoSuppressed(true, 1000L, 0L))
+        assertTrue(VoiceController.isEchoSuppressed(false, 1200L, 1450L))
+        assertFalse(VoiceController.isEchoSuppressed(false, 1500L, 1450L))
     }
 
     @Test
@@ -120,6 +134,109 @@ class ProtocolAndCatalogTest {
         for (k in listOf("hosted.ready", "token.prefilled", "adv.show", "upd.found", "upd.ready", "upd.btn_install")) {
             assertFalse("EN missing $k", I18n.trLang("en", k) == k)
             assertFalse("ZH missing $k", I18n.trLang("zh", k) == k)
+        }
+    }
+
+    @Test
+    fun eightThreadByteRangePartitionAndParallelDownload() {
+        assertEquals(8, AppUpdater.DOWNLOAD_THREADS)
+        val ranges = AppUpdater.computeByteRanges(1001L, 8)
+        assertEquals(8, ranges.size)
+        assertEquals(0L, ranges.first().first)
+        assertEquals(1000L, ranges.last().second)
+        for (i in 1 until ranges.size) {
+            assertEquals(ranges[i - 1].second + 1L, ranges[i].first)
+        }
+
+        // Spin up a real local HTTP/1.1 ServerSocket supporting 206 Partial Content across 8 parallel threads
+        val payload = ByteArray(1_200_123) { i -> ((i * 31 + 17) and 0xFF).toByte() }
+        val expectedSha = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
+        val rangeHits = AtomicInteger(0)
+        val running = AtomicBoolean(true)
+        val server = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+        val pool = Executors.newFixedThreadPool(12)
+        val acceptThread = Thread {
+            while (running.get()) {
+                val sock = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                pool.submit {
+                    sock.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.ISO_8859_1))
+                        val reqLine = reader.readLine() ?: return@use
+                        val path = reqLine.split(" ").getOrNull(1) ?: "/"
+                        var rangeHdr: String? = null
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Range:", ignoreCase = true)) {
+                                rangeHdr = line.substringAfter(":").trim()
+                            }
+                        }
+                        val out = s.getOutputStream()
+                        if (path == "/app.apk" && rangeHdr != null && rangeHdr.startsWith("bytes=")) {
+                            rangeHits.incrementAndGet()
+                            val parts = rangeHdr.removePrefix("bytes=").split("-")
+                            val start = parts[0].toLong()
+                            val end = parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.toLong() ?: (payload.size - 1L)
+                            val sliceLen = (end - start + 1L).toInt()
+                            val hdr = "HTTP/1.1 206 Partial Content\r\n" +
+                                "Accept-Ranges: bytes\r\n" +
+                                "Content-Range: bytes $start-$end/${payload.size}\r\n" +
+                                "Content-Length: $sliceLen\r\n" +
+                                "Connection: close\r\n\r\n"
+                            out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+                            out.write(payload, start.toInt(), sliceLen)
+                            out.flush()
+                        } else {
+                            val hdr = "HTTP/1.1 200 OK\r\n" +
+                                "Content-Length: ${payload.size}\r\n" +
+                                "Connection: close\r\n\r\n"
+                            out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+                            out.write(payload)
+                            out.flush()
+                        }
+                    }
+                }
+            }
+        }
+        acceptThread.isDaemon = true
+        acceptThread.start()
+
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "qd-updater-test-${System.nanoTime()}")
+        try {
+            val port = server.localPort
+            val outParallel = File(tmpDir, "parallel.apk")
+            val progressSeen = mutableListOf<Int>()
+            AppUpdater.downloadFileParallel(
+                url = "http://127.0.0.1:$port/app.apk",
+                target = outParallel,
+                expectedSha256 = expectedSha,
+                threads = 8,
+                minParallelBytes = 100_000L,
+                onProgress = { pct -> synchronized(progressSeen) { progressSeen.add(pct) } },
+            )
+            assertTrue("Expected 1 probe + 8 chunk Range requests, got ${rangeHits.get()}", rangeHits.get() >= 9)
+            assertArrayEquals(payload, outParallel.readBytes())
+            assertEquals(100, progressSeen.lastOrNull())
+
+            // Verify graceful fallback when server does not support Range requests
+            val outSingle = File(tmpDir, "single.apk")
+            AppUpdater.downloadFileParallel(
+                url = "http://127.0.0.1:$port/single.apk",
+                target = outSingle,
+                expectedSha256 = expectedSha,
+                threads = 8,
+                minParallelBytes = 100_000L,
+            )
+            assertArrayEquals(payload, outSingle.readBytes())
+        } finally {
+            running.set(false)
+            try { server.close() } catch (_: Exception) {}
+            pool.shutdownNow()
+            tmpDir.deleteRecursively()
         }
     }
 }

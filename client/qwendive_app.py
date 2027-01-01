@@ -168,6 +168,7 @@ from win_os_interface import (
     execute_system_op,
     execute_window_op,
     expand_dialog_path_text,
+    get_standard_user_dirs,
     is_desktop_or_shell_hwnd,
     is_shutdown_dialog_hwnd,
 )
@@ -798,6 +799,7 @@ def get_window_context(include_uia: bool = False) -> dict[str, Any]:
         "client_is_admin": is_client_admin(),
         "uipi_blocked": is_uipi_blocked(int(fg_hwnd) if isinstance(fg_hwnd, int) else 0),
         "open_windows": wins[:14],
+        "os_dirs": get_standard_user_dirs(),
         "cursor_xy": [cx, cy],
     }
     if include_uia:
@@ -1493,6 +1495,14 @@ def _execute(
                         send_vk_fn=_send_vk,
                     )
                     if not ok_s:
+                        if op_name == "explorer_path":
+                            return {
+                                "ok": False,
+                                "error": desc_s,
+                                "recoverable": True,
+                                "miss_kind": "path_not_found",
+                                "os_dirs": get_standard_user_dirs(),
+                            }
                         return {"ok": False, "error": desc_s}
                     if note_s:
                         extra_notes.append(note_s)

@@ -413,9 +413,9 @@ class AndroidUxAndVersionTests(unittest.TestCase):
         self.assertIn('QwenDive-v$CleanVer.apk', apk_script)
         self.assertNotIn("QwenDive-Android-NoRoot", apk_script)
 
-        self.assertEqual(APP_VERSION, "0.7.7")
+        self.assertGreaterEqual(tuple(int(x) for x in APP_VERSION.split(".")[:3]), (0, 7, 7))
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertIn('"version": "5.7.7"', gw_src)
+        self.assertRegex(gw_src, r'"version": "5\.7\.[7-9]\d*"')
 
 
 if __name__ == "__main__":

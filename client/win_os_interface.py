@@ -89,11 +89,56 @@ _FILE_DIALOG_TITLE_RE = re.compile(r"另存为|save\s*as|打开|open|导出|expo
 _PATH_VAR_PREFIX_RE = re.compile(r"^(?:%(?:userprofile|homepath|desktop)%[\\/]|~[\\/](?:desktop|documents|downloads)[\\/])", re.I)
 
 
+_CACHED_STD_DIRS: dict[str, str] | None = None
+
+
+def _win_known_folder(guid_str: str) -> str:
+    """Resolve a Windows Known Folder GUID via SHGetKnownFolderPath (handles redirected D:\\Downloads / OneDrive)."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+        ole32 = ctypes.windll.ole32
+        shell32 = ctypes.windll.shell32
+        ole32.CLSIDFromString.argtypes = [wt.LPCWSTR, ctypes.POINTER(_GUID)]
+        ole32.CLSIDFromString.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(_GUID), wt.DWORD, wt.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+
+        g = _GUID()
+        if ole32.CLSIDFromString(guid_str, ctypes.byref(g)) != 0:
+            return ""
+        out_ptr = ctypes.c_wchar_p()
+        if shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out_ptr)) == 0 and out_ptr.value:
+            val = str(out_ptr.value)
+            ole32.CoTaskMemFree(out_ptr)
+            return val
+    except Exception:
+        pass
+    return ""
+
+
 def resolve_known_user_dir(kind: str) -> str:
-    """Resolve user Desktop/Documents/Downloads directory accurately (including OneDrive-redirected Desktop on Windows)."""
+    """Resolve user Home/Desktop/Documents/Downloads/AppData directory accurately (including OneDrive & redirected folders)."""
     k = (kind or "").strip().lower()
     home = os.path.expanduser("~")
+    if k in ("home", "userprofile", "主目录", "用户目录"):
+        return home
+    if k in ("appdata", "roaming"):
+        return os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+    if k in ("localappdata", "local"):
+        return os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     if sys.platform == "win32":
+        if k == "downloads":
+            kf = _win_known_folder("{374DE290-123F-4565-9164-39C4925E467B}")
+            if kf:
+                return kf
         csidl_map = {"desktop": 0x0010, "documents": 0x0005}
         if k in csidl_map:
             try:
@@ -108,8 +153,22 @@ def resolve_known_user_dir(kind: str) -> str:
     return os.path.join(home, folder_map.get(k, "Desktop"))
 
 
+def get_standard_user_dirs() -> dict[str, str]:
+    """Return real OS standard user directories once per process so the planner NEVER guesses C:\\Users\\Administrator."""
+    global _CACHED_STD_DIRS
+    if _CACHED_STD_DIRS is None:
+        _CACHED_STD_DIRS = {
+            "home": os.path.normpath(resolve_known_user_dir("home")),
+            "desktop": os.path.normpath(resolve_known_user_dir("desktop")),
+            "downloads": os.path.normpath(resolve_known_user_dir("downloads")),
+            "documents": os.path.normpath(resolve_known_user_dir("documents")),
+            "appdata": os.path.normpath(resolve_known_user_dir("appdata")),
+        }
+    return dict(_CACHED_STD_DIRS)
+
+
 def resolve_artifact_path(spec: str) -> str:
-    """Resolve a target artifact path spec like `desktop/foo.txt`, `shell:Desktop`, `%USERPROFILE%\\Desktop\\foo.txt`, or absolute path."""
+    """Resolve a target artifact path spec like `desktop/foo.txt`, `downloads`, `appdata`, `shell:Desktop`, `%USERPROFILE%\\...`, or absolute path."""
     raw = (spec or "").strip().strip('"').strip("'")
     if not raw:
         return ""
@@ -122,15 +181,27 @@ def resolve_artifact_path(spec: str) -> str:
         kind = "documents" if kind_raw == "personal" else kind_raw
         base_dir = resolve_known_user_dir(kind)
         return os.path.normpath(os.path.join(base_dir, rel)) if rel else os.path.normpath(base_dir)
-    # Handle bare known folder aliases (`desktop`, `桌面`, `documents`, `文档`, `downloads`, `下载`)
-    m_bare = re.fullmatch(r"(desktop|桌面|documents|文档|downloads|下载)", norm_slash, re.I)
+    # Handle bare known folder aliases (`desktop`, `downloads`, `documents`, `home`, `appdata`, `localappdata`)
+    alias_tbl = {
+        "桌面": "desktop", "文档": "documents", "下载": "downloads",
+        "主目录": "home", "用户目录": "home",
+    }
+    m_bare = re.fullmatch(
+        r"(desktop|桌面|documents|文档|downloads|下载|home|主目录|用户目录|appdata|roaming|localappdata)",
+        norm_slash,
+        re.I,
+    )
     if m_bare:
-        kind = {"桌面": "desktop", "文档": "documents", "下载": "downloads"}.get(m_bare.group(1).lower(), m_bare.group(1).lower())
-        return os.path.normpath(resolve_known_user_dir(kind))
-    m = re.match(r"^(desktop|桌面|documents|文档|downloads|下载)/(.*)$", norm_slash, re.I)
+        key = m_bare.group(1).lower()
+        return os.path.normpath(resolve_known_user_dir(alias_tbl.get(key, key)))
+    m = re.match(
+        r"^(desktop|桌面|documents|文档|downloads|下载|home|appdata|roaming|localappdata)/(.*)$",
+        norm_slash,
+        re.I,
+    )
     if m:
         kind_raw, rel = m.group(1).lower(), m.group(2).lstrip("/")
-        kind = {"桌面": "desktop", "文档": "documents", "下载": "downloads"}.get(kind_raw, kind_raw)
+        kind = alias_tbl.get(kind_raw, kind_raw)
         return os.path.normpath(os.path.join(resolve_known_user_dir(kind), rel))
     # Handle %USERPROFILE%\Desktop\..., %DESKTOP%\..., ~/Desktop/... via real OS Desktop dir
     m_desk = re.match(r"^(?:%userprofile%[\\/]desktop|%desktop%|~[\\/]desktop)(?:[\\/](.*))?$", raw, re.I)
@@ -138,8 +209,43 @@ def resolve_artifact_path(spec: str) -> str:
         rel = (m_desk.group(1) or "").lstrip("\\/")
         base_dir = resolve_known_user_dir("desktop")
         return os.path.normpath(os.path.join(base_dir, rel)) if rel else os.path.normpath(base_dir)
-    expanded = os.path.expandvars(os.path.expanduser(raw))
-    return os.path.normpath(expanded)
+    m_dl = re.match(r"^(?:%userprofile%[\\/]downloads|~[\\/]downloads)(?:[\\/](.*))?$", raw, re.I)
+    if m_dl:
+        rel = (m_dl.group(1) or "").lstrip("\\/")
+        base_dir = resolve_known_user_dir("downloads")
+        return os.path.normpath(os.path.join(base_dir, rel)) if rel else os.path.normpath(base_dir)
+    expanded = os.path.normpath(os.path.expandvars(os.path.expanduser(raw)))
+    # Generic OS safety fallback: if planner hallucinated `C:\Users\Administrator\...` on a non-Administrator PC
+    # where that profile path does not exist, remap to the actual signed-in user's real OS known folder!
+    if not os.path.exists(expanded):
+        m_adm = re.match(r"^[A-Za-z]:[\\/]Users[\\/]Administrator(?:[\\/](.*))?$", expanded, re.I)
+        if m_adm:
+            tail = (m_adm.group(1) or "").replace("\\", "/").lstrip("/")
+            if not tail:
+                return os.path.normpath(resolve_known_user_dir("home"))
+            first, _, rest = tail.partition("/")
+            fl = first.lower()
+            if fl in ("desktop", "documents", "downloads"):
+                base = resolve_known_user_dir(fl)
+                cand = os.path.normpath(os.path.join(base, rest)) if rest else os.path.normpath(base)
+                if os.path.exists(cand):
+                    return cand
+            elif fl == "appdata":
+                sub, _, sub_rest = rest.partition("/")
+                if sub.lower() == "roaming":
+                    base = resolve_known_user_dir("appdata")
+                    cand = os.path.normpath(os.path.join(base, sub_rest)) if sub_rest else os.path.normpath(base)
+                    if os.path.exists(cand):
+                        return cand
+                elif sub.lower() == "local":
+                    base = resolve_known_user_dir("localappdata")
+                    cand = os.path.normpath(os.path.join(base, sub_rest)) if sub_rest else os.path.normpath(base)
+                    if os.path.exists(cand):
+                        return cand
+            cand_home = os.path.normpath(os.path.join(resolve_known_user_dir("home"), tail))
+            if os.path.exists(cand_home):
+                return cand_home
+    return expanded
 
 
 def expand_dialog_path_text(text: str, fg_title: str = "") -> str:

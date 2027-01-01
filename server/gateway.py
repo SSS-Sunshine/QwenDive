@@ -49,7 +49,13 @@ if __package__:
         search_term,
         simple_expression,
     )
-    from .utterance import is_meaningless_noise, parse_request, parse_self_control_intent, parse_sideband_system_op
+    from .utterance import (
+        is_meaningless_noise,
+        parse_request,
+        parse_self_control_intent,
+        parse_self_control_intents,
+        parse_sideband_system_op,
+    )
     from .approval import (
         contains_sensitive_command,
         sanitize_click_text_actions,
@@ -115,7 +121,13 @@ else:
         search_term,
         simple_expression,
     )
-    from utterance import is_meaningless_noise, parse_request, parse_self_control_intent, parse_sideband_system_op
+    from utterance import (
+        is_meaningless_noise,
+        parse_request,
+        parse_self_control_intent,
+        parse_self_control_intents,
+        parse_sideband_system_op,
+    )
     from approval import (
         contains_sensitive_command,
         sanitize_click_text_actions,
@@ -195,7 +207,7 @@ THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.7.7")
+app = FastAPI(title="QwenDive-Gateway", version="5.7.8")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -705,6 +717,7 @@ SKYDIVE_SYSTEM_PARALLEL_QA = (
     "3. ACCURATE CAPABILITY & HONESTY: QwenDive CAN fully operate Windows/Mac/Android apps, browsers, drawing tools, and games via its actuator lane — NEVER falsely tell the user '当前是标注模式' or '我无法操控游戏/软件'! "
     "When the user asks what model, audio state, or mode is active, ALWAYS report the exact values from `RUNTIME_STATE` (`model`, `voice_reply_tts`, `mic_muted`, `continuous_mode`, `reasoning`) in natural language — NEVER parrot internal tokens like `MODE:fast` or `并行QA通道`! "
     "If `voice_reply_tts=off` and the user asks why they cannot hear you speak, explain truthfully that QwenDive defaults to silent replies and they can say '打开语音播报' to turn on voice output! "
+    "Note: `mic_muted=off` means QwenDive is ALREADY continuously listening for voice without clicking any mic button per utterance (`continuous_mode` only controls unlimited autonomous multi-step execution, NOT whether the mic listens!). "
     "NEVER falsely claim normal mode requires per-step user confirmation (QwenDive executes autonomously without per-step confirmation). "
     "Because THIS parallel QA reply itself does not execute clicks, NEVER falsely promise '好的，正在打开/我会在浏览器中搜索...', and when `ACTIVE_PEER_LANES:none`, NEVER claim '已交由主控通道执行' or '主控通道正在处理' — only report real visible screen state or real active peer lanes.\n"
     "4. Set `done=true`, `addressed=true`."
@@ -1212,6 +1225,7 @@ async def _verify_screen(
             "2) 忽略截图里可能出现的 QwenDive 自身控制台或悬浮胶囊的历史日志文字，切勿将历史报错当作本次操作失败；"
             "3) 若点偏了、目标按钮/输入框没触发、页面毫无变化或出现意外遮挡弹窗，confirmed 必须为 false；"
             "4) 若用户目标包含【以用户最新改道/修正目标为准】，只需严格核验最新修正目标是否生效，切勿因被替代的旧弹窗或旧按钮未出现而误判失败！"
+            "5) 若用户目标是【点击播放/暂停/点一下提示】等单次切换或媒体播放操作，单张静态截图无法仅凭播放器底栏出现播放/暂停图标就断言未播放（鼠标悬停会显示控制栏，提示高亮也可能已闪过）；只要已点击播放器/目标按钮且未误跳到广告或其他页面，confirmed 应为 true，严禁误判导致反复点停！"
             "在 visible_evidence 里用 <=24 字说明当前画面实际状态。"
             f"{desktop_ctx}\n用户目标：{expected if kind == 'desktop' else ''}"
         ),
@@ -1295,6 +1309,103 @@ def _action_loop_signature(actions: list[dict[str, Any]]) -> str:
     if not norm:
         return json.dumps([["wait"]], ensure_ascii=False)
     return json.dumps(norm, ensure_ascii=False)
+
+
+def _rescue_truncated_actions_plan(raw_buf: str) -> dict[str, Any] | None:
+    """Recover complete leading action dicts when a multi-action JSON response hits max_tokens mid-array.
+
+    Drops only the incomplete trailing action and collapses runaway identical-action loops (e.g. ctrl+z x40)
+    so the step executes cleanly instead of crashing with PARSE-WARN.
+    """
+    s = re.sub(r"<think>.*?</think>", "", raw_buf or "", flags=re.S).strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.S).strip()
+    m = re.search(r'"actions"\s*:\s*\[', s)
+    if not m:
+        return None
+    i = m.end()
+    n = len(s)
+    recovered: list[dict[str, Any]] = []
+    while i < n and len(recovered) < 8:
+        while i < n and s[i] in " \t\r\n,":
+            i += 1
+        if i >= n or s[i] != "{":
+            break
+        start = i
+        depth = 0
+        in_str = False
+        esc = False
+        end_idx = -1
+        while i < n:
+            ch = s[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end_idx = i
+                        i += 1
+                        break
+            i += 1
+        if end_idx < 0:
+            break
+        try:
+            obj = json.loads(s[start : end_idx + 1])
+            if isinstance(obj, dict):
+                recovered.append(obj)
+        except Exception:
+            break
+    norm = _normalize_actions(recovered)
+    if not norm:
+        return None
+    # Collapse runaway identical action spam (e.g. repeated ctrl+z x40 hitting max_tokens) to <=2 copies
+    if len(norm) >= 4:
+        first_key = json.dumps(norm[0], sort_keys=True, ensure_ascii=False)
+        if all(json.dumps(x, sort_keys=True, ensure_ascii=False) == first_key for x in norm):
+            norm = norm[:2]
+    speak_txt = extract_partial_json_string(s, "speak").strip()
+    next_txt = extract_partial_json_string(s, "next_step").strip()
+    prog_txt = extract_partial_json_string(s, "progress").strip()
+    return {
+        "addressed": True,
+        "done": False,
+        "sensitive": False,
+        "speak": speak_txt[:120],
+        "explanation": "",
+        "next_step": next_txt[:80],
+        "progress": prog_txt[:24],
+        "actions": norm,
+    }
+
+
+_TOGGLE_OR_MEDIA_GOAL_RE = re.compile(
+    r"^(?:(?:请|请你|帮我|给我|先|再)?[\s，,]*){0,3}"
+    r"(?:(?:点击|点一下|点开|按一下|点)?(?:播放|继续播放|暂停|提示|静音|取消静音)|"
+    r"播放(?:视频|这个视频|一下)?|点一次(?:就过了|就行|播放).*|"
+    r"(?:click\s+)?(?:play|pause|hint|mute|unmute))"
+    r"(?:吧|啊|呀|一下)?[。！!\s]*$",
+    re.I,
+)
+
+
+def _is_toggle_or_media_play_goal(text: str) -> bool:
+    """True for concise non-idempotent toggle / media-play / transient-hint clicks that must not be blindly double-toggled."""
+    clean = (text or "").strip()
+    if not clean or len(clean) > 28:
+        return False
+    if re.search(r"然后|接着|并|关闭|退出|全屏|搜索|输入", clean):
+        return False
+    return bool(_TOGGLE_OR_MEDIA_GOAL_RE.fullmatch(clean))
 
 
 def _rescue_plain_text_plan(raw_buf: str) -> dict[str, Any] | None:
@@ -1407,12 +1518,15 @@ async def _plan_skydive_windows_batch(
         if (not qa_lane_mode and not stuck_hint and eff_reasoning in ("none", "low"))
         else ""
     )
+    os_dirs = win_ctx.get("os_dirs") if isinstance(win_ctx.get("os_dirs"), dict) else None
+    os_dirs_line = f"USER_DIRS:{json.dumps(os_dirs, ensure_ascii=False)}\n" if os_dirs else ""
     user_prompt = (
         f"STEP:{step_label} MODE:{track} SCREEN:{sw}x{sh} FG:{fg} UIPI_BLOCKED:{str(bool(win_ctx.get('uipi_blocked'))).lower()} CALL_APP:{str(call_app).lower()} USER_DREW_INK:{str(drew_ink).lower()}\n"
         f"RUNTIME_STATE: model={eff_model} voice_reply_tts={'on' if actx.get('voice_reply_enabled') else 'off'} mic_muted={'on' if actx.get('mic_muted') else 'off'} continuous_mode={'on' if continuous_mode else 'off'} reasoning={eff_reasoning} (autonomous_execution=on_no_per_step_confirm; normal_step_cap={DEFAULT_MAX_STEPS}; continuous_step_cap=unlimited)\n"
         f"{cont_hint}"
         f"{speed_hint}"
         f"WINS:{json.dumps(open_wins, ensure_ascii=False)}\n"
+        f"{os_dirs_line}"
         f"UIA_CONTROLS:{uia_str}\n"
         f"DESKTOP_SCOPE:{actx.get('desktop_scope','none')}\n"
         f"{(win_skill + chr(10)) if win_skill else ''}"
@@ -1438,7 +1552,7 @@ async def _plan_skydive_windows_batch(
     )
 
     # Both tracks use structured decoding. Cloud APIs (DashScope/OpenAI) auto-adapt & downgrade on HTTP 400.
-    base_max_tokens = 720 if use_plan else 460
+    base_max_tokens = 960 if use_plan else 680
     req_max_tokens = max(base_max_tokens, THINKING_MAX_TOKENS) if step_effort != "none" else base_max_tokens
     messages = [
         {"role": "system", "content": sys_prompt},
@@ -1547,12 +1661,17 @@ async def _plan_skydive_windows_batch(
     if parsed is not None:
         parsed["actions"] = _normalize_actions(parsed.get("actions"))
     else:
-        rescued = _rescue_plain_text_plan(buf)
-        if rescued is not None:
-            print(f"[PARSE-RESCUE] track={track} raw_len={len(buf)} preview={buf[:140]!r}", flush=True)
-            parsed = rescued
+        trunc_rescued = _rescue_truncated_actions_plan(buf)
+        if trunc_rescued is not None:
+            print(f"[PARSE-TRUNC-RESCUE] track={track} raw_len={len(buf)} acts={len(trunc_rescued['actions'])}", flush=True)
+            parsed = trunc_rescued
         else:
-            print(f"[PARSE-WARN] track={track} raw_len={len(buf)} preview={buf[:200]!r}", flush=True)
+            rescued = _rescue_plain_text_plan(buf)
+            if rescued is not None:
+                print(f"[PARSE-RESCUE] track={track} raw_len={len(buf)} preview={buf[:140]!r}", flush=True)
+                parsed = rescued
+            else:
+                print(f"[PARSE-WARN] track={track} raw_len={len(buf)} preview={buf[:200]!r}", flush=True)
     return parsed, (time.perf_counter() - t0) * 1000.0, track
 
 
@@ -1585,7 +1704,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.7",
+            "version": "5.7.8",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -2380,6 +2499,10 @@ class NativeSkydiveSession:
         recent_sigs: list[str] = []
         loop_strikes = 0
         consec_scrolls = 0
+        scrolls_on_same_fg = 0
+        scrolls_fg_key = ""
+        prior_trigger_steps: dict[tuple[str, str], int] = {}
+        wait_streak_after_trigger = 0
         bg_subtask_dispatched = 0
         failed_click_texts_fg = ""
         failed_click_texts: set[str] = set()
@@ -2966,46 +3089,80 @@ class NativeSkydiveSession:
                             failed_click_texts.add(mq)
 
                 non_wait_acts = [str(a.get("act", "")).lower() for a in exec_actions if str(a.get("act", "")).lower() != "wait"]
+                is_pure_wait_step = bool(exec_actions) and not non_wait_acts
                 is_pure_scroll_step = bool(non_wait_acts) and all(ak == "scroll" for ak in non_wait_acts)
                 if is_pure_scroll_step and (prev_fg == new_fg or not prev_fg):
                     consec_scrolls += 1
+                    if new_fg == scrolls_fg_key or not scrolls_fg_key:
+                        scrolls_fg_key = new_fg or prev_fg
+                        scrolls_on_same_fg += 1
+                    else:
+                        scrolls_fg_key = new_fg
+                        scrolls_on_same_fg = 1
                 else:
                     consec_scrolls = 0
+                    if prev_fg and new_fg and prev_fg != new_fg:
+                        scrolls_on_same_fg = 0
+                        scrolls_fg_key = new_fg
 
                 cur_sig = _action_loop_signature(exec_actions)
                 step_lbls = [str(a.get("label") or a.get("act") or "") for a in exec_actions]
                 executed_labels.extend(x for x in step_lbls if x)
                 if len(executed_labels) > 12:
                     executed_labels = executed_labels[-12:]
-                is_direct_repeat = (
-                    (not is_pure_scroll_step)
-                    and bool(recent_sigs)
-                    and cur_sig == recent_sigs[-1]
-                    and (prev_fg == new_fg or (len(recent_sigs) >= 2 and recent_sigs[-2] == cur_sig))
-                )
-                is_ping_pong = (
-                    len(recent_sigs) >= 3
-                    and cur_sig == recent_sigs[-2]
-                    and recent_sigs[-1] == recent_sigs[-3]
-                    and cur_sig != recent_sigs[-1]
-                )
-                recent_sigs.append(cur_sig)
-                if len(recent_sigs) > 6:
-                    recent_sigs = recent_sigs[-6:]
-                if is_direct_repeat or is_ping_pong:
+
+                repeated_post_wait_step = 0
+                if is_pure_wait_step:
+                    wait_streak_after_trigger += 1
+                    is_direct_repeat = False
+                    is_ping_pong = False
+                else:
+                    trig_key = (prev_fg[:32], cur_sig)
+                    if (
+                        wait_streak_after_trigger >= 2
+                        and not is_pure_scroll_step
+                        and trig_key in prior_trigger_steps
+                    ):
+                        repeated_post_wait_step = prior_trigger_steps[trig_key]
+                    prior_trigger_steps[trig_key] = step
+                    wait_streak_after_trigger = 0
+                    is_direct_repeat = (
+                        (not is_pure_scroll_step)
+                        and bool(recent_sigs)
+                        and cur_sig == recent_sigs[-1]
+                        and (prev_fg == new_fg or (len(recent_sigs) >= 2 and recent_sigs[-2] == cur_sig))
+                    )
+                    is_ping_pong = (
+                        len(recent_sigs) >= 3
+                        and cur_sig == recent_sigs[-2]
+                        and recent_sigs[-1] == recent_sigs[-3]
+                        and cur_sig != recent_sigs[-1]
+                    )
+                    recent_sigs.append(cur_sig)
+                    if len(recent_sigs) > 6:
+                        recent_sigs = recent_sigs[-6:]
+
+                if repeated_post_wait_step:
+                    loop_strikes += 2
+                    stuck_hint = (
+                        f"REPEAT_TRIGGER_WARNING: 你在第 {repeated_post_wait_step} 步已执行过完全相同的触发动作并等待其推进/完成，"
+                        "严禁再次重复点击触发！请检查目标产物是否已生成、切换到产物目录或进入下一阶段；若任务已完成请直接设 done=true！"
+                    )
+                elif is_direct_repeat or is_ping_pong:
                     loop_strikes += 1
                     loop_kind = "来回交替震荡(A↔B)" if is_ping_pong else "原地重复"
                     stuck_hint = (
                         f"LOOP_DETECTED({loop_kind}#{loop_strikes}): 刚才的操作序列正在无效循环，未推进任务！"
                         "严禁再重复刚才的动作、坐标或交替切窗！必须立即更换策略（例如改用快捷键、UIA target_id、直接操作目标区，或设置 done:true 向用户说明当前阻塞原因）。"
                     )
-                elif consec_scrolls >= 5:
+                elif consec_scrolls >= 5 or scrolls_on_same_fg >= 8:
                     stuck_hint = (
-                        f"SCROLL_LIMIT: 已在同一页面连续滚动 {consec_scrolls} 次仍未命中目标！"
-                        "严禁继续盲目滚动！请改用 browser_op(op='find', query='关键词') 或 Ctrl+F 页内查找、反方向滚动，或设 done=true 说明未找到。"
+                        f"SCROLL_LIMIT: 已在同一页面累计滚动 {max(consec_scrolls, scrolls_on_same_fg)} 次仍未命中目标！"
+                        "严禁继续盲目上下滚动！请改用 browser_op(op='find', query='关键词') 或 Ctrl+F 页内查找、点击明确导航入口，或设 done=true 说明未找到。"
                     )
                 else:
-                    loop_strikes = 0
+                    if not is_pure_wait_step:
+                        loop_strikes = 0
                     stuck_hint = ""
 
                 if "bg_subtask" in act_types:
@@ -3013,9 +3170,19 @@ class NativeSkydiveSession:
                     self.history.append(
                         f"Step {step} ({progress_txt or track}): bg_subtask dispatched asynchronously (stdout will NOT return to this turn; do NOT repeat bg_subtask)"
                     )
-                self.history.append(
-                    f"Step {step} ({progress_txt or track}): {step_lbls} -> ok={res.get('ok')} fg={new_fg[:24]} ({res.get('detail', '')})"
-                )
+                if is_pure_wait_step:
+                    # Compress consecutive wait steps into 1 rolling line so earlier milestone triggers are NEVER evicted from HIST!
+                    m_prev_w = re.match(r"^Wait Steps (\d+)(?:\.\.\d+)? \((\d+)x wait", self.history[-1]) if self.history else None
+                    if m_prev_w:
+                        w_start = int(m_prev_w.group(1))
+                        w_cnt = int(m_prev_w.group(2)) + 1
+                        self.history[-1] = f"Wait Steps {w_start}..{step} ({w_cnt}x wait, fg={new_fg[:24]})"
+                    else:
+                        self.history.append(f"Wait Steps {step} (1x wait, fg={new_fg[:24]})")
+                else:
+                    self.history.append(
+                        f"Step {step} ({progress_txt or track}): {step_lbls} -> ok={res.get('ok')} fg={new_fg[:24]} ({res.get('detail', '')})"
+                    )
                 if len(self.history) > 24:
                     self.history = self.history[-20:]
                 self.shared_ctx.record_assistant(
@@ -3025,11 +3192,12 @@ class NativeSkydiveSession:
                 )
                 if self.live_steering:
                     continue
-                if consec_scrolls >= 7 and not done:
+                if (consec_scrolls >= 7 or scrolls_on_same_fg >= 12) and not done:
                     if continuous_mode:
                         consec_scrolls = 0
+                        scrolls_on_same_fg = 0
                         stuck_hint = (
-                            "SCROLL_LIMIT: 连续滚动次数过多，但持续模式不能停。"
+                            "SCROLL_LIMIT: 累计滚动次数过多，但持续模式不能停。"
                             "请改用页内查找(Ctrl+F)、反方向滚动或点击可见导航入口，严禁继续盲滚！"
                         )
                     else:
@@ -3121,18 +3289,26 @@ class NativeSkydiveSession:
                         )
                         await asyncio.sleep(0.10)
                         continue
-                    # Recoverable client miss (click_text, focus_window, invalid_hotkey):
+                    # Recoverable client miss (click_text, focus_window, invalid_hotkey, path_not_found):
                     # NEVER abort the whole turn — feed fresh live context back to the planner!
                     miss_kind = str(res.get("miss_kind") or "")
                     if (
-                        (res.get("recoverable") or miss_kind in ("click_text_not_found", "window_not_found", "invalid_hotkey", "browser_op_failed"))
+                        (res.get("recoverable") or miss_kind in ("click_text_not_found", "window_not_found", "invalid_hotkey", "browser_op_failed", "path_not_found"))
                         and recoverable_retries < 2
                         and (max_steps == 0 or step < max_steps - 1)
                     ):
                         recoverable_retries += 1
                         done = False
                         speak_txt = ""
-                        if miss_kind == "window_not_found":
+                        if miss_kind == "path_not_found":
+                            odirs = res.get("os_dirs") or self.win_ctx.get("os_dirs") or {}
+                            odirs_str = f"本机真实标准目录：{json.dumps(odirs, ensure_ascii=False)}。" if odirs else ""
+                            stuck_hint = (
+                                f"PATH_NOT_FOUND: {res.get('error') or '目标路径不存在'}。{odirs_str}"
+                                "严禁继续猜测不存在的用户名路径（如 C:\\Users\\Administrator\\...）！"
+                                "请直接使用上述真实标准目录、符号别名（downloads/desktop/documents/home/appdata），或在资源管理器/终端核实后再操作！"
+                            )
+                        elif miss_kind == "window_not_found":
                             open_wins = [str(w) for w in (self.win_ctx.get("open_windows") or []) if w][:10]
                             wins_str = f"当前已打开窗口：[{'; '.join(open_wins)}]。" if open_wins else "当前未枚举到匹配窗口。"
                             stuck_hint = (
@@ -3335,6 +3511,13 @@ class NativeSkydiveSession:
             # (whether on the mutating step itself, a trailing `wait` step, or an empty `actions:[]` final step!),
             # observe the fresh screenshot and confirm the user's goal actually took effect on screen!
             is_zero_uia_dynamic = (len(ctx.get("uia") or []) == 0) and bool(act_types & {"drag", "mouse_move_relative", "mouse_hold", "key_hold"})
+            cur_after_fg = str((self.win_ctx or {}).get("foreground_title") or "")
+            is_single_toggle_on_target = (
+                _is_toggle_or_media_play_goal(user_text)
+                and not correction
+                and bool(turn_before_fg)
+                and cur_after_fg == turn_before_fg
+            )
             needs_self_verify = (
                 SELF_VERIFY_ENABLED
                 and (done or not exec_actions)
@@ -3343,6 +3526,7 @@ class NativeSkydiveSession:
                 and not text_only_mode
                 and not verified_this_turn
                 and not is_zero_uia_dynamic
+                and not is_single_toggle_on_target
                 and mutated_this_turn
             )
             if needs_self_verify:
@@ -3744,35 +3928,38 @@ class NativeSkydiveSession:
         self._last_spec_text = ""
 
         # 0. Direct assistant self-control channel (mute/unmute mic, tts on/off, sleep, continuous mode): 0ms real action!
-        ctrl_op = parse_self_control_intent(clean)
-        if ctrl_op:
-            if ctrl_op in ("continuous_on", "continuous_off"):
-                want_cont = ctrl_op == "continuous_on"
-                self.continuous_mode = want_cont
-                await self.send_json({"type": "continuous_mode", "on": want_cont})
-                rep = (
-                    "已开启持续模式，我会持续自主执行直到完成或你喊停。"
-                    if want_cont
-                    else "持续模式已关闭。"
-                )
-            else:
-                if ctrl_op == "tts_on":
-                    self.voice_reply_enabled = True
-                elif ctrl_op == "tts_off":
-                    self.voice_reply_enabled = False
-                elif ctrl_op == "mute_mic":
-                    self.mic_muted = True
-                elif ctrl_op == "unmute_mic":
-                    self.mic_muted = False
-                await self.send_json({"type": "client_control", "op": ctrl_op})
-                reply_map = {
-                    "mute_mic": "已为你闭麦，切换为纯文本控制模式；可随时打字发指令，或点界面麦克风图标开麦。",
-                    "unmute_mic": "已重新打开麦克风，现在可以直接语音对话了。",
-                    "tts_on": "已开启语音播报，现在可以直接听到我的语音回复了。",
-                    "tts_off": "已关闭语音播报，切回静音文字模式。",
-                    "sleep": "好的，已进入待机休眠；需要时点击托盘或悬浮球即可唤醒。",
-                }
-                rep = reply_map.get(ctrl_op, "已执行客户端控制指令。")
+        ctrl_ops = parse_self_control_intents(clean)
+        if ctrl_ops:
+            reps: list[str] = []
+            reply_map = {
+                "mute_mic": "已为你闭麦，切换为纯文本控制模式；可随时打字发指令，或点界面麦克风图标开麦。",
+                "unmute_mic": "已重新打开麦克风，现在可以直接语音对话了。",
+                "tts_on": "已开启语音播报，现在可以直接听到我的语音回复了。",
+                "tts_off": "已关闭语音播报，切回静音文字模式。",
+                "sleep": "好的，已进入待机休眠；需要时点击托盘或悬浮球即可唤醒。",
+            }
+            for ctrl_op in ctrl_ops:
+                if ctrl_op in ("continuous_on", "continuous_off"):
+                    want_cont = ctrl_op == "continuous_on"
+                    self.continuous_mode = want_cont
+                    await self.send_json({"type": "continuous_mode", "on": want_cont})
+                    reps.append(
+                        "已开启持续模式，我会持续自主执行直到完成或你喊停。"
+                        if want_cont
+                        else "持续模式已关闭。"
+                    )
+                else:
+                    if ctrl_op == "tts_on":
+                        self.voice_reply_enabled = True
+                    elif ctrl_op == "tts_off":
+                        self.voice_reply_enabled = False
+                    elif ctrl_op == "mute_mic":
+                        self.mic_muted = True
+                    elif ctrl_op == "unmute_mic":
+                        self.mic_muted = False
+                    await self.send_json({"type": "client_control", "op": ctrl_op})
+                    reps.append(reply_map.get(ctrl_op, "已执行客户端控制指令。"))
+            rep = " ".join(reps)
             self._log_telemetry("self_control", track="client_control", asr_text=clean, reply_text=rep, done=True, exec_ok=True, vp_zone=voiceprint_zone)
             await self.speak(self.turn_id, rep)
             return
@@ -4385,7 +4572,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.7",
+            "version": "5.7.8",
             "vlm_model": SYSTEM2_MODEL,
             "available_models": _available_models(),
             "active_sessions": len(_native_sessions),

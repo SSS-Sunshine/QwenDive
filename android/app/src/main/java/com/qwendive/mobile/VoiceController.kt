@@ -12,7 +12,7 @@ import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
-import androidx.core.content.ContextCompat
+import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
 /**
@@ -46,6 +46,13 @@ class VoiceController(
     private var consecutiveFastErrors = 0
     @Volatile
     private var sessionToken = 0
+    @Volatile
+    private var ttsSpeaking = false
+    @Volatile
+    private var echoCooldownUntilMs = 0L
+    @Volatile
+    private var activeTtsUtteranceId = ""
+    private var ttsSafetyRunnable: Runnable? = null
 
     init {
         try {
@@ -61,7 +68,49 @@ class VoiceController(
             val loc = if (AppConfig.getLang(context) == "zh") Locale.SIMPLIFIED_CHINESE else Locale.US
             try {
                 tts?.language = loc
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        ttsSpeaking = true
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        onTtsFinished(utteranceId)
+                    }
+
+                    @Deprecated("Deprecated in Android API")
+                    override fun onError(utteranceId: String?) {
+                        onTtsFinished(utteranceId)
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        onTtsFinished(utteranceId)
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        onTtsFinished(utteranceId)
+                    }
+                })
             } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun onTtsFinished(utteranceId: String?) {
+        if (utteranceId != null && activeTtsUtteranceId.isNotEmpty() && utteranceId != activeTtsUtteranceId) {
+            return
+        }
+        ttsSpeaking = false
+        echoCooldownUntilMs = System.currentTimeMillis() + TTS_ECHO_TAIL_COOLDOWN_MS
+        mainHandler.post {
+            ttsSafetyRunnable?.let { mainHandler.removeCallbacks(it) }
+            ttsSafetyRunnable = null
+            if (continuous) {
+                val tok = ++sessionToken
+                mainHandler.postDelayed({
+                    if (continuous && !ttsSpeaking && tok == sessionToken) {
+                        startInternal(tok)
+                    }
+                }, TTS_ECHO_TAIL_COOLDOWN_MS)
             }
         }
     }
@@ -69,21 +118,58 @@ class VoiceController(
     fun speakIfEnabled(text: String) {
         val clean = text.trim()
         if (!AppConfig.isTtsEnabled(context) || !ttsReady || clean.isEmpty()) return
-        try {
-            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "qd-${System.currentTimeMillis()}")
-        } catch (_: Throwable) {
+        val uttId = "qd-${System.currentTimeMillis()}"
+        activeTtsUtteranceId = uttId
+        ttsSpeaking = true
+        mainHandler.post {
+            // Suspend SpeechRecognizer while TTS plays so Android speaker output NEVER loops back into ASR!
+            sessionToken++
+            listening = false
+            destroyRecognizerSafely()
+            ttsSafetyRunnable?.let { mainHandler.removeCallbacks(it) }
+            val fallbackMs = (clean.length * 320L).coerceIn(2500L, 15_000L)
+            val watchdog = Runnable {
+                if (activeTtsUtteranceId == uttId && ttsSpeaking) {
+                    onTtsFinished(uttId)
+                }
+            }
+            ttsSafetyRunnable = watchdog
+            mainHandler.postDelayed(watchdog, fallbackMs)
+            try {
+                val rc = tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId)
+                if (rc != TextToSpeech.SUCCESS) {
+                    onTtsFinished(uttId)
+                }
+            } catch (_: Throwable) {
+                onTtsFinished(uttId)
+            }
         }
     }
 
     fun stopSpeaking() {
+        val wasSpeaking = ttsSpeaking
+        ttsSpeaking = false
+        echoCooldownUntilMs = System.currentTimeMillis() + 250L
+        mainHandler.post {
+            ttsSafetyRunnable?.let { mainHandler.removeCallbacks(it) }
+            ttsSafetyRunnable = null
+        }
         try {
             tts?.stop()
         } catch (_: Throwable) {
         }
+        if (wasSpeaking && continuous) {
+            val tok = ++sessionToken
+            mainHandler.postDelayed({
+                if (continuous && !ttsSpeaking && tok == sessionToken) {
+                    startInternal(tok)
+                }
+            }, 250L)
+        }
     }
 
     fun hasMicPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+        return context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
     }
 
@@ -254,22 +340,23 @@ class VoiceController(
                     consecutiveFastErrors = 0
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
-                    if (text.isNotEmpty()) {
+                    if (text.isNotEmpty() && !isEchoSuppressed(ttsSpeaking, System.currentTimeMillis(), echoCooldownUntilMs)) {
                         if (isStopPhrase(text)) {
                             onStopIntent()
                         } else {
                             onFinal(text, peakRms)
                         }
                     }
-                    if (continuous) {
+                    if (continuous && !ttsSpeaking) {
                         mainHandler.postDelayed({
-                            if (continuous && tok == sessionToken) startInternal(tok)
+                            if (continuous && !ttsSpeaking && tok == sessionToken) startInternal(tok)
                         }, 350L)
                     }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (tok != sessionToken) return
+                    if (isEchoSuppressed(ttsSpeaking, System.currentTimeMillis(), echoCooldownUntilMs)) return
                     val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
                     if (text.isNotEmpty()) {
@@ -305,10 +392,15 @@ class VoiceController(
 
     companion object {
         const val MAX_CONSECUTIVE_ERRORS = 3
+        const val TTS_ECHO_TAIL_COOLDOWN_MS = 450L
 
         private val STOP_SET = setOf(
             "停", "停一下", "停止", "别动", "别点了", "暂停", "急停", "stop", "halt", "abort", "cancel"
         )
+
+        fun isEchoSuppressed(ttsSpeaking: Boolean, nowMs: Long, echoCooldownUntilMs: Long): Boolean {
+            return ttsSpeaking || nowMs < echoCooldownUntilMs
+        }
 
         fun isStopPhrase(text: String): Boolean {
             val clean = text.trim().lowercase().trimEnd('。', '.', '!', '！', ',', '，')
