@@ -73,7 +73,7 @@ SETTINGS_URI_MAP: dict[str, str] = {
 }
 
 WINDOW_OPS = {
-    "maximize", "minimize", "restore", "close", "close_all",
+    "maximize", "minimize", "restore", "close", "close_all", "quit", "move_to_primary",
     "snap_left", "snap_right", "switch_prev", "show_desktop", "task_view",
 }
 BROWSER_OPS = {
@@ -558,11 +558,247 @@ def close_all_user_windows(user32: Any = None) -> tuple[bool, str]:
     return True, f"window:close_all({len(closed_titles)}个窗口: {', '.join(closed_titles[:4])})"
 
 
+_SUBHOST_PROC_RE = re.compile(
+    r"(?:appex|webview|helper|updater|crashpad|plugin|miniapp|broker|launcher|daemon|service)$",
+    re.I,
+)
+_DISTINCT_PRODUCT_SUFFIXES: tuple[tuple[str, str], ...] = (
+    ("music", "音乐"),
+    ("browser", "浏览器"),
+    ("player", "播放器"),
+    ("mail", "邮箱"),
+    ("cloud", "云盘"),
+    ("drive", "网盘"),
+    ("reader", "阅读"),
+    ("live", "直播"),
+    ("game", "游戏"),
+    ("studio", "工作室"),
+    ("store", "商店"),
+    ("todo", "待办"),
+    ("notes", "笔记"),
+    ("maps", "地图"),
+)
+_CRITICAL_SYSTEM_PROCS: frozenset[str] = frozenset({
+    "explorer.exe", "csrss.exe", "winlogon.exe", "wininit.exe", "services.exe",
+    "lsass.exe", "svchost.exe", "dwm.exe", "smss.exe", "system", "registry",
+    "taskmgr.exe", "sihost.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+    "searchhost.exe", "runtimebroker.exe", "ctfmon.exe", "conhost.exe",
+})
+
+
+def _norm_win_text(s: str) -> str:
+    return re.sub(r"[\s\-_\.\u200b\u200c\u200d\ufeff]+", "", (s or "").lower())
+
+
+def _has_ascii_word_boundary(needle: str, raw_text: str) -> bool:
+    """True when ASCII needle matches as a standalone word or prefix before digits/separator
+    (e.g. 'qq' matches 'QQ', 'QQ.exe', 'QQ 9.9', 'QQ聊天', NOT 'QQMusic' or 'QQBrowser')."""
+    if not needle or not raw_text:
+        return False
+    pat = rf"(?<![a-z]){re.escape(needle)}(?![a-z])"
+    return bool(re.search(pat, raw_text.lower()))
+
+
+def score_window_candidate(
+    query: str,
+    needles: tuple[str, ...],
+    proc_name: str,
+    win_title: str,
+    *,
+    exact: bool = False,
+    is_fg: bool = False,
+    area_bonus: int = 0,
+) -> int | None:
+    """Score a desktop window candidate against a user query with general boundary & sub-host hygiene.
+
+    Prevents short ASCII prefix collisions (e.g. 'QQ' hijacking 'QQMusic.exe' or 'QQBrowser.exe')
+    and embedded sub-host hijacks (e.g. '微信'/'Weixin' hijacking 'WeChatAppEx.exe | 微信浏览器'
+    when the user asked for the main application).
+    Returns an integer score (higher is better) or None if disqualified.
+    """
+    q_norm = _norm_win_text(query)
+    if not q_norm:
+        return None
+    proc_raw = (proc_name or "").strip().lower()
+    proc_stem_raw = proc_raw[:-4] if proc_raw.endswith(".exe") else proc_raw
+    p_low = _norm_win_text(proc_stem_raw)
+    title_raw = (win_title or "").strip()
+    t_low = _norm_win_text(title_raw)
+    if "webview2" in p_low:
+        return None
+
+    # Chrome vs Chromium derivative guard
+    if q_norm in ("chrome", "googlechrome", "谷歌浏览器") and "chromium" in t_low and "chromium" not in q_norm:
+        return None
+
+    # Reject distinct product-category suffixes absent from the user query (e.g. query='QQ' vs 'QQMusic'/'QQ音乐',
+    # query='微信' vs '微信浏览器'/'WeChatAppEx').
+    q_all = f"{query.lower()} {q_norm}"
+    is_subhost_proc = bool(_SUBHOST_PROC_RE.search(p_low))
+    if not exact:
+        for en_suf, zh_suf in _DISTINCT_PRODUCT_SUFFIXES:
+            query_wants_cat = (en_suf in q_all) or (zh_suf in q_all)
+            if query_wants_cat:
+                continue
+            # If process stem or short app-name title explicitly carries a distinct product category
+            # (e.g. qqmusic.exe, qqbrowser.exe, title='QQ音乐', title='微信浏览器'), do NOT match the base app!
+            if (en_suf in p_low) or (zh_suf in t_low and len(t_low) <= 18) or (
+                is_subhost_proc and (en_suf in t_low or zh_suf in t_low)
+            ):
+                # Allow if the needle itself explicitly matched the exact process stem (e.g. query='browser' -> browser.exe)
+                if not any(_norm_win_text(nd) == p_low for nd in needles if nd):
+                    return None
+
+    best_base: int | None = None
+    for nd in needles:
+        nd_c = _norm_win_text(nd)
+        if not nd_c:
+            continue
+        if exact:
+            if nd_c == p_low:
+                best_base = max(best_base or -999, 12)
+            elif nd_c == t_low:
+                best_base = max(best_base or -999, 9)
+            continue
+
+        if p_low and nd_c == p_low:
+            best_base = max(best_base or -999, 12)
+            continue
+        if t_low and nd_c == t_low:
+            best_base = max(best_base or -999, 10)
+            continue
+
+        # Short ASCII tokens (<= 6 chars like 'qq', 'word', 'code', 'edge') MUST obey letter boundaries
+        # so 'qq' never matches 'qqmusic' or 'code' never matches 'codec' / 'encode'!
+        is_short_ascii = nd_c.isascii() and nd_c.isalnum() and len(nd_c) <= 6
+        if is_short_ascii:
+            if proc_stem_raw and _has_ascii_word_boundary(nd_c, proc_stem_raw):
+                best_base = max(best_base or -999, 8)
+            elif title_raw and _has_ascii_word_boundary(nd_c, title_raw):
+                best_base = max(best_base or -999, 5)
+        else:
+            if p_low and nd_c in p_low:
+                best_base = max(best_base or -999, 7)
+            elif t_low and nd_c in t_low:
+                best_base = max(best_base or -999, 4)
+
+    if best_base is None:
+        return None
+    subhost_pen = -5 if is_subhost_proc else 0
+    return best_base + (2 if is_fg else 0) + area_bonus + subhost_pen
+
+
+def _get_hwnd_pid_and_proc(hwnd: int, user32: Any = None) -> tuple[int, str]:
+    if sys.platform != "win32" or not hwnd or not isinstance(hwnd, int):
+        return 0, ""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        u32 = user32 or ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        pid = wt.DWORD(0)
+        u32.GetWindowThreadProcessId(wt.HWND(hwnd), ctypes.byref(pid))
+        if not pid.value:
+            return 0, ""
+        hproc = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not hproc:
+            return int(pid.value), ""
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            sz = wt.DWORD(260)
+            if k32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(sz)):
+                return int(pid.value), os.path.basename(buf.value)
+        finally:
+            k32.CloseHandle(hproc)
+        return int(pid.value), ""
+    except Exception:
+        return 0, ""
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if sys.platform != "win32" or pid <= 0:
+        return False
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        k32 = ctypes.windll.kernel32
+        hproc = k32.OpenProcess(0x1000, False, pid)
+        if not hproc:
+            return False
+        try:
+            code = wt.DWORD(0)
+            if k32.GetExitCodeProcess(hproc, ctypes.byref(code)):
+                return int(code.value) == 259  # STILL_ACTIVE
+            return True
+        finally:
+            k32.CloseHandle(hproc)
+    except Exception:
+        return False
+
+
+def _move_hwnd_to_primary_monitor(hwnd: int, user32: Any = None) -> tuple[bool, str]:
+    """Relocate an off-monitor window cleanly onto the captured primary monitor `[0, 0, sw, sh]`."""
+    if sys.platform != "win32" or not hwnd or not isinstance(hwnd, int):
+        return False, "当前平台暂不支持移动窗口到主屏"
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        u32 = user32 or ctypes.windll.user32
+        sw = int(u32.GetSystemMetrics(0) or 1920)
+        sh = int(u32.GetSystemMetrics(1) or 1080)
+        # Restore first if maximized/minimized on secondary monitor so SetWindowPos moves cleanly
+        u32.ShowWindow(wt.HWND(hwnd), 9)  # SW_RESTORE
+        rc = wt.RECT()
+        w_px = int(sw * 0.82)
+        h_px = int(sh * 0.82)
+        if u32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(rc)):
+            rw = rc.right - rc.left
+            rh = rc.bottom - rc.top
+            if 240 <= rw <= sw:
+                w_px = rw
+            if 180 <= rh <= sh:
+                h_px = rh
+        nx = max(0, (sw - w_px) // 2)
+        ny = max(0, (sh - h_px) // 2)
+        # SWP_NOZORDER (0x0004) | SWP_SHOWWINDOW (0x0040)
+        ok = bool(u32.SetWindowPos(wt.HWND(hwnd), 0, nx, ny, w_px, h_px, 0x0044))
+        u32.BringWindowToTop(wt.HWND(hwnd))
+        u32.SetForegroundWindow(wt.HWND(hwnd))
+        return (True, f"window:move_to_primary({nx},{ny},{w_px}x{h_px})") if ok else (False, "移动窗口到主屏失败")
+    except Exception as exc:
+        return False, f"移动窗口到主屏失败: {exc}"
+
+
+def _terminate_user_process(pid: int, proc_name: str) -> tuple[bool, str]:
+    """Terminate a specific non-system user application process (used ONLY for explicit window_op op='quit')."""
+    if sys.platform != "win32" or pid <= 0 or pid == os.getpid():
+        return False, "无效或受保护的目标进程"
+    pname = (proc_name or "").strip().lower()
+    if not pname or pname in _CRITICAL_SYSTEM_PROCS or "qwendive" in pname:
+        return False, f"拒绝结束系统或受保护进程({proc_name or pid})"
+    try:
+        r = subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if r.returncode == 0 or not _is_pid_alive(pid):
+            return True, f"window:quit({proc_name},pid={pid})"
+        return False, f"结束进程失败({proc_name}): {(r.stderr or r.stdout or '').strip()[:80]}"
+    except Exception as exc:
+        return False, f"结束进程异常: {exc}"
+
+
 def execute_window_op(
     op: str,
     *,
     app: str = "",
-    focus_window_fn: Callable[[str], tuple[bool, str]] | None = None,
+    focus_window_fn: Callable[..., tuple[bool, str]] | None = None,
     hotkey_fn: Callable[[list[str]], None],
     user32: Any = None,
     uipi_check_fn: Callable[[Any], bool] | None = None,
@@ -583,7 +819,13 @@ def execute_window_op(
         if uipi_check_fn(fg_chk):
             return False, "当前目标窗口受系统保护（高完整性级别），Windows 会拦截普通进程的窗口控制操作。"
 
-    if op_k == "close" and user32 is not None:
+    if op_k == "move_to_primary":
+        if user32 is None:
+            return False, "当前平台暂不支持移动窗口到主屏"
+        fg_m = user32.GetForegroundWindow()
+        return _move_hwnd_to_primary_monitor(int(fg_m) if isinstance(fg_m, int) else 0, user32=user32)
+
+    if op_k in ("close", "quit") and user32 is not None:
         fg_hwnd = user32.GetForegroundWindow()
         blocked, why = is_desktop_or_shell_hwnd(fg_hwnd, user32)
         if blocked:
@@ -591,6 +833,24 @@ def execute_window_op(
         if is_shutdown_dialog_hwnd(fg_hwnd, user32):
             hotkey_fn(["esc"])
             return False, "检测到 Windows 关机对话框，已按 Esc 取消以防误关机"
+        tgt_pid, tgt_proc = _get_hwnd_pid_and_proc(int(fg_hwnd) if isinstance(fg_hwnd, int) else 0, user32=user32)
+        hotkey_fn(["alt", "f4"])
+        time.sleep(0.22)
+        if op_k == "quit":
+            if tgt_pid and _is_pid_alive(tgt_pid):
+                return _terminate_user_process(tgt_pid, tgt_proc)
+            return True, f"window:quit({tgt_proc or 'closed'})"
+        # Detect tray-resident processes that hid their window on Alt+F4 while staying alive in background
+        if (
+            tgt_pid
+            and tgt_proc
+            and tgt_proc.lower() not in _CRITICAL_SYSTEM_PROCS
+            and isinstance(fg_hwnd, int)
+            and (not user32.IsWindow(fg_hwnd) or not user32.IsWindowVisible(fg_hwnd))
+            and _is_pid_alive(tgt_pid)
+        ):
+            return True, f"window:close(窗口已关，但进程 {tgt_proc} 仍在后台驻留，可能最小化到托盘；如需彻底退出请用 window_op op=quit)"
+        return True, "window:close"
 
     if op_k in ("maximize", "minimize", "restore") and user32 is not None:
         hwnd = user32.GetForegroundWindow()
@@ -604,6 +864,7 @@ def execute_window_op(
         "minimize": ["win", "down"],
         "restore": ["win", "down"],
         "close": ["alt", "f4"],
+        "quit": ["alt", "f4"],
         "snap_left": ["win", "left"],
         "snap_right": ["win", "right"],
         "switch_prev": ["alt", "tab"],

@@ -112,7 +112,7 @@ _LEADING = re.compile(
     rf"(?:你)?(?:能不能|可不可以|可以|能)(?=\s*(?:{_REQUEST}))|"
     rf"在{_LOCATION}|先|再|然后|接着|顺便|接下来|现在)[\s,:]*", re.I,
 )
-_OPEN = re.compile(r"(?:打开|启动|开(?=一下|一个|个)|(?:open|launch)\s+)(?:一下)?\s*(.+)", re.I)
+_OPEN = re.compile(r"(?:打开|启动|开(?=一下|一个|个)|(?:open|launch)(?:\s+up)?\s+)(?:一下)?\s*(.+)", re.I)
 _DISPOSE = re.compile(r"(?:把|将)\s*(.+?)\s*(?:打开|启动)(?:一下)?(.*)")
 _QUALIFIER = re.compile(
     rf"(?:{_LOCATION}的?|(?:已经|已|正在)?(?:安装|装|启动|打开|运行)(?:好|了|着)?的|我(?:自己)?登录的|"
@@ -157,7 +157,9 @@ _NOT_APP = re.compile(
     r"(?:配置文件|设置文件|日志文件|工作空间|项目目录|目录夹)$|"
     r"^(?:声音|音量|音频|语音播报(?:功能)?|语言播报(?:功能)?|播报(?:功能|声音)?|麦克风|语音(?:功能|回复|模式)?|回复)$|"
     r"(?<!我)的|"
-    r"这(?:句|段|个词|几个字)|\b(?:website|webpage|url|link|first|second|current page|this page|start menu|taskbar)\b", re.I,
+    r"这(?:句|段|个词|几个字)|\b(?:website|webpage|url|link|first|second|current page|this page|start menu|taskbar|"
+    r"folders?|director(?:y|ies)|documents?|pdfs?|videos?|songs?|images?|photos?|pictures?|tabs?|windows?|popups?|dialogs?|comments?|articles?)\b|"
+    r"^\d+$", re.I,
 )
 _UNSAFE = re.compile(
     r"安装|卸载|下载|更新程序|修复程序|install(?:er)?|setup|unins\w*|updat(?:er|e)|"

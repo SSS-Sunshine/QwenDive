@@ -305,6 +305,9 @@ STRINGS: dict[str, tuple[str, str]] = {
     "set.upd_downloading": ("⬆️ 发现新版本 v{ver}，正在后台下载安装包…", "⬆️ Found v{ver}, downloading installer…"),
     "set.upd_ready": ("✨ 新版本 v{ver} 已下载就绪，点击右侧按钮立即升级！", "✨ v{ver} is downloaded and ready — click to install!"),
     "set.upd_err": ("⚠️ 检查/下载更新失败：{err}", "⚠️ Update check failed: {err}"),
+    "approval.prefix": ("⚠️ 资金/敏感确认：", "⚠️ Confirm Action: "),
+    "approval.btn_ok": ("确认继续", "Confirm"),
+    "approval.btn_cancel": ("取消", "Cancel"),
 }
 
 

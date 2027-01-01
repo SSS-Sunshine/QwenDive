@@ -197,6 +197,7 @@ from win_os_interface import (
     get_standard_user_dirs,
     is_desktop_or_shell_hwnd,
     is_shutdown_dialog_hwnd,
+    score_window_candidate,
 )
 
 # ---- 64-Bit Safe Win32 DPI-Aware + Screen Exclusion + Fast BitBlt + Direct Unicode Input ----
@@ -711,23 +712,12 @@ def focus_open_window(query: str, *, exact: bool = False, require_primary_monito
                 fg_title = fb.value.strip()
             fg_pname = _get_proc_name_for_hwnd(cur_fg)
             if fg_title and not _is_own_process_hwnd(cur_fg) and fg_title not in ("Program Manager", "Default IME"):
-                fp_low = _norm_win_text(fg_pname)
-                ft_low = _norm_win_text(fg_title)
-                is_chromium_derivative = (
-                    q_norm in ("chrome", "googlechrome", "谷歌浏览器")
-                    and "chromium" in ft_low
-                    and "chromium" not in q_norm
-                )
-                if "webview2" not in fp_low and not is_chromium_derivative:
-                    for nd in needles:
-                        nd_c = _norm_win_text(nd)
-                        if exact and nd_c not in (fp_low.removesuffix("exe"), ft_low):
-                            continue
-                        if nd_c and (nd_c in fp_low or nd_c in ft_low):
-                            desc_fg = f"{fg_pname} | {fg_title[:40]}"
-                            if require_primary_monitor and not _window_intersects_primary_monitor(cur_fg):
-                                return False, f"目标窗口({desc_fg})已激活但位于副屏（不在当前采集的主屏画面内），请勿重复 focus_window，可提醒用户将窗口拖回主屏"
-                            return True, desc_fg
+                fg_score = score_window_candidate(q, needles, fg_pname, fg_title, exact=exact, is_fg=True)
+                if fg_score is not None and fg_score >= 6:
+                    desc_fg = f"{fg_pname} | {fg_title[:40]}"
+                    if require_primary_monitor and not _window_intersects_primary_monitor(cur_fg):
+                        return False, f"目标窗口({desc_fg})已激活但位于副屏（不在当前采集的主屏画面内），请勿重复 focus_window，可调用 window_op(op='move_to_primary') 移回主屏或提醒用户"
+                    return True, desc_fg
         except Exception:
             pass
 
@@ -766,26 +756,12 @@ def focus_open_window(query: str, *, exact: bool = False, require_primary_monito
         if not title or title in ("Program Manager", "Default IME"):
             return True
         pname = _get_proc_name_for_hwnd(int(hwnd))
-        p_low = _norm_win_text(pname)
-        if "webview2" in p_low:
-            return True
-        t_low = _norm_win_text(title)
-        derivative_penalty = (
-            -3
-            if (q_norm in ("chrome", "googlechrome", "谷歌浏览器") and "chromium" in t_low and "chromium" not in q_norm)
-            else 0
+        score = score_window_candidate(
+            q, needles, pname, title, exact=exact, is_fg=(int(hwnd) == cur_fg), area_bonus=area_bonus,
         )
-        for nd in needles:
-            nd_c = _norm_win_text(nd)
-            if exact and nd_c not in (p_low.removesuffix("exe"), t_low):
-                continue
-            if nd_c and (nd_c in p_low or nd_c in t_low):
-                # Prefer exact exe match (+3), already-foreground (+2), process match (+2), visible main window (+1)
-                exact_exe = 3 if p_low.removesuffix("exe") == nd_c else (2 if nd_c in p_low else 1)
-                score = exact_exe + (2 if int(hwnd) == cur_fg else 0) + area_bonus + derivative_penalty
-                bucket = fallback_matches if is_tool else matches
-                bucket.append((score, int(hwnd), f"{pname} | {title[:40]}"))
-                break
+        if score is not None:
+            bucket = fallback_matches if is_tool else matches
+            bucket.append((score, int(hwnd), f"{pname} | {title[:40]}"))
         return True
 
     try:
@@ -804,7 +780,7 @@ def focus_open_window(query: str, *, exact: bool = False, require_primary_monito
             last_hwnd = hwnd
             if _activate_hwnd(hwnd):
                 if require_primary_monitor and not _window_intersects_primary_monitor(hwnd):
-                    return False, f"目标窗口({desc})已激活但位于副屏（不在当前采集的主屏画面内），请勿重复 focus_window，可提醒用户将窗口拖回主屏"
+                    return False, f"目标窗口({desc})已激活但位于副屏（不在当前采集的主屏画面内），请勿重复 focus_window，可调用 window_op(op='move_to_primary') 移回主屏或提醒用户"
                 return True, desc
         if is_uipi_blocked(last_hwnd):
             return False, "当前前台窗口受系统保护，无法直接切换"
@@ -1258,7 +1234,7 @@ def _execute(
                 continue
             if gestures.held and act != "wait":
                 raise ValueError("Release held inputs before other desktop actions")
-            if act in ("click", "double_click", "right_click", "scroll") or (
+            if act in ("click", "double_click", "right_click", "hover", "scroll") or (
                 act == "type" and a.get("click_first", True)
             ):
                 if "target_id" not in a and any(type(a.get(k)) is not int or not 0 <= a[k] <= 1000 for k in ("x", "y")):
@@ -1316,10 +1292,11 @@ def _execute(
                 target = str(a.get("app") or a.get("title") or a.get("label") or "").strip()
                 ok_f, desc_f = focus_open_window(target, require_primary_monitor=True)
                 if not ok_f:
+                    mk = "window_on_secondary_monitor" if "位于副屏" in desc_f else "window_not_found"
                     return {
                         "ok": False,
                         "recoverable": True,
-                        "miss_kind": "window_not_found",
+                        "miss_kind": mk,
                         "error": desc_f,
                         "win_ctx": get_window_context(include_uia=False),
                     }
@@ -1615,6 +1592,10 @@ def _execute(
                     else:
                         raise
                 gestures.pause(0.09, watch_focus=False)
+            elif act == "hover":
+                move_cursor_smooth(px, py)
+                details.append(f"hover({px},{py})")
+                time.sleep(0.32)
             elif act == "click":
                 move_cursor_smooth(px, py)
                 _click_mouse("left", check=check_target)
@@ -1765,9 +1746,15 @@ class InstantWindowsSpeaker:
         self._on_state = on_state_cb
         self._q: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._voice: Any = None
+        self._voice_zh: Any = None
+        self._voice_en: Any = None
+        self._lang: str = get_lang()
         self._stop_playback = threading.Event()
         self._speaking = False
         threading.Thread(target=self._run_sta, daemon=True).start()
+
+    def set_language(self, lang: str) -> None:
+        self._lang = "zh" if (lang or "").strip().lower().startswith(("zh", "cn")) else "en"
 
     def _run_sta(self):
         try:
@@ -1778,10 +1765,19 @@ class InstantWindowsSpeaker:
             v = win32com.client.Dispatch("SAPI.SpVoice")
             voices = v.GetVoices()
             for i in range(voices.Count):
-                desc = voices.Item(i).GetDescription()
-                if "Huihui" in desc or "Chinese" in desc or "Xiaoxiao" in desc:
-                    v.Voice = voices.Item(i)
-                    break
+                vo = voices.Item(i)
+                desc = (vo.GetDescription() or "")
+                dlow = desc.lower()
+                if self._voice_zh is None and any(k in dlow for k in ("huihui", "xiaoxiao", "yaoyao", "kangkang", "chinese", "zh-cn")):
+                    self._voice_zh = vo
+                if self._voice_en is None and any(k in dlow for k in ("zira", "jenny", "aria", "david", "mark", "english", "en-us", "en-gb")):
+                    self._voice_en = vo
+            if self._lang == "en" and self._voice_en is not None:
+                v.Voice = self._voice_en
+            elif self._voice_zh is not None:
+                v.Voice = self._voice_zh
+            elif self._voice_en is not None:
+                v.Voice = self._voice_en
             v.Rate = 2
             v.Volume = 95
             self._voice = v
@@ -1808,6 +1804,12 @@ class InstantWindowsSpeaker:
                 self._speaking = True
                 self._on_state(True)
                 try:
+                    # Dynamically match SAPI voice to active UI language (falling back to text script if needed)
+                    want_zh = self._lang == "zh" or any("\u4e00" <= ch <= "\u9fff" for ch in str(text))
+                    if want_zh and self._voice_zh is not None:
+                        self._voice.Voice = self._voice_zh
+                    elif not want_zh and self._voice_en is not None:
+                        self._voice.Voice = self._voice_en
                     # SAPI is owned by this COM apartment. An interrupt must not wait
                     # behind synchronous speech or invoke a COM object on the mic thread.
                     self._voice.Speak(text, 1 | 2 | 16)
@@ -1917,7 +1919,7 @@ elif IS_LINUX:
     move_cursor_smooth = _lx.move_cursor_smooth
     press_hotkey = _lx.press_hotkey
 
-    def focus_open_window(query: str, exact: bool = False) -> tuple[bool, str]:  # noqa: ARG001
+    def focus_open_window(query: str, exact: bool = False, require_primary_monitor: bool = False) -> tuple[bool, str]:  # noqa: ARG001
         return _lx.focus_open_window(query)
 
     def get_window_context(include_uia: bool = False) -> dict[str, Any]:
@@ -2953,6 +2955,7 @@ class QwenDiveWorker(QtCore.QObject):
                     "continuous_mode": bool(self.continuous_mode),
                     "voice_reply_enabled": bool(self.voice_reply_enabled),
                     "mic_muted": bool(self.mic_muted),
+                    "language": get_lang(),
                 }
             )
         else:
@@ -3791,6 +3794,7 @@ class QwenDiveWorker(QtCore.QObject):
                             "show_screen_intro": self.show_screen_intro,
                             "dev_mode": self.dev_mode,
                             "dev_capture_media": bool(self.dev_mode and self.dev_capture_media),
+                            "language": get_lang(),
                         }
 
                     if IS_MAC:  # Commands typed while offline must not run under the gateway's default modes.
@@ -3845,6 +3849,7 @@ class QwenDiveWorker(QtCore.QObject):
                                     "continuous_mode": bool(self.continuous_mode),
                                     "voice_reply_enabled": bool(self.voice_reply_enabled),
                                     "mic_muted": bool(self.mic_muted),
+                                    "language": get_lang(),
                                 }
                                 if self.selected_model and self.selected_model in self.available_models:
                                     cfg_payload["model"] = self.selected_model
@@ -4021,6 +4026,8 @@ class QwenDiveWorker(QtCore.QObject):
                                 self.sig_clear_approval.emit()
                             elif mtype == "speak_text":
                                 txt = str(msg.get("text", "")).strip()
+                                if msg.get("lang") and hasattr(self.speaker, "set_language"):
+                                    self.speaker.set_language(str(msg["lang"]))
                                 if txt:
                                     # DEFAULT SILENT: display reply cleanly on pill + log; speak ONLY if user opted in!
                                     if self.voice_reply_enabled:
@@ -5511,6 +5518,38 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.update_bar.hide()
         root.addWidget(self.update_bar, 0, QtCore.Qt.AlignHCenter)
 
+        # Secondary Confirmation Bar (ONLY appears for high-stakes financial / wallet / destructive actions!)
+        self.approval_bar = QtWidgets.QFrame()
+        self.approval_bar.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
+        self.approval_bar.setStyleSheet(
+            "QFrame { background: rgba(28, 22, 16, 248); border: 1px solid rgba(245, 158, 11, 210); border-radius: 13px; }"
+        )
+        al = QtWidgets.QHBoxLayout(self.approval_bar)
+        al.setContentsMargins(10, 4, 8, 4)
+        al.setSpacing(6)
+        self.approval_bar_lbl = QtWidgets.QLabel("")
+        self.approval_bar_lbl.setStyleSheet(
+            f"color: #FDE68A; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; font-weight: 600; border: none; background: transparent;"
+        )
+        self.approval_bar_lbl.setMaximumWidth(210)
+        self.btn_approve_ok = QtWidgets.QPushButton(tr("approval.btn_ok"))
+        self.btn_approve_ok.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_approve_ok.setStyleSheet(
+            f"background:#10B981; color:#FFFFFF; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:700; border-radius:8px; padding:3px 9px; border:none;"
+        )
+        self.btn_approve_ok.clicked.connect(lambda: self._decide(True))
+        self.btn_approve_cancel = QtWidgets.QPushButton(tr("approval.btn_cancel"))
+        self.btn_approve_cancel.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_approve_cancel.setStyleSheet(
+            f"background:#3F3F46; color:#F4F4F5; font-family:'{UI_FONT_FAMILY}'; font-size:{FONT_CAPTION}px; font-weight:600; border-radius:8px; padding:3px 8px; border:none;"
+        )
+        self.btn_approve_cancel.clicked.connect(lambda: self._decide(False))
+        al.addWidget(self.approval_bar_lbl)
+        al.addWidget(self.btn_approve_ok)
+        al.addWidget(self.btn_approve_cancel)
+        self.approval_bar.hide()
+        root.addWidget(self.approval_bar, 0, QtCore.Qt.AlignHCenter)
+
         self._pending_update_ver = ""
         self._pending_update_path = ""
         self._applying_update = False
@@ -5709,13 +5748,18 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             )
         )
 
-    def _on_lang_changed(self, _lang: str) -> None:
+    def _on_lang_changed(self, lang: str) -> None:
         self._apply_language()
+        if hasattr(self.worker.speaker, "set_language"):
+            self.worker.speaker.set_language(lang)
+        self.worker.enqueue({"type": "config", "language": lang})
 
     def _apply_language(self) -> None:
         hk = "⌥D" if IS_MAC else "Alt+D"
         self.console.apply_language()
         self.update_banner.apply_language()
+        self.btn_approve_ok.setText(tr("approval.btn_ok"))
+        self.btn_approve_cancel.setText(tr("approval.btn_cancel"))
         if self.orb.state == "listening" and self.status_lbl.text() in ("聆听中", "Listening"):
             self.status_lbl.setText(tr("head.listening"))
             self.pill.adjustSize()
@@ -6303,13 +6347,21 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.overlay.set_rms(r)
 
     def _on_approval(self, summary: str):
-        # Direct execution mode: auto-approve without showing any blocking confirmation popup
-        self.worker.enqueue({"type": "approval_decision", "approved": True})
+        # Secondary confirmation gate for financial / wallet / money / destructive actions.
+        # User can either click Confirm/Cancel here OR answer by voice ("confirm"/"确认" or "cancel"/"取消").
+        short = (summary or "").strip()[:36]
+        self.approval_bar_lbl.setText(f"{tr('approval.prefix')}{short}")
+        self.approval_bar.show()
+        self.adjustSize()
+        self.console.append_log(f"⚠️ {tr('approval.prefix')}{summary}")
 
     def _hide_approval(self):
-        pass
+        if self.approval_bar.isVisible():
+            self.approval_bar.hide()
+            self.adjustSize()
 
     def _decide(self, ok: bool):
+        self._hide_approval()
         self.worker.enqueue({"type": "approval_decision", "approved": ok})
 
 

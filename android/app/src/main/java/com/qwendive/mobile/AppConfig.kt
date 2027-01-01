@@ -197,6 +197,17 @@ object I18n {
         "pill.paused" to Pair("Paused", "已暂停"),
         "pill.stop" to Pair("Stop", "急停"),
         "log.title" to Pair("Live Activity Log", "实时运行日志"),
+        "a11y.guide_title" to Pair("Enable Accessibility for QwenDive", "仅需开启 QwenDive 无障碍"),
+        "a11y.guide_body" to Pair(
+            "In System Settings → Downloaded / Installed apps, scroll to \"QwenDive\" and turn it ON.\n\nOther services shown by your phone (such as Wallet, keyboards, or VPNs) are unrelated and do NOT need to be enabled.",
+            "请在系统设置 →「已下载的应用」列表中找到「QwenDive」并开启。\n\n列表里显示的其他应用（如小米钱包、输入法、VPN 等）都是手机自带或已装的其他软件，与 QwenDive 无关，无需开启。"
+        ),
+        "a11y.guide_ok" to Pair("Open Settings", "去设置找到 QwenDive"),
+        "a11y.guide_cancel" to Pair("Cancel", "取消"),
+        "approval.confirm" to Pair("Confirm", "确认继续"),
+        "approval.cancel" to Pair("Cancel", "取消"),
+        "approval.prefix" to Pair("⚠️ Confirm: ", "⚠️ 资金/敏感确认："),
+        "takeover.resume" to Pair("Resume", "我好了，继续"),
     )
 
     fun tr(ctx: Context, key: String): String = trLang(AppConfig.getLang(ctx), key)

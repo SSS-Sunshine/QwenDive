@@ -79,8 +79,12 @@ interface GatewayEventSink {
         points: List<Pair<Float, Float>> = emptyList(),
     )
     fun onCallout(x1: Float, y1: Float, x2: Float, y2: Float, title: String, text: String, circle: Boolean, durationMs: Long)
-    fun onSpeakText(text: String)
+    fun onSpeakText(text: String, lang: String = "")
     fun onClientControl(op: String) {}
+    fun onApprovalRequest(summary: String, category: String = "sensitive") {}
+    fun onApprovalClosed() {}
+    fun onTakeOverRequest(reason: String) {}
+    fun onTakeOverClosed() {}
 }
 
 /**
@@ -218,10 +222,25 @@ class GatewayClient(
                 put("show_screen_intro", false)
                 put("tts_engine", "client_sapi")
                 put("voice_reply_enabled", AppConfig.isTtsEnabled(context))
+                put("language", AppConfig.getLang(context))
                 put("max_lanes", 4)
                 put("model", AppConfig.getSelectedModel(context))
             }
         )
+    }
+
+    fun sendApprovalDecision(approved: Boolean) {
+        sendJson(JSONObject().apply {
+            put("type", "approval_decision")
+            put("approved", approved)
+        })
+    }
+
+    fun sendTakeOverDone(resumed: Boolean) {
+        sendJson(JSONObject().apply {
+            put("type", "take_over_done")
+            put("resumed", resumed)
+        })
     }
 
     fun sendPartialTranscript(text: String) {
@@ -375,9 +394,51 @@ class GatewayClient(
                             }
                         }
                     } else {
-                        JSONObject().apply {
-                            put("ok", false)
-                            put("error", "Accessibility Service is disabled on phone")
+                        // Even before Accessibility Service is toggled on, pure `open_app` / `wait` actions can still
+                        // launch apps via PackageManager so first-time users aren't hard-blocked on "open settings"!
+                        var canRunWithoutA11y = actions.length() > 0
+                        for (idx in 0 until actions.length()) {
+                            val actName = actions.optJSONObject(idx)?.optString("act", "")?.trim()?.lowercase().orEmpty()
+                            if (actName !in setOf("open_app", "focus_window", "wait")) {
+                                canRunWithoutA11y = false
+                                break
+                            }
+                        }
+                        if (canRunWithoutA11y) {
+                            var okAll = true
+                            var errMsg = ""
+                            val dets = ArrayList<String>()
+                            var cands: List<String> = emptyList()
+                            var hints: List<String> = emptyList()
+                            for (idx in 0 until actions.length()) {
+                                val aObj = actions.optJSONObject(idx) ?: continue
+                                val actName = aObj.optString("act", "").trim().lowercase()
+                                if (actName == "wait") {
+                                    delay(aObj.optInt("ms", 500).coerceIn(100, 4000).toLong())
+                                } else {
+                                    val out = AppCatalog.launch(context, aObj.optString("app", "").trim())
+                                    dets.add(out.detail)
+                                    if (!out.ok) {
+                                        okAll = false
+                                        errMsg = out.detail
+                                        cands = out.candidates
+                                        hints = out.installedHints
+                                        break
+                                    }
+                                }
+                            }
+                            JSONObject().apply {
+                                put("ok", okAll)
+                                put("detail", dets.joinToString("; "))
+                                if (errMsg.isNotEmpty()) put("error", errMsg)
+                                if (cands.isNotEmpty()) put("candidates", JSONArray(cands))
+                                if (hints.isNotEmpty()) put("installed_hints", JSONArray(hints))
+                            }
+                        } else {
+                            JSONObject().apply {
+                                put("ok", false)
+                                put("error", "Accessibility Service is disabled on phone")
+                            }
                         }
                     }
                     res.put("type", "exec_result")
@@ -498,7 +559,29 @@ class GatewayClient(
 
             "speak_text" -> {
                 val t = data.optString("text", "")
-                if (t.isNotEmpty()) sink.onSpeakText(t)
+                val lg = data.optString("lang", "")
+                if (t.isNotEmpty()) sink.onSpeakText(t, lg)
+            }
+
+            "approval_request" -> {
+                val sum = data.optString("summary", "Sensitive action")
+                val cat = data.optString("category", "sensitive")
+                SessionLogBus.post("⚠️ Approval required: $sum")
+                sink.onApprovalRequest(sum, cat)
+            }
+
+            "approval_closed" -> {
+                sink.onApprovalClosed()
+            }
+
+            "take_over_request" -> {
+                val reason = data.optString("reason", "Please complete this step manually, then tap Resume.")
+                SessionLogBus.post("✋ Take over: $reason")
+                sink.onTakeOverRequest(reason)
+            }
+
+            "take_over_closed" -> {
+                sink.onTakeOverClosed()
             }
 
             "client_control" -> {

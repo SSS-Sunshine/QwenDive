@@ -125,25 +125,73 @@ object AppCatalog {
         return list
     }
 
+    fun tokenizeQuery(raw: String): List<String> {
+        val nfkc = Normalizer.normalize(raw, Normalizer.Form.NFKC).lowercase().trim()
+        return nfkc.split(Regex("[\\s\\p{Punct}_]+")).filter { it.length >= 2 }
+    }
+
     fun resolveApp(query: String, apps: List<InstalledAppEntry>): Pair<InstalledAppEntry?, List<String>> {
         val qRaw = query.trim()
         val qNorm = normalizeText(qRaw)
         val qPhon = phoneticEn(qRaw)
+        val qTokens = tokenizeQuery(qRaw)
         if (qNorm.isEmpty()) return Pair(null, emptyList())
 
         // 1. Exact package name or exact normalized display label
         apps.firstOrNull { it.packageName.equals(qRaw, ignoreCase = true) || it.normLabel == qNorm }
             ?.let { return Pair(it, listOf(it.label)) }
 
-        // 2. Substring match on normalized display label or last package segment
+        // 2. Multi-token vendor+product scoring (e.g. "Google Maps" -> "Maps" / com.google.android.apps.maps
+        // beats generic "Google" / com.google.android.googlequicksearchbox with ZERO app hardcoding!)
+        if (qTokens.size >= 2) {
+            val scoredMulti = apps.mapNotNull { entry ->
+                val labelTokens = tokenizeQuery(entry.label).toSet()
+                val pkgSegs = entry.packageName.lowercase().split('.').filter { it.length >= 2 }.toSet()
+                val allSegs = labelTokens + pkgSegs
+                val matchedTokens = qTokens.count { tok ->
+                    tok in allSegs || entry.normLabel.contains(tok) || pkgSegs.any { it == tok }
+                }
+                if (matchedTokens == 0) return@mapNotNull null
+                val lastTok = qTokens.last()
+                val exactLastLabel = entry.normLabel == lastTok || lastTok in labelTokens
+                val exactLastPkg = lastTok in pkgSegs
+                val fullCover = matchedTokens == qTokens.size
+                if (!fullCover && !exactLastLabel) return@mapNotNull null
+                val score = (if (fullCover) 100 else 0) +
+                    matchedTokens * 20 +
+                    (if (exactLastLabel) 30 else 0) +
+                    (if (exactLastPkg) 15 else 0) +
+                    entry.normLabel.length.coerceAtMost(16)
+                Pair(score, entry)
+            }.sortedByDescending { it.first }
+
+            if (scoredMulti.size == 1) {
+                return Pair(scoredMulti[0].second, listOf(scoredMulti[0].second.label))
+            }
+            if (scoredMulti.size >= 2 && scoredMulti[0].first > scoredMulti[1].first + 10) {
+                return Pair(scoredMulti[0].second, listOf(scoredMulti[0].second.label))
+            }
+        }
+
+        // 3. Substring match on normalized display label or last package segment
         val subMatches = apps.filter {
             (qNorm.length >= 2 && (it.normLabel.contains(qNorm) || qNorm.contains(it.normLabel) && it.normLabel.length >= 2)) ||
                 it.packageName.substringAfterLast('.').equals(qNorm, ignoreCase = true)
         }
         if (subMatches.size == 1) return Pair(subMatches[0], listOf(subMatches[0].label))
-        if (subMatches.size > 1) return Pair(null, subMatches.take(6).map { it.label })
+        if (subMatches.size > 1) {
+            // Break ties when one candidate matches the specific trailing noun or full package segments
+            if (qTokens.size >= 2) {
+                val lastTok = qTokens.last()
+                val specific = subMatches.filter {
+                    it.normLabel == lastTok || it.packageName.substringAfterLast('.').equals(lastTok, ignoreCase = true)
+                }
+                if (specific.size == 1) return Pair(specific[0], listOf(specific[0].label))
+            }
+            return Pair(null, subMatches.take(6).map { it.label })
+        }
 
-        // 3. General phonetic / ordered-subsequence match (e.g. ASR consonant confusion)
+        // 4. General phonetic / ordered-subsequence match (e.g. ASR consonant confusion)
         if (qPhon.length >= 3) {
             val phonExact = apps.filter { it.phonetic == qPhon }
             if (phonExact.size == 1) return Pair(phonExact[0], listOf(phonExact[0].label))

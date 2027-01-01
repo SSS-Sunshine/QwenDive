@@ -40,6 +40,11 @@ class FloatingOrbService : Service(), GatewayEventSink {
     private lateinit var btnCta: CtaActionButton
     private lateinit var quickInputRow: LinearLayout
     private lateinit var edQuickCmd: EditText
+    private lateinit var approvalRow: LinearLayout
+    private lateinit var lblApprovalText: TextView
+    private lateinit var btnApproveOk: Button
+    private lateinit var btnApproveCancel: Button
+    private var approvalIsTakeOver: Boolean = false
 
     private lateinit var gateway: GatewayClient
     private lateinit var voice: VoiceController
@@ -92,7 +97,17 @@ class FloatingOrbService : Service(), GatewayEventSink {
                 val cmd = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 if (cmd.isNotBlank()) gateway.sendTypedCommand(cmd)
             }
-            ACTION_SYNC_CONFIG -> gateway.sendConfig()
+            ACTION_SYNC_CONFIG -> {
+                val curLang = AppConfig.getLang(this)
+                voice.setLanguage(curLang)
+                gateway.sendConfig()
+                mainHandler.post {
+                    edQuickCmd.hint = I18n.tr(this, "hint.quick_cmd")
+                    btnApproveOk.text = I18n.tr(this, if (approvalIsTakeOver) "takeover.resume" else "approval.confirm")
+                    btnApproveCancel.text = I18n.tr(this, "approval.cancel")
+                    updateCaption(I18n.tr(this, if (micActive) "pill.listening" else "pill.paused"))
+                }
+            }
             ACTION_STOP_SERVICE -> stopSelf()
         }
         return START_STICKY
@@ -275,6 +290,67 @@ class FloatingOrbService : Service(), GatewayEventSink {
         quickInputRow.addView(btnSend, LinearLayout.LayoutParams(dp(32), dp(32)))
         pillRoot.addView(quickInputRow)
 
+        // Secondary Confirmation / Take-Over inline row (ONLY visible during financial/wallet/sensitive checkpoints!)
+        approvalRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(7), 0, dp(1))
+        }
+        lblApprovalText = TextView(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.parseColor("#FDE68A"))
+            paint.isFakeBoldText = true
+            maxLines = 2
+            setPadding(dp(2), 0, dp(6), 0)
+        }
+        btnApproveOk = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            isAllCaps = false
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+            setBackgroundColor(Color.parseColor("#10B981"))
+            minimumHeight = 0
+            minHeight = 0
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setOnClickListener {
+                approvalRow.visibility = View.GONE
+                if (approvalIsTakeOver) {
+                    gateway.sendTakeOverDone(true)
+                } else {
+                    gateway.sendApprovalDecision(true)
+                }
+            }
+        }
+        btnApproveCancel = Button(this).apply {
+            typeface = UiTokens.FONT_FAMILY
+            isAllCaps = false
+            textSize = UiTokens.SIZE_CAPTION
+            setTextColor(Color.parseColor("#F4F4F5"))
+            setBackgroundResource(R.drawable.bg_btn_ghost_dark)
+            minimumHeight = 0
+            minHeight = 0
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            setOnClickListener {
+                approvalRow.visibility = View.GONE
+                if (approvalIsTakeOver) {
+                    gateway.sendTakeOverDone(false)
+                } else {
+                    gateway.sendApprovalDecision(false)
+                }
+            }
+        }
+        approvalRow.addView(lblApprovalText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        approvalRow.addView(btnApproveOk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        approvalRow.addView(btnApproveCancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        pillRoot.addView(approvalRow)
+
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -401,8 +477,47 @@ class FloatingOrbService : Service(), GatewayEventSink {
         canvasView.showCallout(x1, y1, x2, y2, title, text, circle, durationMs)
     }
 
-    override fun onSpeakText(text: String) {
-        voice.speakIfEnabled(text)
+    override fun onSpeakText(text: String, lang: String) {
+        voice.speakIfEnabled(text, langOverride = lang)
+    }
+
+    override fun onApprovalRequest(summary: String, category: String) {
+        mainHandler.post {
+            approvalIsTakeOver = false
+            lblApprovalText.text = "${I18n.tr(this, "approval.prefix")}${summary.take(40)}"
+            btnApproveOk.text = I18n.tr(this, "approval.confirm")
+            btnApproveCancel.text = I18n.tr(this, "approval.cancel")
+            approvalRow.visibility = View.VISIBLE
+            updateCaption(summary.take(36))
+        }
+    }
+
+    override fun onApprovalClosed() {
+        mainHandler.post {
+            if (!approvalIsTakeOver) {
+                approvalRow.visibility = View.GONE
+            }
+        }
+    }
+
+    override fun onTakeOverRequest(reason: String) {
+        mainHandler.post {
+            approvalIsTakeOver = true
+            lblApprovalText.text = "✋ ${reason.take(46)}"
+            btnApproveOk.text = I18n.tr(this, "takeover.resume")
+            btnApproveCancel.text = I18n.tr(this, "approval.cancel")
+            approvalRow.visibility = View.VISIBLE
+            updateCaption(reason.take(36))
+        }
+    }
+
+    override fun onTakeOverClosed() {
+        mainHandler.post {
+            if (approvalIsTakeOver) {
+                approvalRow.visibility = View.GONE
+                approvalIsTakeOver = false
+            }
+        }
     }
 
     override fun onClientControl(op: String) {

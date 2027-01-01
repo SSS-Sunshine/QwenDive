@@ -68,9 +68,8 @@ class VoiceController(
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
-            val loc = if (AppConfig.getLang(context) == "zh") Locale.SIMPLIFIED_CHINESE else Locale.US
+            applyTtsLocale(AppConfig.getLang(context))
             try {
-                tts?.language = loc
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         ttsSpeaking = true
@@ -110,9 +109,25 @@ class VoiceController(
         }
     }
 
-    fun speakIfEnabled(text: String) {
+    fun setLanguage(lang: String) {
+        applyTtsLocale(lang)
+    }
+
+    private fun applyTtsLocale(lang: String) {
+        if (!ttsReady) return
+        val loc = if (lang.trim().lowercase().startsWith("zh")) Locale.SIMPLIFIED_CHINESE else Locale.US
+        try {
+            tts?.language = loc
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun speakIfEnabled(text: String, langOverride: String = "") {
         val clean = text.trim()
         if (!AppConfig.isTtsEnabled(context) || !ttsReady || clean.isEmpty()) return
+        val effLang = langOverride.ifBlank { AppConfig.getLang(context) }
+        val hasCjk = clean.any { it in '\u4e00'..'\u9fff' }
+        applyTtsLocale(if (hasCjk) "zh" else effLang)
         val uttId = "qd-${System.currentTimeMillis()}"
         activeTtsUtteranceId = uttId
         ttsSpeaking = true

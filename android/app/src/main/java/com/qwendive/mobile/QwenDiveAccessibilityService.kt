@@ -452,19 +452,39 @@ class QwenDiveAccessibilityService : AccessibilityService() {
                     val clickFirst = a.optBoolean("click_first", true)
                     val clear = a.optBoolean("clear", false)
                     val pressEnter = a.optBoolean("press_enter", false)
-                    if (clickFirst && a.has("x") && a.has("y")) {
-                        val (px, py) = resolvePoint(a, sw, sh)
-                        dispatchTap(px, py, 70L)
-                        delay(300L)
+                    val hasCoords = a.has("x") && a.has("y")
+                    val tapPt = if (hasCoords) resolvePoint(a, sw, sh) else null
+
+                    // Focus-preserving check: if an editable EditText ALREADY holds input focus (e.g. Step 1
+                    // clicked a fake search pill and opened a dedicated search screen with an auto-focused EditText!),
+                    // only tap (x, y) when (x, y) actually hits a DIFFERENT editable field — otherwise tapping stale
+                    // coordinates would steal focus away from the real input box!
+                    val existingFocused = findCurrentlyFocusedEditable()
+                    val hitAtTap = if (tapPt != null) findEditableAtPoint(tapPt.first, tapPt.second) else null
+                    val shouldTap = clickFirst && tapPt != null && (
+                        existingFocused == null || (hitAtTap != null && hitAtTap != existingFocused)
+                    )
+                    if (shouldTap) {
+                        val pt = tapPt!!
+                        dispatchTap(pt.first, pt.second, 70L)
+                        delay(240L)
                     }
-                    val ok = injectTextIntoFocusedNode(text, clear = clear, pressEnter = pressEnter)
+                    var ok = injectTextIntoFocusedNode(text, clear = clear, pressEnter = pressEnter, tapPt = tapPt)
+                    if (!ok) {
+                        // Search activities / WebView inputs often take 250-600ms to mount their EditText after a tap
+                        for (waitMs in longArrayOf(240L, 380L)) {
+                            delay(waitMs)
+                            ok = injectTextIntoFocusedNode(text, clear = clear, pressEnter = pressEnter, tapPt = tapPt)
+                            if (ok) break
+                        }
+                    }
                     details.add("type(len=${text.length},enter=$pressEnter)=$ok")
                     if (!ok) {
                         allOk = false
                         lastError = "No editable input box focused for typing"
                         break
                     }
-                    delay(260L)
+                    delay(220L)
                 }
 
                 "phone_op" -> {
@@ -610,15 +630,108 @@ class QwenDiveAccessibilityService : AccessibilityService() {
             }
         } ?: false
 
+    private fun isNodeEditable(node: AccessibilityNodeInfo): Boolean {
+        val cls = node.className?.toString().orEmpty()
+        return node.isEditable || cls.contains("EditText", ignoreCase = true) || cls.contains("AutoComplete", ignoreCase = true)
+    }
+
+    private fun candidateAppRoots(): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        findBestAppRootNode()?.let { roots.add(it) }
+        val active = rootInActiveWindow
+        if (active != null && roots.none { it == active }) roots.add(active)
+        try {
+            val allWins = windows
+            if (allWins != null) {
+                for (w in allWins) {
+                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val r = w.root ?: continue
+                    val pkg = r.packageName?.toString()?.trim().orEmpty()
+                    if (!isImeOrSelfPackage(pkg) && roots.none { it == r }) {
+                        roots.add(r)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return roots
+    }
+
+    private fun collectEditableNodes(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>, depth: Int = 0) {
+        if (depth > 16 || out.size >= 24 || !node.isVisibleToUser) return
+        if (isNodeEditable(node)) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            val c = node.getChild(i) ?: continue
+            collectEditableNodes(c, out, depth + 1)
+        }
+    }
+
+    private fun findCurrentlyFocusedEditable(): AccessibilityNodeInfo? {
+        for (r in candidateAppRoots()) {
+            val f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (f != null && isNodeEditable(f) && f.isVisibleToUser) return f
+        }
+        return null
+    }
+
+    private fun findEditableAtPoint(px: Float, py: Float): AccessibilityNodeInfo? {
+        val ix = px.roundToInt()
+        val iy = py.roundToInt()
+        val edits = ArrayList<AccessibilityNodeInfo>()
+        for (r in candidateAppRoots()) {
+            collectEditableNodes(r, edits)
+        }
+        val rBox = Rect()
+        return edits.firstOrNull { n ->
+            n.getBoundsInScreen(rBox)
+            rBox.contains(ix, iy)
+        }
+    }
+
+    private fun findBestEditableNode(tapPt: Pair<Float, Float>?): AccessibilityNodeInfo? {
+        val edits = ArrayList<AccessibilityNodeInfo>()
+        for (r in candidateAppRoots()) {
+            val f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (f != null && isNodeEditable(f) && f.isVisibleToUser) return f
+            collectEditableNodes(r, edits)
+        }
+        if (edits.isEmpty()) return null
+        if (tapPt != null) {
+            val rBox = Rect()
+            val ix = tapPt.first.roundToInt()
+            val iy = tapPt.second.roundToInt()
+            edits.firstOrNull { n ->
+                n.getBoundsInScreen(rBox)
+                rBox.contains(ix, iy)
+            }?.let { return it }
+            // Pick closest visible EditText to the tap point
+            return edits.minByOrNull { n ->
+                n.getBoundsInScreen(rBox)
+                val dx = rBox.exactCenterX() - tapPt.first
+                val dy = rBox.exactCenterY() - tapPt.second
+                dx * dx + dy * dy
+            }
+        }
+        return edits.firstOrNull()
+    }
+
     /**
      * Inject Unicode text directly via Accessibility ACTION_SET_TEXT with automatic Clipboard+PASTE fallback
      * so Chinese & English input works out-of-the-box with ZERO ADBKeyboard installation!
      */
-    private fun injectTextIntoFocusedNode(text: String, clear: Boolean, pressEnter: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: findFirstEditable(root)
-            ?: return false
+    private fun injectTextIntoFocusedNode(
+        text: String,
+        clear: Boolean,
+        pressEnter: Boolean,
+        tapPt: Pair<Float, Float>? = null,
+    ): Boolean {
+        val target = findBestEditableNode(tapPt) ?: return false
+        if (!target.isFocused) {
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
 
         val existing = if (clear) "" else (target.text?.toString() ?: "")
         val combined = if (clear || existing.isEmpty()) text else "$existing$text"
@@ -631,6 +744,13 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         if (!ok) {
             // Fallback: Clipboard + ACTION_PASTE for custom WebView/Compose/Flutter inputs
             try {
+                if (clear && !target.text.isNullOrEmpty()) {
+                    val sel = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, target.text.length)
+                    }
+                    target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
+                }
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("QwenDive", text))
                 ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
@@ -643,16 +763,6 @@ class QwenDiveAccessibilityService : AccessibilityService() {
             target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
         return ok
-    }
-
-    private fun findFirstEditable(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
-        if (depth > 14 || !node.isVisibleToUser) return null
-        if (node.isEditable) return node
-        for (i in 0 until node.childCount) {
-            val c = node.getChild(i) ?: continue
-            findFirstEditable(c, depth + 1)?.let { return it }
-        }
-        return null
     }
 
     private fun executePhoneOp(op: String): Boolean {

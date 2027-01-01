@@ -21,6 +21,28 @@ def is_command_destructive(cmd: str) -> bool:
 
 
 _POWER_ACTION_RE = re.compile(r"关机|重启电脑|注销|休眠|睡眠|shut\s*down|power\s*off|reboot", re.I)
+
+# General class-level financial / wallet / money / payment / purchase / transfer semantics (zero app hardcoding).
+_FINANCIAL_ACTION_RE = re.compile(
+    r"支付|付款|去付款|立即付款|确认付款|确认支付|扫码支付|刷卡|转账|汇款|充值|立即充值|提现|打赏|发红包|"
+    r"买单|下单|立即下单|提交订单|确认订单|结算|去结算|立即购买|确认购买|开通会员|续费|自动续费|扣款|"
+    r"钱包|银行卡|信用卡|借记卡|收款码|付款码|余额支付|零钱|"
+    r"\b(?:pay(?:\s+now)?|payment|checkout|check\s+out|place\s+order|confirm\s+(?:order|pay(?:ment)?|purchase|transfer)|"
+    r"transfer(?:\s+money)?|send\s+money|wire\s+transfer|purchase|buy\s+now|withdraw(?:al)?|deposit|"
+    r"recharge|top[\s-]*up|wallet|billing|credit\s*card|debit\s*card|bank\s+transfer|subscribe|renew|donate|tip\s+now)\b",
+    re.I,
+)
+_FINANCIAL_BENIGN_DISMISS_RE = re.compile(
+    r"关闭|关掉|取消|叉掉|返回|退出|最小化|忽略|跳过|不买|不付|不充|不要充|不续|"
+    r"\b(?:close|dismiss|cancel|back|exit|minimize|skip|ignore|decline|no\s+thanks)\b",
+    re.I,
+)
+_FINANCIAL_READONLY_ACTS = frozenset({"wait", "scroll", "hover", "annotate", "draw", "callout", "recall_memory"})
+_FINANCIAL_SUBMIT_HOTKEYS: set[frozenset[str]] = {
+    frozenset({"enter"}),
+    frozenset({"ctrl", "enter"}),
+    frozenset({"cmd", "enter"}),
+}
 _EXPLICIT_CLOSE_ALL_RE = re.compile(
     r"(?:关闭|关掉|全关|清空).{0,6}(?:所有|全部|全部的|所有的)(?:窗口|应用|程序|软件|东西)|"
     r"(?:所有|全部)(?:窗口|应用|程序|软件).{0,4}(?:关闭|关掉|全关)|"
@@ -114,8 +136,64 @@ def sanitize_click_text_actions(actions: list[dict]) -> list[dict]:
     return out
 
 
-def contains_sensitive_command(actions: list[dict]) -> bool:
-    # Check every shell action, plus any UI action attempting OS power/shutdown operations.
+def contains_financial_action(
+    actions: list[dict],
+    user_text: str = "",
+    win_ctx: dict | None = None,
+) -> tuple[bool, str]:
+    """Detect any money/wallet/payment/transfer/purchase action requiring explicit secondary user confirmation.
+
+    Returns `(True, reason_tag)` when the batch would execute a financial/wallet action (opening a wallet/payment
+    flow, clicking a pay/transfer/checkout/buy/recharge/withdraw button, typing into a payment/amount field,
+    or submitting a payment form). Benign dismissals (e.g. closing an unsolicited recharge popup) and pure
+    read-only/navigation steps (`scroll`/`hover`/`wait`) are NEVER falsely blocked.
+    """
+    if not actions:
+        return False, ""
+    fg_title = str((win_ctx or {}).get("foreground_title") or "")
+    fg_app = str((win_ctx or {}).get("foreground_app") or "")
+    fg_is_financial = bool(_FINANCIAL_ACTION_RE.search(f"{fg_title} {fg_app}"))
+    user_is_financial = bool(_FINANCIAL_ACTION_RE.search(user_text or "")) and not bool(
+        _FINANCIAL_BENIGN_DISMISS_RE.search(user_text or "")
+    )
+
+    for action in actions:
+        act = str(action.get("act", "")).strip().lower()
+        if act in _FINANCIAL_READONLY_ACTS:
+            continue
+        lbl = str(action.get("label") or "")
+        txt = str(action.get("text") or "")
+        app = str(action.get("app") or "")
+        url = str(action.get("url") or "")
+        combined = f"{lbl} {txt} {app} {url}".strip()
+
+        # Closing / dismissing / backing out of a recharge/payment modal is ALWAYS safe — never gate!
+        if _FINANCIAL_BENIGN_DISMISS_RE.search(lbl) or (
+            act == "window_op" and str(action.get("op", "")).strip().lower() in ("close", "minimize", "quit")
+        ) or (
+            act == "browser_op" and str(action.get("op", "")).strip().lower() in ("back", "close_tab")
+        ) or (
+            act == "phone_op" and str(action.get("op", "")).strip().lower() in ("back", "home")
+        ):
+            continue
+
+        # 1. Explicit financial/wallet label, target text, app, or payment URL
+        if _FINANCIAL_ACTION_RE.search(combined):
+            return True, "financial"
+
+        # 2. Mutating submit/click/type inside an already-open financial/wallet screen when user goal involves money
+        if fg_is_financial and user_is_financial:
+            if act in ("click", "double_click", "click_text", "type", "open_app"):
+                return True, "financial"
+            if act == "hotkey":
+                ks = frozenset(str(k).strip().lower() for k in (action.get("keys") or []) if str(k).strip())
+                if ks in _FINANCIAL_SUBMIT_HOTKEYS:
+                    return True, "financial"
+    return False, ""
+
+
+def contains_sensitive_command(actions: list[dict], user_text: str = "", win_ctx: dict | None = None) -> bool:
+    # Check every destructive shell action, OS power/shutdown action, and financial/wallet action.
     for action in actions:
         act = str(action.get("act", "")).lower()
         if act == "bg_subtask" and is_command_destructive(str(action.get("cmd", ""))):
@@ -124,19 +202,25 @@ def contains_sensitive_command(actions: list[dict]) -> bool:
             lbl = f"{action.get('label', '')} {action.get('text', '')}"
             if _POWER_ACTION_RE.search(lbl):
                 return True
-    return False
+    fin_hit, _ = contains_financial_action(actions, user_text=user_text, win_ctx=win_ctx)
+    return fin_hit
 
 
 def voice_decision(text: str) -> bool | None:
     """Only an explicit, standalone affirmative can authorize a pending batch."""
     reply = text.casefold().strip(" \t\r\n。！.!，,")
-    if reply in {"确认", "确认执行", "批准", "同意", "执行", "可以", "行", "好", "好的", "ok", "yes"}:
+    if reply in {
+        "确认", "确认执行", "确认继续", "确认支付", "确认付款", "批准", "同意", "执行", "继续", "继续执行",
+        "可以", "行", "好", "好的", "ok", "okay", "yes", "yeah", "confirm", "confirmed", "approve",
+        "allow", "proceed", "continue", "go ahead", "do it",
+    }:
         return True
     # A separate rejection can follow criticism. Never strip a prefix to grant approval.
     if feedback_signal(reply) == "mixed":
         reply = re.split(r"[，,。；;！!]", reply)[-1].strip()
     if is_stop_intent(reply) or reply in {
-        "no", "拒绝", "不要", "不行", "不同意", "不可以", "别执行", "不执行", "不要执行", "不用了",
+        "no", "nope", "cancel", "deny", "reject", "abort", "stop", "don't", "do not",
+        "拒绝", "不要", "不行", "不同意", "不可以", "别执行", "不执行", "不要执行", "不用了", "取消", "算了",
     }:
         return False
     return None

@@ -7,9 +7,9 @@ from dataclasses import dataclass
 # Trim at clause boundaries only. Never normalize spaces or punctuation in a query.
 _PREFIX = re.compile(
     r"^(?:hey\b|qwen\s*dive|sky\s*dive|千跃|问跃|天问|小云|助手|请你?|麻烦你?|帮我|给我|"
-    r"帮忙|请帮忙|劳驾|我想(?:请你)?|你能不能|能不能|能否|可不可以|可以帮我|"
+    r"帮忙|请帮忙|劳驾|我想(?:请你)?|你能不能|能不能|能否|可不可以|可以帮我|能帮我|能给我|可以给我|"
     r"(?:等|等到)(?:你|助手)?(?:做|处理|执行|操作)完(?:了|之后|以后|后)?|"
-    r"(?:你)?自己|你随便|随便|"
+    r"(?:你)?(?:自动|自己|随便)|"
     r"(?:来|喂+|哎+|诶|嗯+|啊+|那个|对了|(?:这是)?新问题|新任务|调整(?:一下)?刚才的(?:操作|任务)?)[，,\s]+|"
     r"现在|先|再|然后|接着|接下来|顺便|继续|please\b|could you\b|can you\b)[\s，,。:：]*", re.I,
 )
@@ -62,10 +62,13 @@ _CONTROL = re.compile(
     r"下载|克隆|拉取|解压|安装|配置|创建|生成|"
     r"开一把|开一局|玩一下|玩几关|打一把|出牌|结束回合|跳过回合|继续玩|"
     r"给[^，,。；;！？?!\n]{1,20}(?:发|说|回|点|转|留)|跟[^，,。；;！？?!\n]{1,16}(?:说|发)|告诉(?!我)[^，,。；;！？?!\n]{1,16}|"
-    r"松开|快捷键|新建|删除|卸载|发送|提交|保存|切换|切到|最小化|最大化|执行|运行|重启|"
+    r"问(?:一下|一问|问)(?:他|她|它|对方|老板|同事|朋友|群里|客服)|"
+    r"调整|调节|修改|改动|旋转|翻页|调[高低大小到至成]|放到|放入|移到|移动到|传到|传给|发给|总结到|汇总到|整理到|写到|"
+    r"找到(?!原因|问题)|刷(?:金币|广告|视频|一下)|"
+    r"松开|快捷键|新建|删除|删了|删掉|卸载|发送|提交|保存|切换|切到|最小化|最大化|执行|运行|重启|"
     r"播放|下一页|上一页|算|计算|回车|把|将|跳转|回到|刷新|设置|退出|截[屏图]|剪切|全选|撤销|撤回|全屏|恢复|"
-    r"在.{1,28}(?:搜|查找|点击|打开|拖动|输入)|\d+\s*[加减乘除+*/-]|"
-    r"(?:open|launch|search|find|click|drag|swipe|scroll|press|select|close|save)\b)", re.I,
+    r"在.{1,28}(?:搜|查找|找|点击|打开|拖动|输入)|\d+\s*[加减乘除+*/-]|"
+    r"(?:open|launch|search|find|click|drag|swipe|scroll|press|select|close|save|adjust|rotate|move|send|delete)\b)", re.I,
 )
 _PAIRS = {'“': '”', '「': '」', '『': '』', '"': '"', '‘': '’'}
 
@@ -78,38 +81,58 @@ class Request:
 
 
 _SPEECH_FRAME_PREFIX = re.compile(
-    r"^(?:(?:我(?:说|找|指|要|想|让)?的是|我的意思是|我是说|我是让|而?是|直接|说)(?:让你?|你)?[\s，,：:]*)+",
+    r"^(?:(?:我(?:说|找|指|要|想|让)的是|我的意思是|我是说|我是让|我让你?|我要你|我叫你|而?是|直接|说|你)(?:帮我|给我|去|再)?[\s，,：:]*)+",
     re.I,
 )
 _REJECTION_LEAD_RE = re.compile(
     r"^(?:(?:呃|额|嗯|哎|喂|你|刚才|刚刚)[，,\s]*)*"
-    r"(?:(?:[这那][个里边]?[^，,。！？?]{0,8})?(?:不对|错了)|不用|不要|别|不是|为什么你|你怎么|谁让你|我没(?:有)?让你)",
+    r"(?:(?:[这那][个里边]?[^，,。！？?]{0,8})?(?:不对|错了|没找到|搞错了|做错了)|"
+    r"你是不是(?:做错了|搞错了|点错了|搜错了)|不用|不要|别|不是|为什么你|你怎么|怎么(?:是|变成|歪了)|谁让你|我没(?:有)?让你)",
     re.I,
 )
 
 
+def _strip_clause_frames(clause: str) -> str:
+    c = clause.strip()
+    for _ in range(10):
+        pm = _PREFIX.match(c)
+        if pm:
+            c = c[pm.end():]
+            continue
+        hm = _HERE.match(c)
+        if hm:
+            c = c[hm.end():]
+            continue
+        sm = _SPEECH_FRAME_PREFIX.match(c)
+        if sm:
+            c = c[sm.end():]
+            continue
+        break
+    return c
+
+
+def _is_imperative_clause(clause: str) -> bool:
+    c = _strip_clause_frames(clause)
+    if not c or _MENTION.search(c):
+        return False
+    return bool(_CONTROL.match(c) or _LITERAL.match(c) or _WEB.match(c) or _SEARCH.match(c))
+
+
 def _has_trailing_imperative(body: str) -> bool:
-    """True when a compound sentence starts with a question/complaint/rejection but ends with an explicit action clause."""
+    """True when a compound sentence starts with a question/complaint/rejection but contains an explicit action clause."""
     sub_clauses = [c.strip() for c in re.split(r"[？?。！!；;，,]+", body) if c.strip()]
     if len(sub_clauses) < 2:
         return False
-    for tail_c in sub_clauses[1:]:
-        tail_clean = tail_c
-        for _ in range(8):
-            pm = _PREFIX.match(tail_clean)
-            if pm:
-                tail_clean = tail_clean[pm.end():]
-                continue
-            sm = _SPEECH_FRAME_PREFIX.match(tail_clean)
-            if sm:
-                tail_clean = tail_clean[sm.end():]
-                continue
-            break
-        if tail_clean and not _MENTION.search(tail_clean) and (
-            _CONTROL.match(tail_clean) or _LITERAL.match(tail_clean) or _WEB.match(tail_clean)
-        ):
-            return True
-    return False
+    return any(_is_imperative_clause(tail_c) for tail_c in sub_clauses[1:])
+
+
+def _has_leading_imperative_with_tail_check(body: str) -> bool:
+    """True when a sentence leads with an explicit action/directive and ends with a confirmation/rhetorical tag
+    (e.g. '我要你搜索X，你怎么干嘛呢？', '你自动帮我看广告刷金币，明白了吗？', '再调整一下，你看看在哪里可以调整')."""
+    sub_clauses = [c.strip() for c in re.split(r"[？?。！!；;，,]+", body) if c.strip()]
+    if not sub_clauses:
+        return False
+    return _is_imperative_clause(sub_clauses[0])
 
 
 def is_replacement_directive(text: str) -> bool:
@@ -158,6 +181,9 @@ def parse_request(text: str) -> Request:
         return Request("correction")
     if _CONTROL.match(body):
         return Request("action")
+    # Leading framed directive followed by rhetorical complaint/confirmation (e.g. "我要你搜索X，你怎么干嘛呢？")
+    if _has_leading_imperative_with_tail_check(body):
+        return Request("correction" if re.search(r"你怎么|干嘛呢|搞什么|错了|不对|没找到|不是让你", body) else "action")
     # Explicit UI scroll / locate-box / game-play directives override casual fillers like "看看" / "怎么都行"
     if re.search(
         r"往下滑|往上滑|滑一滑|往下滚|往上滚|滚一滚|翻一下|找到.{0,12}(?:框|按钮|区|栏)|"
@@ -169,7 +195,7 @@ def parse_request(text: str) -> Request:
     # Strip concessive "随便怎么都行/怎么玩都行" before checking interrogative "怎么"
     q_body = re.sub(r"(?:随便)?怎么(?:玩|弄|搞|做|样)?都行", "", body)
     if _has_trailing_imperative(body):
-        return Request("action")
+        return Request("correction" if _REJECTION_LEAD_RE.match(text.strip()) else "action")
     if re.search(r"什么意思|什么|怎么|解释|哪[个里]|多少|几个|有没有|区别|对比|报错|帮我想|想个|看看|[？?]$", q_body):
         return Request("question")
     return Request("unclear")
@@ -204,14 +230,16 @@ _SELF_UNMUTE_MIC_RE = re.compile(
     re.I,
 )
 _SELF_CTRL_LEAD_RE = re.compile(
-    r"^(?:(?:hey\s+)?(?:qwen\s*dive|sky\s*dive|千跃|问跃|天问|小云|(?:电脑|ai|小)?助手)|喂+|哎+|诶|嗯+|啊+|那个|好了?|对了|听我说)[\s，,。!！:：]+",
+    r"^(?:(?:hey\s+)?(?:qwen\s*dive|sky\s*dive|千跃|问跃|天问|小云|(?:电脑|ai|小)?助手)|喂+|哎+|诶|嗯+|啊+|哦+|那个|好了?|对了|听我说)[\s，,。!！:：]+",
     re.I,
 )
 _SELF_SLEEP_RE = re.compile(
-    r"^(?:(?:好的?|那|请|请你|你|先|现在)[\s，,]*){0,3}"
-    r"(?:去?休眠|进入休眠|待机|去待机|退下|先退下|闭嘴退下|关掉你自己|关闭你自己|"
-    r"go\s+to\s+sleep|standby\s+mode)"
-    r"(?:吧|了|啊|呀|please)?[。！!\s]*$",
+    r"^(?:"
+    r"(?:(?:好的?|那|请|请你|你|先|现在)[\s，,]*){0,3}"
+    r"(?:去?休眠|进入休眠|待机|去待机|退下|先退下|闭嘴退下|关掉你自己|关闭你自己|退出操作(?:模式)?|go\s+to\s+sleep|standby\s+mode)"
+    r"|(?:(?:好的?|那|请|请你|放到后台(?:就行了)?|放在后台(?:就行了)?)[，,\s]*){0,2}"
+    r"(?:你(?:可以|先|就)?[\s，,]*)(?:退吧|退出(?:吧|操作(?:模式)?)?)(?:[\s，,]*你?退(?:出)?(?:吧)?)?"
+    r")(?:吧|了|啊|呀|please)?[。！!\s]*$",
     re.I,
 )
 _SELF_CONT_ON_RE = re.compile(
@@ -288,6 +316,20 @@ _SIDEBAND_VOL_MUTE_RE = re.compile(
 def is_meaningless_noise(text: str) -> bool:
     """True when text has no letters, CJK characters, or digits (e.g. stray '、', '。', '...')."""
     return not bool(_MEANINGFUL_CHAR_RE.search((text or "").strip()))
+
+
+def detect_utterance_language(text: str, fallback: str = "en") -> str:
+    """Lightweight language detector ('zh' | 'en') with UI-language fallback."""
+    s = (text or "").strip()
+    if not s:
+        return "zh" if (fallback or "").lower().startswith("zh") else "en"
+    cjk = sum(1 for ch in s if "\u4e00" <= ch <= "\u9fff")
+    latin = sum(1 for ch in s if ("a" <= ch.lower() <= "z"))
+    if cjk >= 2 or (cjk >= 1 and latin == 0):
+        return "zh"
+    if latin >= 2 and cjk == 0:
+        return "en"
+    return "zh" if (fallback or "").lower().startswith("zh") else "en"
 
 
 def parse_sideband_system_op(text: str) -> dict[str, str] | None:

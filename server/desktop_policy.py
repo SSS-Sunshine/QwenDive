@@ -19,7 +19,7 @@ _ADDRESS = re.compile(r"地址|网址|搜索引擎|address|omnibox|urlbar|locati
 _BROWSER = re.compile(r"^(?:(?:msedge|chrome|firefox|brave|opera|vivaldi|iexplore|browser)\.exe\b"
                       r"|(?:safari|google chrome|microsoft edge|firefox|brave browser|arc) \| )", re.I)
 _READ = {"wait", "annotate", "draw", "callout", "recall_memory"}
-_POINTER = {"click", "double_click", "right_click"}
+_POINTER = {"click", "double_click", "right_click", "hover"}
 _ARITHMETIC = re.compile(
     r"(?:请|帮我|给我|算一下|计算一下|计算|算算|算|输入|求|[\s，,])*"
     r"([0-9]{1,12})\s*(加上?|减去?|乘以?|除以|[+*/×÷-])\s*([0-9]{1,12})"
@@ -107,7 +107,8 @@ _LOCAL_COMPLAINT_OR_STATUS_RE = re.compile(
 )
 
 
-def local_step(text: str, ctx: dict, launched: bool, scoped: bool) -> dict | None:
+def local_step(text: str, ctx: dict, launched: bool, scoped: bool, *, lang: str = "zh") -> dict | None:
+    is_en = (lang or "").strip().lower().startswith("en")
     # NEVER hijack complaints, status observations, or corrections with 0ms local shortcuts!
     if _LOCAL_COMPLAINT_OR_STATUS_RE.search(text or ""):
         return None
@@ -115,10 +116,11 @@ def local_step(text: str, ctx: dict, launched: bool, scoped: bool) -> dict | Non
         ws = resolve_web_search(text)
         if ws is not None:
             site_label, q, url, has_followup = ws
+            spk = (f"Searching {q[:16]} on {site_label}." if is_en else f"已打开{site_label}搜索{q[:12]}。") if not has_followup else ""
             return plan_action(
                 {"act": "open_app", "app": url, "label": f"{site_label}搜索:{q[:16]}"},
                 done=not has_followup,
-                speak=f"已打开{site_label}搜索{q[:12]}。" if not has_followup else "",
+                speak=spk,
             )
     app, tail = parse_launch_goal(text)
     if app and not launched:
@@ -126,51 +128,57 @@ def local_step(text: str, ctx: dict, launched: bool, scoped: bool) -> dict | Non
             fg_t = str((ctx or {}).get("foreground_title") or "")
             if "文件资源管理器" in fg_t or "file explorer" in fg_t.lower():
                 return plan_action(
-                    {"act": "system_op", "op": "explorer_path", "value": "desktop", "label": "打开桌面文件夹"},
+                    {"act": "system_op", "op": "explorer_path", "value": "desktop", "label": "Open Desktop folder" if is_en else "打开桌面文件夹"},
                     done=not tail,
-                    speak="已打开桌面文件夹。" if not tail else "",
+                    speak=("Opened Desktop folder." if is_en else "已打开桌面文件夹。") if not tail else "",
                 )
             return plan_action(
-                {"act": "window_op", "op": "show_desktop", "label": "显示桌面"},
+                {"act": "window_op", "op": "show_desktop", "label": "Show Desktop" if is_en else "显示桌面"},
                 done=not tail,
-                speak="已切换到桌面。" if not tail else "",
+                speak=("Switched to Desktop." if is_en else "已切换到桌面。") if not tail else "",
             )
         if re.search(r"(?:设置|settings)$", app, re.I):
             return plan_action(
-                {"act": "system_op", "op": "settings", "value": app, "label": f"打开{app}"},
+                {"act": "system_op", "op": "settings", "value": app, "label": f"Open {app}" if is_en else f"打开{app}"},
                 done=not tail,
-                speak=f"已打开{app}。" if not tail else "",
+                speak=(f"Opened {app}." if is_en else f"已打开{app}。") if not tail else "",
             )
         site_url = resolve_web_site(app)
         if site_url:
             return plan_action(
-                {"act": "open_app", "app": site_url, "label": f"打开{app}"},
+                {"act": "open_app", "app": site_url, "label": f"Open {app}" if is_en else f"打开{app}"},
                 done=not tail,
-                speak=f"已打开{app}。" if not tail else "",
+                speak=(f"Opened {app}." if is_en else f"已打开{app}。") if not tail else "",
             )
-        return plan_action({"act": "open_app", "app": app, "label": f"打开{app}"},
-                           done=not tail, speak=f"已请求打开{app}。" if not tail else "")
+        return plan_action(
+            {"act": "open_app", "app": app, "label": f"Open {app}" if is_en else f"打开{app}"},
+            done=not tail,
+            speak=(f"Opening {app}." if is_en else f"已请求打开{app}。") if not tail else "",
+        )
     task = tail if launched and tail else text
     expr, _ = simple_expression(task)
     if has_keypad(ctx):
         if expr:
-            return plan_action({"act": "keypad", "text": expr, "label": "输入算式"},
-                               done=True, speak=f"已输入{expr}。")
+            return plan_action(
+                {"act": "keypad", "text": expr, "label": "Enter expression" if is_en else "输入算式"},
+                done=True,
+                speak=f"Entered {expr}." if is_en else f"已输入{expr}。",
+            )
         # Unknown speech between two operands is not permission to guess a key.
         if re.fullmatch(r"(?:请|帮我|给我|算一下|计算一下|计算|算算|算|求|[\s，,])*"
                         r"\d{1,12}\s*[^0-9\s]{1,4}\s*\d{1,12}[？?。！!\s]*", task):
             return {"addressed": True, "sensitive": False, "done": True, "actions": [],
-                    "speak": "这条算式没听清，请再说一遍数字和运算符。"}
+                    "speak": "I didn't catch that math expression. Please repeat the numbers and operator." if is_en else "这条算式没听清，请再说一遍数字和运算符。"}
     term = search_term(task)
     candidates = search_fields(ctx)
     if (scoped and term and len(candidates) == 1 and len(term) <= 160
             and not re.search(r"[\n\r，,；;]|然后|接着|并且|再点|再打开|并打开|并播放|and then", term, re.I)):
         c = candidates[0]
         return {"addressed": True, "done": True, "sensitive": False,
-                "speak": f"已在当前页面搜索{term[:12]}。", "actions": [
-            {"act": "click", "target_id": c["id"], "label": "选择搜索框"},
+                "speak": (f"Searching for {term[:16]} on this page." if is_en else f"已在当前页面搜索{term[:12]}。"), "actions": [
+            {"act": "click", "target_id": c["id"], "label": "Select search box" if is_en else "选择搜索框"},
             {"act": "type", "click_first": False, "text": term, "clear": True,
-             "press_enter": True, "label": "在当前页面搜索"},
+             "press_enter": True, "label": "Search on page" if is_en else "在当前页面搜索"},
         ]}
     return None
 
@@ -633,6 +641,6 @@ def bind_actions(actions: list[dict], ctx: dict, scoped: bool, *, keypad: str = 
         if ctx.get("platform") == "macOS":
             action["_foreground_id"] = ctx.get("foreground_id", "0")
         bound.append(action)
-        if act in ("open_app", "focus_window") or is_high_risk_transition_action(action):
+        if act in ("open_app", "focus_window", "hover") or is_high_risk_transition_action(action):
             break
     return _prevent_batch_tab_close_drift(_sanitize_gesture_pairs(bound))

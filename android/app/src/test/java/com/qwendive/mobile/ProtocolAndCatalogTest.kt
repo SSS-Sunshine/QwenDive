@@ -75,6 +75,35 @@ class ProtocolAndCatalogTest {
     }
 
     @Test
+    fun multiTokenVendorPrefixedAppResolutionAvoidsFalseAmbiguity() {
+        val apps = listOf(
+            InstalledAppEntry("Google", "com.google.android.googlequicksearchbox", "google", AppCatalog.phoneticEn("Google")),
+            InstalledAppEntry("Maps", "com.google.android.apps.maps", "maps", AppCatalog.phoneticEn("Maps")),
+            InstalledAppEntry("Photos", "com.google.android.apps.photos", "photos", AppCatalog.phoneticEn("Photos")),
+            InstalledAppEntry("Samsung", "com.sec.android.app.samsungapps", "samsung", AppCatalog.phoneticEn("Samsung")),
+            InstalledAppEntry("Notes", "com.samsung.android.app.notes", "notes", AppCatalog.phoneticEn("Notes")),
+        )
+
+        val (hitMaps, _) = AppCatalog.resolveApp("Google Maps", apps)
+        assertNotNull(hitMaps)
+        assertEquals("com.google.android.apps.maps", hitMaps?.packageName)
+
+        val (hitPhotos, _) = AppCatalog.resolveApp("Google Photos", apps)
+        assertNotNull(hitPhotos)
+        assertEquals("com.google.android.apps.photos", hitPhotos?.packageName)
+
+        val (hitNotes, _) = AppCatalog.resolveApp("Samsung Notes", apps)
+        assertNotNull(hitNotes)
+        assertEquals("com.samsung.android.app.notes", hitNotes?.packageName)
+
+        // Bilingual accessibility anti-confusion guide & financial confirmation strings exist in both EN and ZH
+        assertTrue(I18n.trLang("en", "a11y.guide_body").contains("QwenDive"))
+        assertTrue(I18n.trLang("zh", "a11y.guide_body").contains("QwenDive"))
+        assertEquals("Confirm", I18n.trLang("en", "approval.confirm"))
+        assertEquals("确认继续", I18n.trLang("zh", "approval.confirm"))
+    }
+
+    @Test
     fun stopPhrasesPreemptImmediately() {
         assertTrue(VoiceController.isStopPhrase("停一下。"))
         assertTrue(VoiceController.isStopPhrase("stop"))

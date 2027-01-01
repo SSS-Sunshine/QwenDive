@@ -284,6 +284,7 @@ class MainActivity : Activity() {
                 refreshPermissions()
                 refreshWakeButton()
                 refreshUpdateBannerUi()
+                syncRunningServiceConfig()
             }
         }
         topBar.addView(btnLang, LinearLayout.LayoutParams(
@@ -507,7 +508,7 @@ class MainActivity : Activity() {
         lblGrpPerms = makeSectionTitle()
         permCard.addView(lblGrpPerms)
 
-        val (r1, t1, b1) = makePermRow { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        val (r1, t1, b1) = makePermRow { openAccessibilitySettingsWithGuide() }
         lblA11y = t1; btnA11y = b1; permCard.addView(r1)
 
         val (r2, t2, b2) = makePermRow {
@@ -777,6 +778,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openAccessibilitySettingsWithGuide() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle(I18n.tr(this, "a11y.guide_title"))
+            .setMessage(I18n.tr(this, "a11y.guide_body"))
+            .setPositiveButton(I18n.tr(this, "a11y.guide_ok")) { _, _ ->
+                launchAccessibilitySettingsHighlight()
+            }
+            .setNegativeButton(I18n.tr(this, "a11y.guide_cancel"), null)
+            .show()
+    }
+
+    private fun launchAccessibilitySettingsHighlight() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            // Standard Android Settings deep-link highlight extras (supported on AOSP / MIUI / HyperOS / OneUI)
+            val componentStr = "$packageName/${QwenDiveAccessibilityService::class.java.name}"
+            val args = Bundle().apply {
+                putString(":settings:fragment_args_key", componentStr)
+            }
+            putExtra(":settings:fragment_args_key", componentStr)
+            putExtra(":settings:show_fragment_args", args)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+    }
+
     private fun toggleSetupPanel() {
         setupExpanded = !setupExpanded
         setupPanel.visibility = if (setupExpanded) View.VISIBLE else View.GONE
@@ -934,7 +963,7 @@ class MainActivity : Activity() {
                 strokeWidth: Float, points: List<Pair<Float, Float>>,
             ) = Unit
             override fun onCallout(x1: Float, y1: Float, x2: Float, y2: Float, title: String, text: String, circle: Boolean, durationMs: Long) = Unit
-            override fun onSpeakText(text: String) = Unit
+            override fun onSpeakText(text: String, lang: String) = Unit
         })
         uiScope.launch {
             val (ok, msg) = withContext(Dispatchers.IO) { client.verifyInviteCode(srv, tok) }
