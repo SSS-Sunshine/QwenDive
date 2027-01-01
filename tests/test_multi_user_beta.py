@@ -94,6 +94,46 @@ class AccessControllerTests(unittest.TestCase):
             self.assertIn("今日体验额度", msg_day)
 
 
+    def test_damaged_invite_file_fails_closed_not_local_dev_admin(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            inv_path = Path(td) / "invites.json"
+            # One valid invite, one with a damaged expiry, one revoked with a
+            # string "false" (hand-edited JSON): the valid one still loads,
+            # the damaged one is skipped, the revoked one stays revoked.
+            inv_path.write_text(json.dumps({"invites": [
+                {"code": "good-code", "user_id": "alice", "label": "alice", "enabled": True},
+                {"code": "bad-expiry", "user_id": "bob", "label": "bob", "expires_at": "next-week"},
+                {"code": "nan-expiry", "user_id": "nan", "label": "nan", "expires_at": float("nan")},
+                {"code": "revoked-code", "user_id": "carol", "label": "carol", "enabled": "false"},
+            ]}), encoding="utf-8")
+            ac = AccessController(master_token="", invite_file=inv_path)
+            self.assertTrue(ac.authenticate("good-code").ok)
+            self.assertFalse(ac.authenticate("bad-expiry").ok)
+            self.assertFalse(ac.authenticate("nan-expiry").ok)
+            revoked = ac.authenticate("revoked-code")
+            self.assertFalse(revoked.ok)
+            self.assertEqual(revoked.reason_code, "revoked")
+
+            # A wholly damaged invite file with no master token must deny
+            # everyone, not fall back to the local-dev admin principal.
+            inv_path.write_text("{not json", encoding="utf-8")
+            ac_broken = AccessController(master_token="", invite_file=inv_path)
+            denied = ac_broken.authenticate("anything")
+            self.assertFalse(denied.ok)
+            self.assertIsNone(denied.principal)
+
+            # An existing but empty invite file is still multi-user mode.
+            inv_path.write_text(json.dumps({"invites": []}), encoding="utf-8")
+            ac_empty = AccessController(master_token="", invite_file=inv_path)
+            self.assertFalse(ac_empty.authenticate("anything").ok)
+
+            # No invite file at all keeps the local-dev fallback.
+            ac_local = AccessController(master_token="", invite_file=Path(td) / "missing.json")
+            local = ac_local.authenticate("")
+            self.assertTrue(local.ok)
+            self.assertEqual(local.principal.role, "admin")
+
+
 class GatewayMultiUserApiTests(unittest.TestCase):
     def setUp(self) -> None:
         try:

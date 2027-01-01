@@ -17,6 +17,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import sys
@@ -35,6 +36,43 @@ def _parse_int_env(name: str, default: int, *, lo: int, hi: int) -> int:
         return max(lo, min(hi, v))
     except (TypeError, ValueError):
         return default
+
+
+def _parse_bool(value: Any, default: bool = True) -> bool:
+    """Parse an invite ``enabled`` flag without ``bool("false")`` being True.
+
+    Hand-edited JSON often carries strings; an unrecognised value fails
+    closed (disabled) instead of silently re-enabling a revoked invite.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value) and math.isfinite(float(value))
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off", ""):
+            return False
+    return False if value is not None else default
+
+
+def _parse_float(value: Any, default: float) -> float | None:
+    """Finite float or None; NaN/Infinity must never mean "never expires"."""
+    if value is None or value == "":
+        return default
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _parse_int(value: Any, default: int, lo: int, hi: int) -> int:
+    parsed = _parse_float(value, float(default))
+    if parsed is None:
+        parsed = float(default)
+    return max(lo, min(hi, int(parsed)))
 
 
 def token_fingerprint(token: str) -> str:
@@ -106,22 +144,33 @@ class _InviteRecord:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "_InviteRecord | None":
-        code = str(d.get("code") or "").strip()
+        if not isinstance(d, dict):
+            return None
+        raw_code = d.get("code")
+        code = raw_code.strip() if isinstance(raw_code, str) else ""
         if not code:
             return None
-        uid = str(d.get("user_id") or d.get("label") or token_fingerprint(code)).strip()[:48]
-        lbl = str(d.get("label") or uid).strip()[:48]
+        # A damaged expiry must deny this invite, not crash the whole file
+        # load and not fall back to 0 ("never expires").
+        expires_at = _parse_float(d.get("expires_at"), 0.0)
+        if expires_at is None:
+            return None
+        created_at = _parse_float(d.get("created_at"), 0.0)
+        uid_raw = d.get("user_id") or d.get("label")
+        uid = (uid_raw.strip() if isinstance(uid_raw, str) else "")[:48] or token_fingerprint(code)
+        lbl_raw = d.get("label")
+        lbl = (lbl_raw.strip() if isinstance(lbl_raw, str) else "")[:48] or uid
         return cls(
             code=code,
             user_id=uid,
             label=lbl,
-            enabled=bool(d.get("enabled", True)),
-            created_at=float(d.get("created_at") or 0.0),
-            expires_at=float(d.get("expires_at") or 0.0),
-            max_sessions=max(1, min(16, int(d.get("max_sessions", 8)))),
-            max_lanes=max(1, min(8, int(d.get("max_lanes", 8)))),
-            rpm_limit=max(0, min(600, int(d.get("rpm_limit", 30)))),
-            daily_quota=max(0, min(100000, int(d.get("daily_quota", 300)))),
+            enabled=_parse_bool(d["enabled"], default=False) if "enabled" in d else True,
+            created_at=created_at or 0.0,
+            expires_at=expires_at,
+            max_sessions=_parse_int(d.get("max_sessions", 8), 8, 1, 16),
+            max_lanes=_parse_int(d.get("max_lanes", 8), 8, 1, 8),
+            rpm_limit=_parse_int(d.get("rpm_limit", 30), 30, 0, 600),
+            daily_quota=_parse_int(d.get("daily_quota", 300), 300, 0, 100000),
             note=str(d.get("note") or "")[:120],
         )
 
@@ -164,6 +213,7 @@ class AccessController:
         )
         self._invites: list[_InviteRecord] = []
         self._invite_mtime: float = -1.0
+        self._invite_file_seen: bool = False
         self._stats: dict[str, _UserRuntimeStats] = {}
         self._session_owner: dict[str, str] = {}  # sid -> user_id
         self._reload_if_needed(force=True)
@@ -185,6 +235,9 @@ class AccessController:
                 self._invites = []
                 self._invite_mtime = -1.0
             return
+        # An existing invite file means multi-user mode was configured, even
+        # if it is empty or damaged; authenticate() must fail closed then.
+        self._invite_file_seen = True
         if not force and mtime == self._invite_mtime:
             return
         try:
@@ -193,7 +246,10 @@ class AccessController:
             loaded: list[_InviteRecord] = []
             for item in items:
                 if isinstance(item, dict):
-                    rec = _InviteRecord.from_dict(item)
+                    try:
+                        rec = _InviteRecord.from_dict(item)
+                    except Exception:
+                        rec = None  # one damaged entry must not drop the rest
                     if rec is not None:
                         loaded.append(rec)
             self._invites = loaded
@@ -246,7 +302,10 @@ class AccessController:
         with self._lock:
             self._reload_if_needed()
             # Backward compatibility: if neither master_token nor invites exist, allow local dev access.
-            if not self.master_token and not self._invites:
+            # But an invite file that exists (even empty or damaged) means
+            # multi-user mode was configured: fail closed instead of
+            # handing every caller a local-dev admin principal.
+            if not self.master_token and not self._invites and not self._invite_file_seen:
                 p = AuthPrincipal(
                     user_id="local-dev",
                     label="本机调试",
