@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import threading
 import time
 import uuid
 import weakref
@@ -86,6 +87,7 @@ if __package__:
         SileroStreamVAD,
         fast_addressee_screen,
         has_early_preempt,
+        is_hallucination,
         is_in_call_app,
     )
     from .llm_backend import (
@@ -158,6 +160,7 @@ else:
         SileroStreamVAD,
         fast_addressee_screen,
         has_early_preempt,
+        is_hallucination,
         is_in_call_app,
     )
     from llm_backend import (
@@ -207,7 +210,7 @@ THINKING_MAX_TOKENS = resolve_thinking_max_tokens(1800)
 DEFAULT_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_MAX_STEPS", "40")))
 CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS", "0")))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.7.8")
+app = FastAPI(title="QwenDive-Gateway", version="5.7.9")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -324,12 +327,108 @@ def _build_ulaw_table() -> np.ndarray:
     return t.astype(np.int16)
 
 _ULAW_TO_PCM16 = _build_ulaw_table()
+_mobile_asr_lock = threading.Lock()
+_mobile_asr_recognizer: Any = None
+_mobile_asr_init_attempted = False
 
 
 def decode_compressed_ulaw_to_pcm16(payload: bytes) -> bytes:
     raw_u = zlib.decompress(payload)
     idx = np.frombuffer(raw_u, dtype=np.uint8)
     return _ULAW_TO_PCM16[idx].tobytes()
+
+
+def decode_mobile_audio_to_f32(raw_bytes: bytes, encoding: str = "ulaw_16k") -> np.ndarray:
+    """Decode mobile AudioRecord payload (`ulaw_16k` | `ulaw_zlib_16k` | `pcm16_16k`) to [-1, 1] float32 mono."""
+    if not raw_bytes:
+        return np.zeros(0, dtype=np.float32)
+    enc = (encoding or "ulaw_16k").strip().lower()
+    if enc == "ulaw_zlib_16k":
+        pcm_b = decode_compressed_ulaw_to_pcm16(raw_bytes)
+        pcm16 = np.frombuffer(pcm_b, dtype=np.int16)
+    elif enc == "pcm16_16k":
+        usable = len(raw_bytes) - (len(raw_bytes) % 2)
+        pcm16 = np.frombuffer(raw_bytes[:usable], dtype=np.int16)
+    else:
+        idx = np.frombuffer(raw_bytes, dtype=np.uint8)
+        pcm16 = _ULAW_TO_PCM16[idx]
+    return pcm16.astype(np.float32) / 32768.0
+
+
+def _get_mobile_sensevoice_asr() -> Any:
+    """Lazily initialize CPU-only SenseVoice-int8 (0 MiB GPU) for Android clients that bypass Google SpeechRecognizer."""
+    global _mobile_asr_recognizer, _mobile_asr_init_attempted
+    if _mobile_asr_recognizer is not None:
+        return _mobile_asr_recognizer
+    with _mobile_asr_lock:
+        if _mobile_asr_recognizer is not None or _mobile_asr_init_attempted:
+            return _mobile_asr_recognizer
+        _mobile_asr_init_attempted = True
+        try:
+            import sherpa_onnx  # type: ignore
+
+            repo_root = Path(__file__).resolve().parent.parent
+            cand_dirs = [
+                Path(os.environ.get("QWENDIVE_MOBILE_ASR_DIR", "")).expanduser()
+                if os.environ.get("QWENDIVE_MOBILE_ASR_DIR", "").strip()
+                else None,
+                repo_root / "client" / "models" / "sense-voice-int8",
+                repo_root / "models" / "voice" / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+            ]
+            for d in cand_dirs:
+                if d is None or not d.exists():
+                    continue
+                mf = d / "model.int8.onnx"
+                if not mf.exists():
+                    mf = d / "model.onnx"
+                tf = d / "tokens.txt"
+                if mf.is_file() and tf.is_file():
+                    t0 = time.perf_counter()
+                    _mobile_asr_recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                        model=str(mf),
+                        tokens=str(tf),
+                        num_threads=4,
+                        use_itn=True,
+                        language="auto",
+                        provider="cpu",
+                    )
+                    print(
+                        f"[MOBILE-ASR] CPU SenseVoice-int8 ready in {(time.perf_counter()-t0)*1000:.0f}ms ({mf})",
+                        flush=True,
+                    )
+                    break
+        except Exception as exc:
+            print(f"[MOBILE-ASR] init skipped: {exc}", flush=True)
+        return _mobile_asr_recognizer
+
+
+def _transcribe_mobile_audio(
+    raw_bytes: bytes,
+    encoding: str = "ulaw_16k",
+    sample_rate: int = 16000,
+) -> tuple[str, float, float]:
+    """Transcribe a mobile AudioRecord utterance on CPU SenseVoice-int8. Returns (text, asr_ms, rms_peak)."""
+    t0 = time.perf_counter()
+    audio = decode_mobile_audio_to_f32(raw_bytes, encoding=encoding)
+    if audio.size < 2400:
+        return "", 0.0, 0.0
+    peak = float(np.max(np.abs(audio)))
+    rms = float(np.sqrt(np.mean(audio * audio) + 1e-12))
+    if peak < 0.015 or rms < 0.004:
+        return "", 0.0, rms
+    rec = _get_mobile_sensevoice_asr()
+    if rec is None:
+        return "", 0.0, rms
+    with _mobile_asr_lock:
+        stream = rec.create_stream()
+        stream.accept_waveform(int(sample_rate or 16000), audio)
+        rec.decode_stream(stream)
+        raw_txt = (stream.result.text or "").strip()
+    text = re.sub(r"<\|[^|]+\|>", "", raw_txt).strip()
+    ms = (time.perf_counter() - t0) * 1000.0
+    if not text or is_hallucination(text) or is_meaningless_noise(text):
+        return "", ms, max(rms, peak * 0.5)
+    return text, ms, max(rms, peak * 0.5)
 
 
 class H264LiveDecoder:
@@ -1704,7 +1803,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.8",
+            "version": "5.7.9",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -1977,6 +2076,13 @@ async def api_client_latest(request: Request):
             resolved[k] = item
         data["platforms"] = resolved
     ua = str(request.headers.get("user-agent") or "").strip()[:80]
+    # Allow Android-only hotfix releases without forcing Desktop clients to re-download unchanged installers
+    if "android" in ua.lower() and isinstance(data.get("platforms"), dict):
+        apk_entry = data["platforms"].get("android_apk")
+        if isinstance(apk_entry, dict) and str(apk_entry.get("version") or "").strip():
+            data["version"] = str(apk_entry["version"]).strip()
+            if apk_entry.get("release_notes"):
+                data["release_notes"] = str(apk_entry["release_notes"]).strip()
     cip = request.client.host if request.client else "-"
     print(f"[UPDATE-CHECK] ip={cip} ua={ua or '-'} latest={data.get('version', '?')}", flush=True)
     return JSONResponse({"ok": True, **data})
@@ -4486,6 +4592,39 @@ async def ws_skydive_native(ws: WebSocket):
                         ut, asr_ms=0.0, force_direct=True, override_frame_b64=data.get("draw_overlay_b64"),
                         memory_recent=data.get("memory_recent"), utt_id=str(data.get("utt_id", "")),
                     )
+            elif mtype == "audio_utterance":
+                if data.get("win_ctx"):
+                    sess.win_ctx = data["win_ctx"]
+                ab64 = str(data.get("audio_b64") or "").strip()
+                if ab64 and len(ab64) <= 2_800_000:
+                    try:
+                        raw_audio = base64.b64decode(ab64)
+                    except Exception:
+                        raw_audio = b""
+                    if raw_audio:
+                        enc = str(data.get("encoding") or "ulaw_16k")
+                        sr = int(data.get("sample_rate") or 16000)
+                        utt_id = str(data.get("utt_id") or "")
+                        client_rms = data.get("rms_peak")
+                        ftxt, fms, calc_rms = await asyncio.to_thread(_transcribe_mobile_audio, raw_audio, enc, sr)
+                        eff_rms = float(client_rms) if isinstance(client_rms, (int, float)) and client_rms > 0 else calc_rms
+                        print(
+                            f"[MOBILE-ASR] {fms:.0f}ms bytes={len(raw_audio)} rms={eff_rms:.3f} text={ftxt!r}",
+                            flush=True,
+                        )
+                        if ftxt:
+                            await sess.send_json(
+                                {"type": "transcript_final", "text": ftxt, "asr_ms": round(fms, 1), "utt_id": utt_id}
+                            )
+                            await sess.dispatch_utterance(
+                                ftxt,
+                                asr_ms=fms,
+                                rms_peak=eff_rms,
+                                voiceprint_zone="owner",
+                                utt_id=utt_id,
+                            )
+                        else:
+                            await sess.send_json({"type": "state", "state": "listening", "caption": "聆听中"})
             elif mtype == "manual_barge_in":
                 await sess.trigger_barge_in("user_esc")
             elif mtype == "approval_decision":
@@ -4572,7 +4711,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.7.8",
+            "version": "5.7.9",
             "vlm_model": SYSTEM2_MODEL,
             "available_models": _available_models(),
             "active_sessions": len(_native_sessions),

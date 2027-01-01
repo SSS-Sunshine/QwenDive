@@ -84,6 +84,14 @@ class ProtocolAndCatalogTest {
         assertTrue(VoiceController.isEchoSuppressed(true, 1000L, 0L))
         assertTrue(VoiceController.isEchoSuppressed(false, 1200L, 1450L))
         assertFalse(VoiceController.isEchoSuppressed(false, 1500L, 1450L))
+
+        // ITU-T G.711 u-law encoder + RMS sanity check (matches gateway _build_ulaw_table)
+        assertEquals(0xFF.toByte(), VoiceController.pcm16SampleToUlaw(0))
+        val sine = ShortArray(512) { i -> (kotlin.math.sin(i * 0.2) * 10000.0).toInt().toShort() }
+        val rms = VoiceController.computeRms(sine)
+        assertTrue("Expected RMS ~0.21, got $rms", rms > 0.15f && rms < 0.30f)
+        val ulaw = VoiceController.encodePcm16ToUlaw(sine)
+        assertEquals(512, ulaw.size)
     }
 
     @Test

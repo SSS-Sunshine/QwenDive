@@ -1,6 +1,7 @@
 package com.qwendive.mobile
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -271,6 +272,35 @@ class GatewayClient(
         }
     }
 
+    fun sendAudioUtterance(ulawBytes: ByteArray, rmsPeak: Float) {
+        if (ulawBytes.size < VoiceController.MIN_UTTERANCE_BYTES) return
+        runWhenConnected {
+            scope.launch {
+                val a11y = QwenDiveAccessibilityService.instance
+                val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
+                    ?: JSONObject().put("client_os", "android")
+                val frame = a11y?.captureScreenJpegBase64().orEmpty()
+                if (frame.isNotEmpty()) {
+                    sendJson(JSONObject().apply {
+                        put("type", "frame")
+                        put("image_b64", frame)
+                        put("win_ctx", ctx)
+                    })
+                }
+                val b64 = Base64.encodeToString(ulawBytes, Base64.NO_WRAP)
+                sendJson(JSONObject().apply {
+                    put("type", "audio_utterance")
+                    put("utt_id", UUID.randomUUID().toString().take(8))
+                    put("encoding", "ulaw_16k")
+                    put("sample_rate", VoiceController.SAMPLE_RATE)
+                    put("audio_b64", b64)
+                    put("rms_peak", rmsPeak.toDouble())
+                    put("win_ctx", ctx)
+                })
+            }
+        }
+    }
+
     fun sendTypedCommand(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -384,6 +414,14 @@ class GatewayClient(
             "ignored" -> {
                 val r = data.optString("reason", "")
                 if (r.isNotEmpty()) SessionLogBus.post("· Ignored ($r)")
+            }
+
+            "transcript_final" -> {
+                val txt = data.optString("text", "").trim()
+                if (txt.isNotEmpty()) {
+                    SessionLogBus.post("🎤 $txt")
+                    sink.onStatusCaption("listening", "🎤 $txt")
+                }
             }
 
             "cancel_batch", "barge_in" -> {

@@ -9,9 +9,9 @@ param(
     [Parameter(Mandatory = $false)]
     [string]$Token = "",
     [Parameter(Mandatory = $false)]
-    [string]$VersionName = "0.7.8-android",
+    [string]$VersionName = "0.7.9-android",
     [Parameter(Mandatory = $false)]
-    [int]$VersionCode = 78,
+    [int]$VersionCode = 79,
     [Parameter(Mandatory = $false)]
     [ValidateSet("release", "debug")]
     [string]$BuildType = "release",

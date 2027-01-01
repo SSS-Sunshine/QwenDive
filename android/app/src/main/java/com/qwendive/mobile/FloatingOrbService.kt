@@ -62,17 +62,9 @@ class FloatingOrbService : Service(), GatewayEventSink {
         gateway = GatewayClient(this, this)
         voice = VoiceController(
             context = this,
-            onPartial = { txt ->
-                updateCaption("🎤 $txt")
-                gateway.sendPartialTranscript(txt)
-            },
-            onFinal = { txt, rms ->
-                updateCaption("🎤 $txt")
-                gateway.sendVoiceTranscript(txt, rms)
-            },
-            onStopIntent = {
-                gateway.sendManualBargeIn()
-                updateCaption("⏹️ Stopped")
+            onAudioUtterance = { ulawBytes, rms ->
+                updateCaption("⏳ …")
+                gateway.sendAudioUtterance(ulawBytes, rms)
             },
             onStatus = { st -> updateCaption(st) },
             onMicStopped = {

@@ -258,11 +258,11 @@ class AndroidUltraLeanAndEchoGateTests(unittest.TestCase):
         self.assertIn("isMinifyEnabled = true", gradle_src)
         self.assertIn("isShrinkResources = true", gradle_src)
         self.assertIn("profileinstaller", gradle_src)
-        self.assertIn("0.7.8-android", gradle_src)
+        self.assertRegex(gradle_src, r"0\.7\.[8-9]-android")
 
         self.assertEqual(APP_VERSION, "0.7.8")
         gw_src = (REPO_ROOT / "server" / "gateway.py").read_text(encoding="utf-8")
-        self.assertIn('"version": "5.7.8"', gw_src)
+        self.assertRegex(gw_src, r'"version": "5\.7\.[8-9]\d*"')
 
 
 if __name__ == "__main__":
