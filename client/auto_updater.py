@@ -272,6 +272,9 @@ def download_update_asset(
     if clean_sha and h.hexdigest().lower() != clean_sha:
         part_path.unlink(missing_ok=True)
         raise RuntimeError("Downloaded update SHA-256 mismatch")
+    if not clean_sha and expected_size > 0 and written != expected_size:
+        part_path.unlink(missing_ok=True)
+        raise RuntimeError(f"Downloaded update size mismatch: got {written}, expected {expected_size}")
 
     os.replace(part_path, final_path)
     return final_path
