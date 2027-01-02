@@ -6,6 +6,7 @@
   <a href="https://www.bilibili.com/video/BV19vSJz9ERh"><img src="assets/bilibili.svg" height="24" alt="哔哩哔哩测试视频"></a>
   <a href="README.md"><img src="assets/lang-en.svg" height="24" alt="English"></a>
   <img src="assets/lang-zh-active.svg" height="24" alt="简体中文">
+  <a href="README_ja.md"><img src="assets/lang-ja.svg" height="24" alt="日本語"></a>
 </p>
 
 **千跃是可以随时打断的 Windows 桌面助手。** 按 `Alt+D` 圈出一个按钮，问“这个选项有什么用？”千跃会在旁边显示讲解。执行任务时，你也可以说“停一下，换左边那个”，或追加下一步。
