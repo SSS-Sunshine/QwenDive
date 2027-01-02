@@ -196,6 +196,15 @@ class QtClientTests(unittest.TestCase):
         self.window = 5
         self.assertEqual(self.app.focus_open_window("访达"), (True, "Finder"))
 
+    def test_focus_window_action_runs_on_a_mac(self):
+        # The shared executor passes require_primary_monitor=True, as it does for Windows and Linux.
+        self.window = 5
+        original = self.native.side_effect
+        self.native.side_effect = lambda cmd, **kw: True if cmd == "focus" else original(cmd, **kw)
+        self.assertEqual(self.app.focus_open_window("访达", require_primary_monitor=True), (True, "Finder"))
+        result = self.batch(dict(act="focus_window", app="访达"))
+        self.assertTrue(result["ok"], result)
+
     def worker(self):
         from types import SimpleNamespace
         from PyQt5 import QtWidgets
