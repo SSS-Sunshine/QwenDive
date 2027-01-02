@@ -5735,7 +5735,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         avail = list(available_models) if isinstance(available_models, (list, tuple)) else None
         self.console.set_model_ui(active_model, avail)
         if hasattr(self, "_tray_model_act"):
-            self._tray_model_act.setText(f"🧠 模型：{active_model} → 切换")
+            self._tray_model_act.setText(tr("tray.model", model=active_model))
 
     def _select_model(self, model_name: str) -> None:
         chosen = (model_name or "").strip()
@@ -5745,13 +5745,13 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.worker.active_model = chosen
         self.console.set_model_ui(chosen, self.worker.available_models)
         if hasattr(self, "_tray_model_act"):
-            self._tray_model_act.setText(f"🧠 模型：{chosen} → 切换")
+            self._tray_model_act.setText(tr("tray.model", model=chosen))
         self.worker.enqueue({"type": "config", "model": chosen})
         try:
             save_env_file({"QWENDIVE_SELECTED_MODEL": chosen})
         except Exception:
             pass
-        self.console.append_log(f"🧠 已切换视觉模型：{chosen}")
+        self.console.append_log(tr("log.model_changed", model=chosen))
 
     def _cycle_model(self) -> None:
         models = list(self.worker.available_models) or ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8", "SkyCUA-27B"]
@@ -5848,6 +5848,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_tts_act.setText(tr("tray.tts_on") if self.worker.voice_reply_enabled else tr("tray.tts_off"))
         self._tray_duplex_act.setText(tr("tray.duplex_on") if self.worker.duplex_always_listen else tr("tray.duplex_off"))
         self._tray_lanes_act.setText(tr("tray.lanes", n=self.worker.max_lanes))
+        self._tray_model_act.setText(tr("tray.model", model=self.worker.active_model))
         lkey = {"smart": "tray.listen_smart", "wake": "tray.listen_wake", "always": "tray.listen_always"}.get(
             self.worker.listen_mode, "tray.listen_smart"
         )
@@ -5912,7 +5913,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_duplex_act.triggered.connect(self._toggle_duplex_mic)
         self._tray_lanes_act = tmenu.addAction(tr("tray.lanes", n=self.worker.max_lanes))
         self._tray_lanes_act.triggered.connect(self._cycle_max_lanes)
-        self._tray_model_act = tmenu.addAction(f"🧠 模型：{self.worker.active_model} → 切换")
+        self._tray_model_act = tmenu.addAction(tr("tray.model", model=self.worker.active_model))
         self._tray_model_act.triggered.connect(self._cycle_model)
         self._tray_listen_act = tmenu.addAction(tr("tray.listen_smart"))
         self._tray_listen_act.triggered.connect(self._cycle_listen_mode)
@@ -5936,15 +5937,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def _toggle_duplex_mic(self):
         self.worker.duplex_always_listen = not self.worker.duplex_always_listen
-        self._tray_duplex_act.setText(
-            f"🎧 耳机模式：{'已开启(播报时免锁麦)' if self.worker.duplex_always_listen else '已关闭(防扬声器回声)'}"
-        )
+        self._tray_duplex_act.setText(tr("tray.duplex_on") if self.worker.duplex_always_listen else tr("tray.duplex_off"))
         self._refresh_sub_info()
-        self.console.append_log(
-            "🎧 已开启耳机模式：播报期间保持正常音量收音，可边听边问触发多路并行！"
-            if self.worker.duplex_always_listen
-            else "🛡️ 已切回扬声器防回声模式（播报期间需提高音量打断）。"
-        )
+        self.console.append_log(tr("log.duplex_on") if self.worker.duplex_always_listen else tr("log.duplex_off"))
 
     def _cycle_max_lanes(self):
         order = (8, 6, 4, 2)
@@ -5952,16 +5947,16 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 8
         self.worker.max_lanes = nxt
         self.worker.enqueue({"type": "config", "max_lanes": nxt})
-        self._tray_lanes_act.setText(f"🔀 自动并发上限：{nxt} 路 (自动按需扩容)")
+        self._tray_lanes_act.setText(tr("tray.lanes", n=nxt))
         self._refresh_sub_info()
-        self.console.append_log(f"🔀 已调整并发上限 -> {nxt} 路（默认自动按需扩容）")
+        self.console.append_log(tr("log.lanes_changed", n=nxt))
         if self.worker.is_active:
-            self._on_caption(f"⚡ 自动并发上限: {nxt} 路")
+            self._on_caption(tr("head.lanes_cap", n=nxt))
 
     def _on_lanes_update(self, active_count: int, max_lanes: int, lanes: list):
         self.worker.active_lanes_count = active_count
         self.worker.max_lanes = max_lanes
-        self._tray_lanes_act.setText(f"🔀 自动并发上限：{max_lanes} 路 (自动按需扩容)")
+        self._tray_lanes_act.setText(tr("tray.lanes", n=max_lanes))
         self.console.set_lanes_ui(active_count, max_lanes)
         self._refresh_sub_info()
 
@@ -5972,10 +5967,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.overlay.show()
             self.recenter_top()
             self.tray.setIcon(self._icon_active)
-            self.tray.setToolTip("QwenDive (千跃) · 语音操控中 (左键点击休眠关麦)")
-            self._tray_wake_act.setText("💤 休眠回托盘 (关闭麦克风与录屏)")
+            self.tray.setToolTip(tr("tray.tip_active"))
+            self._tray_wake_act.setText(tr("tray.sleep"))
             self.console.set_active_ui(True)
-            self.console.append_log("已唤醒 QwenDive：端侧 SenseVoice + 2-GPU Qwen4 大脑就绪。")
+            self.console.append_log(tr("log.woke"))
         else:
             self.overlay.set_draw_mode(False)
             self.worker.set_active(False)
@@ -5983,10 +5978,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.overlay.hide()
             self.hide()
             self.tray.setIcon(self._icon_standby)
-            self.tray.setToolTip("QwenDive (千跃) · 待机中 (已关麦/已关屏 · 左键点击唤醒)")
-            self._tray_wake_act.setText("🎙️ 唤醒 QwenDive (开启语音与画面)")
+            self.tray.setToolTip(tr("tray.tip_standby"))
+            self._tray_wake_act.setText(tr("tray.wake"))
             self.console.set_active_ui(False)
-            self.console.append_log("已休眠回右下角托盘：麦克风句柄已关闭，录屏已停止。")
+            self.console.append_log(tr("log.slept"))
 
     def toggle_session(self):
         self.set_session_active(not self.worker.is_active)
@@ -6009,7 +6004,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._on_caption(f"✏️ 已圈选({n_strokes}笔) · 请直接说话")
 
     def _on_vp_status(self, ok: bool, msg: str):
-        self._tray_vp_act.setText(f"🔐 自适应声纹：{msg}")
+        self._tray_vp_act.setText(tr("tray.vp", status=msg))
         self._refresh_sub_info()
 
     def _on_set_clipboard(self, text: str):
@@ -6045,7 +6040,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
                 lanes = max(1, min(8, int(vals["QWENDIVE_MAX_LANES"])))
                 self.worker.max_lanes = lanes
                 self.worker.enqueue({"type": "config", "max_lanes": lanes})
-                self._tray_lanes_act.setText(f"🔀 自动并发上限：{lanes} 路 (自动按需扩容)")
+                self._tray_lanes_act.setText(tr("tray.lanes", n=lanes))
                 self._refresh_sub_info()
             except ValueError:
                 pass
@@ -6110,15 +6105,11 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def _cycle_listen_mode(self):
         order = ("smart", "wake", "always")
-        labels = {
-            "smart": "🧠 触发模式：智能辨别 (只执行对我说的话)",
-            "wake": "🔔 触发模式：唤醒词模式 (需喊 QwenDive/千跃)",
-            "always": "⚡ 触发模式：自由全听 (每句都执行)",
-        }
         self.worker.listen_mode = order[(order.index(self.worker.listen_mode) + 1) % len(order)]
         self.worker.enqueue({"type": "config", "listen_mode": self.worker.listen_mode})
-        self._tray_listen_act.setText(labels[self.worker.listen_mode])
-        self.console.append_log(f"切换模式 -> {labels[self.worker.listen_mode]}")
+        mode_lbl = tr(f"tray.listen_{self.worker.listen_mode}")
+        self._tray_listen_act.setText(mode_lbl)
+        self.console.append_log(f"切换模式 -> {mode_lbl}")
         if self.worker.is_active:
             self._on_caption({"smart": "智能辨别模式", "wake": "唤醒词模式", "always": "自由全听模式"}[self.worker.listen_mode])
 
@@ -6297,28 +6288,26 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         )
         act_update = None
         if self._pending_update_ver and self._pending_update_path:
-            act_update = menu.addAction(f"⬆️ 立即更新到 v{self._pending_update_ver}（已下载就绪）")
+            act_update = menu.addAction(tr("ctx.update", ver=self._pending_update_ver))
             menu.addSeparator()
-        act_sleep = menu.addAction("💤 休眠回托盘 (关闭麦克风与录屏)")
-        act_draw = menu.addAction("✏️ 屏幕红笔圈选 (⌥D)" if IS_MAC else "✏️ 屏幕红笔圈选 (Alt+D)")
-        act_center = menu.addAction("🎯 回到顶部居中")
-        act_console = menu.addAction("📊 打开后台控制台")
+        act_sleep = menu.addAction(tr("tray.sleep"))
+        act_draw = menu.addAction(tr("tray.draw", hk="⌥D" if IS_MAC else "Alt+D"))
+        act_center = menu.addAction(tr("tray.recenter"))
+        act_console = menu.addAction(tr("tray.console"))
         if IS_WIN:
             menu.addAction(self._capture_action)
-        act_settings = menu.addAction("⚙️ 可视化配置中心 (.env)…")
-        act_feedback = menu.addAction("本机反馈记录…")
+        act_settings = menu.addAction(tr("tray.settings"))
+        act_feedback = menu.addAction(tr("tray.feedback"))
         menu.addSeparator()
-        act_tts = menu.addAction("🔊 关闭语音播报(切回静音)" if self.worker.voice_reply_enabled else "🔇 开启语音播报(默认静音)")
-        act_duplex = menu.addAction("🎧 关闭耳机模式" if self.worker.duplex_always_listen else "🎧 开启耳机模式(边听边问)")
-        act_lanes = menu.addAction(f"🔀 自动并发上限：{self.worker.max_lanes} 路 → 调整(8/6/4/2)")
-        act_model = menu.addAction(f"🧠 模型：{self.worker.active_model} → 切换")
-        act_listen = menu.addAction(
-            {"smart": "🧠 触发：智能辨别 → 切唤醒词", "wake": "🔔 触发：唤醒词 → 切自由全听", "always": "⚡ 触发：自由全听 → 切智能辨别"}[self.worker.listen_mode]
-        )
-        act_vp = menu.addAction(f"🔐 自适应声纹({self.worker.edge_asr.voiceprint.status_label}) · 点击开关")
-        act_intro = menu.addAction("💬 关闭画面介绍弹窗" if self.worker.show_screen_intro else "💬 开启画面介绍弹窗(默认关)")
+        act_tts = menu.addAction(tr("ctx.tts_on") if self.worker.voice_reply_enabled else tr("ctx.tts_off"))
+        act_duplex = menu.addAction(tr("ctx.duplex_on") if self.worker.duplex_always_listen else tr("ctx.duplex_off"))
+        act_lanes = menu.addAction(tr("ctx.lanes", n=self.worker.max_lanes))
+        act_model = menu.addAction(tr("tray.model", model=self.worker.active_model))
+        act_listen = menu.addAction(tr(f"ctx.listen_{self.worker.listen_mode}"))
+        act_vp = menu.addAction(tr("ctx.vp", status=self.worker.edge_asr.voiceprint.status_label))
+        act_intro = menu.addAction(tr("ctx.intro_on") if self.worker.show_screen_intro else tr("ctx.intro_off"))
         menu.addSeparator()
-        act_quit = menu.addAction("✕ 退出 QwenDive")
+        act_quit = menu.addAction(tr("tray.quit"))
 
         chosen = menu.exec_(gpos)
         if act_update is not None and chosen == act_update:

@@ -160,11 +160,15 @@ class AdaptiveVoiceprintLock:
 
     @property
     def status_label(self) -> str:
+        if __package__:
+            from .i18n import tr
+        else:
+            from i18n import tr
         if not self.enabled:
-            return "已暂停"
+            return tr("vp.paused")
         if self._owner_emb is not None:
-            return f"自适应已锁定({self._samples_seen}样本)"
-        return f"自动学习中({len(self._seed_embs)}/2)"
+            return tr("vp.locked", n=self._samples_seen)
+        return tr("vp.learning", n=len(self._seed_embs))
 
     def load_profile(self) -> bool:
         if self.profile_path.exists():

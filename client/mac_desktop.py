@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time
@@ -20,8 +21,10 @@ from PIL import Image
 from PyQt5 import QtCore
 
 if __package__:
+    from .i18n import get_lang
     from .win_ocr import _norm_ocr_text, find_text_center
 else:
+    from i18n import get_lang
     from win_ocr import _norm_ocr_text, find_text_center
 
 # Key names -> Windows virtual keys, as in qwendive_app.py, plus Mac names and punctuation.
@@ -460,24 +463,51 @@ class Encoder:
 
 
 class MacSpeaker(QtCore.QObject):
+    """Chinese goes to the native Mandarin voice; other text to `say`, which uses the system voice."""
     command = QtCore.pyqtSignal(str)
     error = QtCore.pyqtSignal(str)
 
     def __init__(self, on_state_cb: Callable[[bool], None]):
         super().__init__()
         self.changed = on_state_cb
+        self.lang = get_lang()
+        self.say_process: subprocess.Popen[bytes] | None = None
         self.command.connect(self._play)
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._poll)
+
+    def set_language(self, lang: str) -> None:
+        self.lang = "zh" if lang.lower().startswith(("zh", "cn")) else "en"
+
+    def _stop_say(self) -> None:
+        process, self.say_process = self.say_process, None
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=0.3)
+            except subprocess.TimeoutExpired:
+                process.kill()
 
     def _play(self, text: str) -> None:
         if not text and not self.timer.isActive():
             return
         self.timer.stop()
+        self._stop_say()
+        mandarin = bool(re.search(r"[\u4e00-\u9fff]", text)) or (
+            self.lang == "zh" and not re.search(r"[A-Za-z]", text))
         try:
-            native("speak" if text else "silence", text=text)
-        except RuntimeError as exc:
-            self.error.emit(f"语音播报失败：{exc}")
+            if text and mandarin:
+                native("speak", text=text)
+            else:
+                native("silence", text="")
+                if text:  # stdin, so text starting with "-" is never read as an option.
+                    self.say_process = subprocess.Popen(
+                        ["/usr/bin/say", "-f", "-"], stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    self.say_process.stdin.write(text.encode("utf-8"))
+                    self.say_process.stdin.close()
+        except (RuntimeError, OSError) as exc:
+            self.error.emit(f"语音播报失败：{exc}" if self.lang == "zh" else f"Speech playback failed: {exc}")
             self.changed(False)
             return
         self.changed(bool(text))
@@ -485,9 +515,14 @@ class MacSpeaker(QtCore.QObject):
             self.timer.start(120)
 
     def _poll(self) -> None:
-        if not native("speaking"):
-            self.timer.stop()
-            self.changed(False)
+        if self.say_process is not None:
+            if self.say_process.poll() is None:
+                return
+            self.say_process = None
+        elif native("speaking"):
+            return
+        self.timer.stop()
+        self.changed(False)
 
     def speak(self, text: str) -> None:
         self.command.emit(text)

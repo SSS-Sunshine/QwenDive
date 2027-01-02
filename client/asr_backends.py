@@ -54,6 +54,12 @@ class ASRResult:
     engine: str = ""
 
 
+def asr_language() -> str:
+    """SenseVoice language hint. Default "zh" (Chinese with English code-switching); override with QWENDIVE_ASR_LANG."""
+    value = os.environ.get("QWENDIVE_ASR_LANG", "").strip().lower()
+    return value if value in ("auto", "zh", "en", "ja", "ko", "yue") else "zh"
+
+
 def resolve_backend_name() -> str:
     """Read QWENDIVE_ASR_BACKEND; unknown/empty values fall back to the sherpa default."""
     raw = (os.environ.get("QWENDIVE_ASR_BACKEND") or "sherpa").strip().lower()
@@ -116,7 +122,7 @@ class SherpaSenseVoiceBackend(ASRBackend):
                 tokens=str(tfile),
                 num_threads=4,
                 use_itn=True,
-                language="zh",  # Zh+En code-switching ONLY — eliminates Japanese/Korean misdetections!
+                language=asr_language(),
                 provider="cpu",
                 debug=False,
             )
