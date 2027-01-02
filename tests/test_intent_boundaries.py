@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from client.feedback import feedback_signal, command_after_feedback
 from client.stop_intent import is_stop_intent
-from server.approval import voice_decision
+from server.approval import is_command_destructive, voice_decision
 from server.desktop_policy import search_term
 from server.duplex_lanes import classify_duplex_intent
 from server.utterance import parse_request
@@ -194,3 +194,38 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("image_url",str(payload))
             post.side_effect = asyncio.TimeoutError
             self.assertEqual(await self.gw._review_interruption("暂时这样吧"),"clarify")
+
+
+class ReadonlyDiagnosticTests(unittest.TestCase):
+    def test_mutating_arguments_to_allowlisted_verbs_require_confirmation(self):
+        for cmd in (
+            "git branch -D feature",
+            "git branch newbranch",
+            "git log --output=/tmp/x.txt",
+            "git show --output=/tmp/x HEAD",
+            "git diff --ext-diff",
+            "ipconfig /release",
+            "ipconfig /flushdns",
+            "ifconfig eth0 down",
+            "date 010112002027",
+            "hostname newname",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(is_command_destructive(cmd))
+
+    def test_plain_diagnostic_forms_stay_free_of_confirmation(self):
+        for cmd in (
+            "git status",
+            "git branch",
+            "git branch -a",
+            "git log --oneline -5",
+            "ipconfig",
+            "ipconfig /all",
+            "ifconfig",
+            "ifconfig eth0",
+            "date",
+            "hostname",
+            "whoami",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(is_command_destructive(cmd))

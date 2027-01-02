@@ -31,6 +31,52 @@ _SAFE_READONLY_VERBS = frozenset({
 _SAFE_GIT_SUBCMDS = frozenset({"status", "log", "diff", "branch", "show"})
 
 
+_BRANCH_LIST_FLAGS = frozenset({
+    "-a", "-r", "-v", "-vv", "--all", "--remotes", "--list", "--verbose",
+    "--show-current", "--no-color", "--color=never",
+})
+
+
+def _git_args_readonly(sub: str, args: list[str]) -> bool:
+    """The subcommand alone is not read-only: branch creates and deletes, log/show/diff write with --output."""
+    low = [a.lower() for a in args]
+    if sub == "branch":
+        # Listing only. A bare name creates a branch, and -d/-D/-m/-c/-u/--delete and friends mutate.
+        return all(
+            a in _BRANCH_LIST_FLAGS
+            or a.startswith(("--list=", "--format="))
+            or (a.startswith("-") and not a.startswith("--") and set(a[1:]) <= set("avrl"))
+            for a in low
+        )
+    return not any(
+        a == "--output" or a.startswith("--output=") or a in ("--ext-diff", "--textconv")
+        for a in low
+    )
+
+
+def _verb_args_readonly(head: str, args: list[str]) -> bool:
+    """Allowlisted verbs that mutate when given arguments stay diagnostics only in their display forms."""
+    low = [a.lower() for a in args]
+    if head == "date":
+        # Bare date and format/zone display flags read the clock; a date argument sets it.
+        return all(
+            a.startswith("+") or a in ("-u", "-r", "--utc", "--rfc-email", "--iso-8601")
+            or a.startswith(("--iso-8601=", "-i"))
+            for a in low
+        )
+    if head == "hostname":
+        # Bare hostname and the display flags read the name; a name argument renames the machine.
+        return all(a in ("-f", "-s", "-i", "-a", "-d", "-y", "--fqdn", "--short",
+                         "--all-ip-addresses", "--alias", "--domain", "--yp", "--nis") for a in low)
+    if head == "ipconfig":
+        # Display forms only; /release, /renew and /flushdns mutate network state.
+        return all(a in ("/all", "/displaydns") for a in low)
+    if head == "ifconfig":
+        # Bare, -a/-s, or one interface name displays; a second argument configures the interface.
+        return len(low) <= 1 and all(not a.startswith("-") or a in ("-a", "-s") for a in low)
+    return True
+
+
 def _is_readonly_diagnostic_command(cmd: str) -> bool:
     raw = (cmd or "").strip()
     if not raw or len(raw) > 200 or _SHELL_META_RE.search(raw):
@@ -44,9 +90,13 @@ def _is_readonly_diagnostic_command(cmd: str) -> bool:
             return False
         head = parts[0].lower()
         if head in _SAFE_READONLY_VERBS:
-            continue
+            if _verb_args_readonly(head, parts[1:]):
+                continue
+            return False
         if head == "git" and len(parts) >= 2 and parts[1].lower() in _SAFE_GIT_SUBCMDS:
-            continue
+            if _git_args_readonly(parts[1].lower(), parts[2:]):
+                continue
+            return False
         return False
     return True
 
