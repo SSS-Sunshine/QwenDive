@@ -210,8 +210,11 @@ def get_cursor_pos() -> tuple[int, int]:
     return tuple(native("cursor"))
 
 
-def focus_open_window(query: str, *, exact: bool = False) -> tuple[bool, str]:
-    """Names always match exactly here. An app without a window counts as closed, so it gets reopened."""
+def focus_open_window(query: str, *, exact: bool = False, require_primary_monitor: bool = False) -> tuple[bool, str]:  # noqa: ARG001
+    """Names always match exactly here. An app without a window counts as closed, so it gets reopened.
+
+    `require_primary_monitor` matches the Windows signature used by shared code; like Linux, macOS ignores it.
+    """
     name = FAST_APP_MAP.get(query.strip().lower(), query.strip())
     if not native("focus", name=name, query=query.strip()):
         return False, f"未找到已打开窗口:{query}"
