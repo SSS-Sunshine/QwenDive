@@ -6,6 +6,7 @@
   <a href="https://www.bilibili.com/video/BV19vSJz9ERh"><img src="assets/bilibili.svg" height="24" alt="Bilibili Demo"></a>
   <img src="assets/lang-en-active.svg" height="24" alt="English">
   <a href="README_zh.md"><img src="assets/lang-zh.svg" height="24" alt="简体中文"></a>
+  <a href="README_ja.md"><img src="assets/lang-ja.svg" height="24" alt="日本語"></a>
 </p>
 
 **QwenDive is a Windows copilot you can interrupt.** Press `Alt+D`, circle a button, and ask what it does. QwenDive shows an explanation beside it. While a task runs, you can correct the target, say stop, or queue the next step.
