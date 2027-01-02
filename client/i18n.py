@@ -308,6 +308,31 @@ STRINGS: dict[str, tuple[str, str]] = {
     "approval.prefix": ("⚠️ 资金/敏感确认：", "⚠️ Confirm Action: "),
     "approval.btn_ok": ("确认继续", "Confirm"),
     "approval.btn_cancel": ("取消", "Cancel"),
+
+    # Tray updates and the orb's right-click menu
+    "tray.model": ("🧠 模型：{model} → 切换", "🧠 Model: {model} → Switch"),
+    "ctx.update": ("⬆️ 立即更新到 v{ver}（已下载就绪）", "⬆️ Update to v{ver} Now (Downloaded)"),
+    "ctx.tts_on": ("🔊 关闭语音播报(切回静音)", "🔊 Mute Voice Reply"),
+    "ctx.tts_off": ("🔇 开启语音播报(默认静音)", "🔇 Enable Voice Reply (Muted by Default)"),
+    "ctx.duplex_on": ("🎧 关闭耳机模式", "🎧 Disable Headset Mode"),
+    "ctx.duplex_off": ("🎧 开启耳机模式(边听边问)", "🎧 Enable Headset Mode (Always Listen)"),
+    "ctx.lanes": ("🔀 自动并发上限：{n} 路 → 调整(8/6/4/2)", "🔀 Max Parallel Lanes: {n} → Cycle (8/6/4/2)"),
+    "ctx.listen_smart": ("🧠 触发：智能辨别 → 切唤醒词", "🧠 Listen: Smart Addressee → Wake Word"),
+    "ctx.listen_wake": ("🔔 触发：唤醒词 → 切自由全听", "🔔 Listen: Wake Word → Always Execute"),
+    "ctx.listen_always": ("⚡ 触发：自由全听 → 切智能辨别", "⚡ Listen: Always Execute → Smart Addressee"),
+    "ctx.vp": ("🔐 自适应声纹({status}) · 点击开关", "🔐 Adaptive Voiceprint ({status}) · Toggle"),
+    "ctx.intro_on": ("💬 关闭画面介绍弹窗", "💬 Disable Screen Intro Cards"),
+    "ctx.intro_off": ("💬 开启画面介绍弹窗(默认关)", "💬 Enable Screen Intro Cards (Off by Default)"),
+    "vp.paused": ("已暂停", "Paused"),
+    "vp.locked": ("自适应已锁定({n}样本)", "Locked ({n} samples)"),
+    "vp.learning": ("自动学习中({n}/2)", "Learning ({n}/2)"),
+    "log.woke": ("已唤醒 QwenDive：端侧 SenseVoice + 2-GPU Qwen4 大脑就绪。", "QwenDive is awake: on-device speech and vision are ready."),
+    "log.slept": ("已休眠回右下角托盘：麦克风句柄已关闭，录屏已停止。", "Asleep in the tray: microphone closed and screen capture stopped."),
+    "log.duplex_on": ("🎧 已开启耳机模式：播报期间保持正常音量收音，可边听边问触发多路并行！", "🎧 Headset mode on: the microphone stays open during playback."),
+    "log.duplex_off": ("🛡️ 已切回扬声器防回声模式（播报期间需提高音量打断）。", "🛡️ Speaker echo guard on: speak louder to interrupt playback."),
+    "log.lanes_changed": ("🔀 已调整并发上限 -> {n} 路（默认自动按需扩容）", "🔀 Max parallel lanes set to {n} (scales on demand)."),
+    "log.model_changed": ("🧠 已切换视觉模型：{model}", "🧠 Vision model: {model}"),
+    "head.lanes_cap": ("⚡ 自动并发上限: {n} 路", "⚡ Max parallel lanes: {n}"),
 }
 
 

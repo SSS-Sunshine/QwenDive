@@ -112,6 +112,12 @@ def adaptive_rms_floor(voiceprint_zone: str = "owner", *, has_direct_intent: boo
     return 0.020
 
 
+def _whisper_language() -> str | None:
+    """Whisper language from QWENDIVE_ASR_LANG; default "zh", and "auto" lets Whisper detect it."""
+    value = os.environ.get("QWENDIVE_ASR_LANG", "").strip().lower()
+    return None if value == "auto" else value if value in ("zh", "en", "ja", "ko", "yue") else "zh"
+
+
 def has_wake_word(text: str) -> bool:
     low = text.strip().lower()
     return any(w in low for w in WAKE_WORDS)
@@ -439,7 +445,7 @@ class SenseVoiceASR:
                 # Single-pass GPU FP16 greedy decode (~54 ms on RTX 4090, zero prompt bleed, zero double-VAD!)
                 segs, _info = self._whisper.transcribe(
                     audio_f32.astype(np.float32),
-                    language="zh",
+                    language=_whisper_language(),
                     beam_size=1,
                     best_of=1,
                     temperature=0.0,

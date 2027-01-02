@@ -2482,6 +2482,10 @@ class NativeSkydiveSession:
         except TypeError:
             return local_step(text, ctx, launched, scoped)
 
+    def _say(self, zh: str, en: str, text: str = "") -> str:
+        """Pick a built-in spoken line or caption in the reply language, by the same rule as model replies."""
+        return zh if self._effective_lang(text) == "zh" else en
+
     async def speak(self, turn_id: int, text: str) -> None:
         if self.closed or turn_id != self.turn_id or not text.strip():
             return
@@ -2853,7 +2857,7 @@ class NativeSkydiveSession:
         await self.send_json({"type": "barge_in", "turn_id": self.turn_id, "reason": reason})
         if was_continuous:
             await self.send_json({"type": "continuous_mode", "on": False})
-        await self.send_json({"type": "state", "state": "interrupted", "caption": "已停止"})
+        await self.send_json({"type": "state", "state": "interrupted", "caption": self._say("已停止", "Stopped")})
         await self.lanes.notify()
 
     async def plan_batch(self, **kwargs: Any) -> tuple[dict[str, Any] | None, float, str]:
@@ -2945,7 +2949,7 @@ class NativeSkydiveSession:
         max_steps = 0 if continuous_mode else DEFAULT_MAX_STEPS
         stagnant_limit = 12 if continuous_mode else 5
         if force_addressed:
-            await self.send_json({"type": "state", "state": "acting", "caption": f"正在处理：{user_text}"})
+            await self.send_json({"type": "state", "state": "acting", "caption": self._say(f"正在处理：{user_text}", f"Working: {user_text}", user_text)})
 
         step = 0
         finished_normally = False
@@ -2971,12 +2975,16 @@ class NativeSkydiveSession:
             frame_ms = (time.perf_counter() - t_f0) * 1000.0
             if verify and not frame_b64:
                 await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                await self.speak(turn_id, "输入已发送，暂时无法从屏幕确认结果。")
+                await self.speak(turn_id, self._say(
+                    "输入已发送，暂时无法从屏幕确认结果。",
+                    "Input sent, but I could not confirm the result on screen yet.", user_text))
                 return
             if not frame_b64 and not text_only_mode and not (
                 step == 1 and app and force_addressed and not self.annotate_only and not self.live_steering
             ):
-                await self.speak(turn_id, "还没拿到桌面画面，请稍试一下。")
+                await self.speak(turn_id, self._say(
+                    "还没拿到桌面画面，请稍试一下。",
+                    "I don't have a screen image yet. Check screen capture permission or try again.", user_text))
                 return
 
             # Visual stagnation breaker: distinguish real dynamic/form progress from true blind spin-loops
@@ -3009,7 +3017,9 @@ class NativeSkydiveSession:
                         )
                         self.turn_queue.clear()
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                        await self.speak(turn_id, "连续几步画面没有变化，我先停一下，你可以直接告诉我改点哪里或怎么拖动。")
+                        await self.speak(turn_id, self._say(
+                    "连续几步画面没有变化，我先停一下，你可以直接告诉我改点哪里或怎么拖动。",
+                    "The screen has not changed for several steps, so I paused. Tell me where to click or drag.", user_text))
                         return
                 if stagnant_steps >= (3 if continuous_mode else 2) and not stuck_hint:
                     stuck_hint = (
@@ -3040,7 +3050,9 @@ class NativeSkydiveSession:
                         )
                         self.turn_queue.clear()
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                        await self.speak(turn_id, "检测到画面在相同状态之间反复打转，已自动暂停，请告诉我下一步或换一种方式。")
+                        await self.speak(turn_id, self._say(
+                    "检测到画面在相同状态之间反复打转，已自动暂停，请告诉我下一步或换一种方式。",
+                    "The screen kept flipping between the same states, so I paused. Tell me the next step.", user_text))
                         return
             if cur_frame_fp:
                 prev_frame_fp = cur_frame_fp
@@ -3136,7 +3148,9 @@ class NativeSkydiveSession:
                         frame_ms=frame_ms,
                         uia_count=len(ctx.get("uia") or []),
                     )
-                await self.speak(turn_id, "这步没解析出来，你可以换种说法告诉我。")
+                await self.speak(turn_id, self._say(
+                    "这步没解析出来，你可以换种说法告诉我。",
+                    "I could not work out that step. Please say it another way.", user_text))
                 return
 
             # Layer-3 Selective Execution Gate: silently ignore non-addressed side-talk / muttering!
@@ -3186,7 +3200,8 @@ class NativeSkydiveSession:
                 stuck_hint = str(exc)
                 if rejected >= 2:
                     await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                    await self.speak(turn_id, f"已暂停。{stuck_hint}")
+                    await self.speak(turn_id, self._say(
+                        f"已暂停。{stuck_hint}", "Paused. I could not run that step. Tell me what to do next.", user_text))
                     return
                 await asyncio.sleep(0.15)
                 continue
@@ -3226,7 +3241,7 @@ class NativeSkydiveSession:
                 done = False
                 speak_txt = ""
                 if not progress_txt:
-                    progress_txt = f"1/{max(2, len(goal_plan))} 已打开目标页"
+                    progress_txt = self._say(f"1/{max(2, len(goal_plan))} 已打开目标页", f"1/{max(2, len(goal_plan))} opened the target page", user_text)
 
             # ANTI-FAKE-EXPLAIN GUARD: If user asked to explain/summarize and we are finishing (or have no real text),
             # GUARANTEE a real 80-180 char screen-grounded callout card instead of lazy "已为你讲解"!
@@ -3460,7 +3475,7 @@ class NativeSkydiveSession:
                 self.pending_takeover_ev = to_ev
                 self.pending_takeover_resumed = False
                 await self.send_json({"type": "take_over_request", "reason": reason_to})
-                await self.send_json({"type": "state", "state": "take_over", "caption": f"请手动接管：{reason_to[:28]}"})
+                await self.send_json({"type": "state", "state": "take_over", "caption": self._say(f"请手动接管：{reason_to[:28]}", f"Please take over: {reason_to[:28]}", user_text)})
                 await self.speak(turn_id, reason_to)
                 try:
                     await asyncio.wait_for(to_ev.wait(), timeout=180.0)
@@ -3470,7 +3485,9 @@ class NativeSkydiveSession:
                     self.pending_takeover_ev = None
                 await self.send_json({"type": "take_over_closed"})
                 if not self.pending_takeover_resumed or turn_id != self.turn_id:
-                    await self.speak(turn_id, "已结束手动接管。")
+                    await self.speak(turn_id, self._say(
+                    "已结束手动接管。",
+                    "Manual takeover ended.", user_text))
                     return
                 self.history.append(f"Step {step}: Manual take_over completed by user ({reason_to[:60]}). Re-observe fresh screen.")
                 self.latest_frame_b64 = ""
@@ -3726,7 +3743,9 @@ class NativeSkydiveSession:
                         )
                         self.turn_queue.clear()
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                        await self.speak(turn_id, "已连续滚动多次仍未定位到目标，我先停一下，你可以告诉我关键词或翻到对应区域。")
+                        await self.speak(turn_id, self._say(
+                    "已连续滚动多次仍未定位到目标，我先停一下，你可以告诉我关键词或翻到对应区域。",
+                    "I scrolled several times without finding it, so I paused. Give me a keyword or scroll to the area.", user_text))
                         return
                 if not is_pure_wait_step:
                     made_progress = (
@@ -3753,7 +3772,9 @@ class NativeSkydiveSession:
                         )
                         self.turn_queue.clear()
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                        await self.speak(turn_id, f"已连续尝试 {no_progress_steps} 步仍未推进到下一步，我先停一下，你可以直接告诉我改点哪里。")
+                        await self.speak(turn_id, self._say(
+                            f"已连续尝试 {no_progress_steps} 步仍未推进到下一步，我先停一下，你可以直接告诉我改点哪里。",
+                            f"I tried {no_progress_steps} steps without progress, so I paused. Tell me where to click.", user_text))
                         return
                 if loop_strikes >= 3 and not done:
                     if continuous_mode:
@@ -3777,7 +3798,9 @@ class NativeSkydiveSession:
                         )
                         self.turn_queue.clear()
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                        await self.speak(turn_id, "检测到连续重复或来回切窗未能推进任务，已自动暂停，请告诉我下一步或换一种方式。")
+                        await self.speak(turn_id, self._say(
+                    "检测到连续重复或来回切窗未能推进任务，已自动暂停，请告诉我下一步或换一种方式。",
+                    "I was repeating actions without progress, so I paused. Tell me the next step.", user_text))
                         return
                 if not res.get("ok"):
                     # First-principles recovery: if local app catalog didn't find `app` or returned close candidates,
@@ -3894,7 +3917,7 @@ class NativeSkydiveSession:
                             )
                         await asyncio.sleep(0.12)
                         continue
-                    await self.speak(turn_id, str(res.get("error") or "操作已暂停。"))
+                    await self.speak(turn_id, str(res.get("error") or self._say("操作已暂停。", "Action paused.", user_text)))
                     return
                 _MUTATING_VERIFY_ACTS = {
                     "click", "double_click", "right_click", "click_text", "type", "drag",
@@ -4007,7 +4030,7 @@ class NativeSkydiveSession:
                                 self_verify_msg=f"ARTIFACT FOUND {art_path} ({sz}B)",
                             )
                             if not speak_txt:
-                                speak_txt = f"已保存并确认 {expected_artifact['filename']} 已落盘。"
+                                speak_txt = self._say(f"已保存并确认 {expected_artifact['filename']} 已落盘。", f"Saved {expected_artifact['filename']} and confirmed the file exists.", user_text)
                         elif artifact_verify_retries < 2 and (max_steps == 0 or step < max_steps - 1):
                             artifact_verify_retries += 1
                             done = False
@@ -4031,7 +4054,7 @@ class NativeSkydiveSession:
                             continue
                         else:
                             await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                            speak_txt = f"操作已执行，但未在目标路径确认到文件 {expected_artifact['filename']}，请检查保存窗口。"
+                            speak_txt = self._say(f"操作已执行，但未在目标路径确认到文件 {expected_artifact['filename']}，请检查保存窗口。", f"I ran the steps but cannot find {expected_artifact['filename']}. Please check the save dialog.", user_text)
                             verified_this_turn = True
 
                 # (Visual self-verification runs uniformly after exec/empty branch below so wait-only or
@@ -4189,7 +4212,7 @@ class NativeSkydiveSession:
                         # triggering a panic retry (which can minimize/close the loading window!).
                         verified_this_turn = True
                         if not speak_txt:
-                            speak_txt = "操作已触发，页面仍在加载中，请稍候查看。"
+                            speak_txt = self._say("操作已触发，页面仍在加载中，请稍候查看。", "Started. The page is still loading.", user_text)
                     elif not exec_actions and self_verify_retries >= 1:
                         # Model already observed screen and concluded no further action is needed; avoid futile empty retry loops
                         verified_this_turn = True
@@ -4206,7 +4229,7 @@ class NativeSkydiveSession:
                         continue
                     else:
                         await self.send_json({"type": "quality_event", "outcome": "unverified"})
-                        speak_txt = f"已尝试修正，但屏幕暂未确认生效（{v_msg}）。"
+                        speak_txt = self._say(f"已尝试修正，但屏幕暂未确认生效（{v_msg}）。", "I tried to correct it, but the screen does not confirm the change yet.", user_text)
 
             if done or not exec_actions:
                 if speak_txt or explain_txt:
@@ -4224,16 +4247,20 @@ class NativeSkydiveSession:
 
         if not finished_normally:
             if max_steps == 0:
-                await self.speak(turn_id, "持续模式已关闭。")
+                await self.speak(turn_id, self._say(
+                    "持续模式已关闭。",
+                    "Continuous mode is off.", user_text))
                 return
             self._log_telemetry("step_limit_stop", turn_id=turn_id, step=step, track="plan", asr_text=user_text, done=False, exec_ok=False, exec_error=f"达到上限 {max_steps} 步暂停")
             self.turn_queue.clear()
             await self.send_json({"type": "quality_event", "outcome": "unverified"})
-            await self.speak(turn_id, f"已连续执行 {step} 步，我先停一下，你可以说「继续」让我接着做。")
+            await self.speak(turn_id, self._say(
+                f"已连续执行 {step} 步，我先停一下，你可以说「继续」让我接着做。",
+                f"I ran {step} steps, so I paused. Say \'continue\' to keep going.", user_text))
             return
 
         if turn_id == self.turn_id and not replied:
-            await self.send_json({"type": "state", "state": "listening", "caption": "聆听中"})
+            await self.send_json({"type": "state", "state": "listening", "caption": self._say("聆听中", "Listening", user_text)})
 
     async def handle_partial_utterance(self, text: str, win_ctx: dict[str, Any] | None = None) -> None:
         """Mid-sentence full-duplex reaction BEFORE the user finishes speaking!
@@ -4656,7 +4683,7 @@ class NativeSkydiveSession:
             and not re.search(r"qwen\s*dive|sky\s*dive|千跃", clean, re.I)
         ):
             self._log_telemetry("ignored", track="lockscreen", asr_text=clean, reply_text="锁屏界面旁白过滤", vp_zone=voiceprint_zone)
-            await self.send_json({"type": "ignored", "text": clean, "reason": "锁屏界面旁白过滤", "llm_ms": 0.0})
+            await self.send_json({"type": "ignored", "text": clean, "reason": self._say("锁屏界面旁白过滤", "Lock screen: side speech ignored", clean), "llm_ms": 0.0})
             return
         in_call_now = is_in_call_app(fg_now)
         if not force_direct and not override_frame_b64:
@@ -4703,7 +4730,7 @@ class NativeSkydiveSession:
                     sb_ms = (time.perf_counter() - t_sb) * 1000.0
                     ok_sb = bool(res_sb.get("ok"))
                     mem_note_sb = str(res_sb.get("memory_notes") or "").strip()
-                    rep_sb = (mem_note_sb if mem_note_sb else f"已{sb_act['label']}。") if ok_sb else str(res_sb.get("error") or "系统操作未完成")
+                    rep_sb = (mem_note_sb if mem_note_sb else self._say(f"已{sb_act['label']}。", "Done.", clean)) if ok_sb else str(res_sb.get("error") or self._say("系统操作未完成", "The system action did not complete", clean))
                     self._log_telemetry(
                         "turn_step",
                         turn_id=self.turn_id,
@@ -4794,7 +4821,7 @@ class NativeSkydiveSession:
             # Corrections invalidate the pending preview. Do not let an old approval
             # authorize a new plan or silently execute the correction later.
             await self.trigger_barge_in("correction_during_approval")
-            await self.send_json({"type": "state", "state": "listening", "caption": "已取消原操作，请重新说明目标。"})
+            await self.send_json({"type": "state", "state": "listening", "caption": self._say("已取消原操作，请重新说明目标。", "Cancelled that action. Please restate your goal.", clean)})
             return
         if actuator_busy and intent == "steering":
             self.live_steering.append(clean)
@@ -4810,7 +4837,7 @@ class NativeSkydiveSession:
             item["review"] = (self._action_revision, self._input_revision)
         pending = self.qa_queue if intent in ("parallel_qa", "review") else self.turn_queue
         if len(pending) >= 24:
-            await self.send_json({"type": "state", "state": "listening", "caption": "任务太多，请稍后再说一次"})
+            await self.send_json({"type": "state", "state": "listening", "caption": self._say("任务太多，请稍后再说一次", "Too many tasks. Please say it again shortly.", clean)})
             return
         pending.append(item)
         self._drain_pending()
@@ -4842,7 +4869,7 @@ class NativeSkydiveSession:
                 # Safety invariant: a mid-approval correction cancels the pending preview instead of auto-approving.
                 await self.trigger_barge_in("correction_during_approval")
                 await self.send_json({"type": "quality_event", "outcome": "speech"})
-                await self.send_json({"type": "state", "state": "listening", "caption": "已取消原操作，请重新说明目标。"})
+                await self.send_json({"type": "state", "state": "listening", "caption": self._say("已取消原操作，请重新说明目标。", "Cancelled that action. Please restate your goal.", item["text"])})
                 return
             clean = str(item.get("text") or "").strip()
             self.live_steering.append(clean)
@@ -4902,7 +4929,7 @@ class NativeSkydiveSession:
             except asyncio.CancelledError:
                 return
             except Exception as e:
-                await self.send_json({"type": "state", "state": "listening", "caption": f"异常: {e}"})
+                await self.send_json({"type": "state", "state": "listening", "caption": self._say(f"异常: {e}", f"Error: {e}")})
             # A correction can arrive during the final response, after the last execution check.
             if self.live_steering and turn == self.turn_id:
                 correction = "，".join(self.live_steering)
@@ -5045,7 +5072,7 @@ async def ws_skydive_native(ws: WebSocket):
                 try:
                     msg = await asyncio.wait_for(ws.receive(), timeout=float(SESSION_IDLE_TIMEOUT_S))
                 except asyncio.TimeoutError:
-                    await sess.send_json({"type": "state", "state": "idle", "caption": "长时间无操作已自动断开以释放体验席位"})
+                    await sess.send_json({"type": "state", "state": "idle", "caption": sess._say("长时间无操作已自动断开以释放体验席位", "Disconnected after inactivity to free a seat")})
                     await ws.close(code=4408, reason="idle_timeout")
                     break
             else:
@@ -5095,7 +5122,7 @@ async def ws_skydive_native(ws: WebSocket):
                 for ev in events:
                     if ev.kind == "speech_start":
                         sess.early_preempt_fired = False
-                        await sess.send_json({"type": "state", "state": "user_speaking", "caption": "🎙️ 正在听你说..."})
+                        await sess.send_json({"type": "state", "state": "user_speaking", "caption": sess._say("🎙️ 正在听你说...", "🎙️ Listening to you...")})
                     elif ev.kind == "speech_partial" and ev.audio_f32 is not None:
                         ptxt, pms = await asyncio.to_thread(asr.transcribe, ev.audio_f32, 16000, True)
                         if ptxt:
@@ -5108,7 +5135,7 @@ async def ws_skydive_native(ws: WebSocket):
                         if ftxt:
                             await sess.dispatch_utterance(ftxt, asr_ms=fms)
                         else:
-                            await sess.send_json({"type": "state", "state": "listening", "caption": "聆听中"})
+                            await sess.send_json({"type": "state", "state": "listening", "caption": sess._say("聆听中", "Listening")})
                 continue
 
             txt = msg.get("text")
@@ -5164,14 +5191,14 @@ async def ws_skydive_native(ws: WebSocket):
                         if ftxt:
                             await sess.dispatch_utterance(ftxt, asr_ms=fms, rms_peak=float(rms_peak))
                         else:
-                            await sess.send_json({"type": "state", "state": "listening", "caption": "聆听中"})
+                            await sess.send_json({"type": "state", "state": "listening", "caption": sess._say("聆听中", "Listening")})
                     else:
-                        await sess.send_json({"type": "state", "state": "listening", "caption": "聆听中"})
+                        await sess.send_json({"type": "state", "state": "listening", "caption": sess._say("聆听中", "Listening")})
             elif mtype == "ptt_start":
                 sess.ptt_active = True
                 sess._ptt_chunks.clear()
                 await sess.trigger_barge_in("ptt_press")
-                await sess.send_json({"type": "state", "state": "user_speaking", "caption": "🎙️ 按住说话中（松开即执行）..."})
+                await sess.send_json({"type": "state", "state": "user_speaking", "caption": sess._say("🎙️ 按住说话中（松开即执行）...", "🎙️ Push to talk (release to run)...")})
             elif mtype == "ptt_end":
                 sess.ptt_active = False
                 if sess._ptt_chunks:
@@ -5181,9 +5208,9 @@ async def ws_skydive_native(ws: WebSocket):
                     if ftxt:
                         await sess.dispatch_utterance(ftxt, asr_ms=fms)
                     else:
-                        await sess.send_json({"type": "state", "state": "listening", "caption": "没听清，请再说一次"})
+                        await sess.send_json({"type": "state", "state": "listening", "caption": sess._say("没听清，请再说一次", "I did not catch that. Please say it again.")})
                 else:
-                    await sess.send_json({"type": "state", "state": "listening", "caption": "就绪 · 直接说话或按住右Alt"})
+                    await sess.send_json({"type": "state", "state": "listening", "caption": sess._say("就绪 · 直接说话或按住右Alt", "Ready. Speak, or hold Right Alt.")})
             elif mtype == "text_input":
                 if data.get("win_ctx"):
                     sess.win_ctx = data["win_ctx"]
@@ -5229,7 +5256,7 @@ async def ws_skydive_native(ws: WebSocket):
                                 }
                             )
                         else:
-                            await sess.send_json({"type": "state", "state": "listening", "caption": "聆听中"})
+                            await sess.send_json({"type": "state", "state": "listening", "caption": sess._say("聆听中", "Listening")})
             elif mtype == "manual_barge_in":
                 await sess.trigger_barge_in("user_esc")
             elif mtype == "approval_decision":
