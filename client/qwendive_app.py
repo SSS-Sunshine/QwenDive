@@ -3456,11 +3456,18 @@ class QwenDiveWorker(QtCore.QObject):
             barge_frames = [0]
             capture_epoch = self._speech_epoch
             discard_until = 0.0
-            vad_only = (IS_MAC or IS_LINUX) and self.local_vad.ready
+            vad_name = getattr(self.local_vad, "name", "")
+            silero_ready = (vad_name == "silero") and bool(self.local_vad.ready)
+            # Trust neural Silero VAD on ALL desktop OSes (Windows/macOS/Linux) so steady mic/fan
+            # noise above fixed RMS gates never traps an utterance open without dispatching final ASR.
+            vad_only = silero_ready or ((IS_MAC or IS_LINUX) and bool(self.local_vad.ready) and vad_name != "energy")
+            energy_backend = (vad_name == "energy") and bool(self.local_vad.ready)
+            max_utt_frames = MAX_UTT_FRAMES if IS_LINUX else MAC_MAX_UTT_FRAMES
+            noise_floor = [0.005]
             self.local_vad.reset()
 
             def _dispatch_final(chunks: list[np.ndarray], peak_r: float, epoch: int) -> None:
-                audio_f32 = np.concatenate(chunks[-MAX_UTT_FRAMES:] if IS_LINUX else chunks).astype(np.float32)
+                audio_f32 = np.concatenate(chunks[-max_utt_frames:]).astype(np.float32)
                 try:
                     if self.is_active and epoch == self._speech_epoch:
                         self._asr_q.put_nowait((epoch, audio_f32, peak_r))
@@ -3473,10 +3480,10 @@ class QwenDiveWorker(QtCore.QObject):
             last_partial_sent = [""]
 
             def _dispatch_partial(chunks: list[np.ndarray], epoch: int) -> bool:
-                # Each partial decodes the whole utterance. Retry on a later frame rather than queue behind one.
+                # Each partial decodes a bounded tail window. Retry on a later frame rather than queue behind one.
                 if not self.edge_asr.ready or not partial_busy.acquire(blocking=False):
                     return False
-                audio_f32 = np.concatenate(chunks[-MAX_PARTIAL_FRAMES:] if IS_LINUX else chunks).astype(np.float32)
+                audio_f32 = np.concatenate(chunks[-MAX_PARTIAL_FRAMES:]).astype(np.float32)
 
                 def _run_p():
                     try:
@@ -3548,14 +3555,23 @@ class QwenDiveWorker(QtCore.QObject):
 
                 # Always feed EVERY 512-sample frame to Silero VAD so its RNN state never starves!
                 vad_sp = self.local_vad.is_speech_frame(f32)
-                is_sp = (vad_sp and rms > 0.007) or (rms > 0.022 and not vad_only)
+                if not vad_only and not energy_backend and not in_utt[0]:
+                    if rms < noise_floor[0]:
+                        noise_floor[0] = noise_floor[0] * 0.85 + rms * 0.15
+                    else:
+                        noise_floor[0] = noise_floor[0] * 0.985 + min(rms, 0.12) * 0.015
+                start_gate = max(0.022, noise_floor[0] * 2.2)
+                hold_gate = max(0.012, noise_floor[0] * 1.45)
+                use_raw_rms_gate = (not vad_only) and (not energy_backend)
+                is_sp = (vad_sp and rms > 0.007) or (use_raw_rms_gate and rms > start_gate)
                 if now < discard_until:
                     if is_sp:
                         discard_until = now + 0.20
                     return
-                # Steady noise can stay above the volume gates, so on Mac/Linux only the VAD keeps a sentence open.
-                full = (IS_MAC and len(utt_chunks) >= MAC_MAX_UTT_FRAMES) or (IS_LINUX and len(utt_chunks) >= MAX_UTT_FRAMES)
-                if not full and (is_sp or (in_utt[0] and rms > 0.012 and not vad_only)):
+                # Universal max utterance cap across Windows/macOS/Linux so continuous noise/speech
+                # always flushes final ASR instead of growing unboundedly.
+                full = len(utt_chunks) >= max_utt_frames
+                if not full and (is_sp or (in_utt[0] and use_raw_rms_gate and rms > hold_gate)):
                     if not in_utt[0]:
                         in_utt[0] = True
                         self._mic_in_speech = True
@@ -3587,6 +3603,9 @@ class QwenDiveWorker(QtCore.QObject):
                         self._mic_in_speech = False
                         speech_frames[0] = 0
                         utt_rms_peak[0] = 0.0
+                        last_partial_sent[0] = ""
+                        if full:
+                            self.local_vad.reset()
                         if sf >= 4 or vad_only:  # Silero already required enough speech.
                             _dispatch_final(done_chunks, peak_r, epoch)
                         else:

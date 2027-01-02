@@ -98,7 +98,7 @@ class SileroVADBackend(VADBackend):
 
 
 class EnergyVADBackend(VADBackend):
-    """Dependency-free RMS fallback: no ONNX, no sherpa-onnx, works anywhere."""
+    """Dependency-free RMS fallback with adaptive noise floor so steady fan/AC hum never traps VAD."""
 
     name = "energy"
 
@@ -106,13 +106,49 @@ class EnergyVADBackend(VADBackend):
         self.threshold = float(
             threshold if threshold is not None else os.environ.get("QWENDIVE_VAD_ENERGY_THRESHOLD", "0.011")
         )
+        self._noise_floor: float = 0.0
+        self._ema_rms: float = 0.0
+        self._steady_frames: int = 0
 
     @property
     def ready(self) -> bool:
         return True
 
+    def reset(self) -> None:
+        self._noise_floor = 0.0
+        self._ema_rms = 0.0
+        self._steady_frames = 0
+
     def is_speech_frame(self, frame_512_f32: np.ndarray) -> bool:
-        return float(np.sqrt(np.mean(frame_512_f32 * frame_512_f32) + 1e-12)) > self.threshold
+        rms = float(np.sqrt(np.mean(frame_512_f32 * frame_512_f32) + 1e-12))
+        eff_gate = max(self.threshold, self._noise_floor * 1.65)
+        is_speech = rms > eff_gate
+        if not is_speech:
+            self._steady_frames = 0
+            if self._noise_floor <= 0.0:
+                self._noise_floor = rms
+            elif rms < self._noise_floor:
+                self._noise_floor = self._noise_floor * 0.85 + rms * 0.15
+            else:
+                self._noise_floor = self._noise_floor * 0.95 + rms * 0.05
+            self._ema_rms = rms
+            return False
+
+        # Steady flat-amplitude hum (fan/AC/mic-boost hiss) lacks speech modulation:
+        # if RMS stays flat for ~0.8s, fold it into the ambient noise floor instead of hanging open.
+        if self._ema_rms <= 0.0:
+            self._ema_rms = rms
+        else:
+            self._ema_rms = self._ema_rms * 0.90 + rms * 0.10
+        if abs(rms - self._ema_rms) <= max(0.004, self._ema_rms * 0.18):
+            self._steady_frames += 1
+            if self._steady_frames >= 25:
+                self._noise_floor = max(self._noise_floor, min(0.15, self._ema_rms * 0.95))
+                if rms <= max(self.threshold, self._noise_floor * 1.65):
+                    return False
+        else:
+            self._steady_frames = 0
+        return True
 
 
 def create_vad_backend(name: str | None = None) -> VADBackend:

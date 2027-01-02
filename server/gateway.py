@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from contextlib import asynccontextmanager
+from difflib import SequenceMatcher
 import io
 from decimal import Decimal, InvalidOperation
 import json
@@ -111,6 +112,7 @@ if __package__:
         SkyCuaEpisodeState,
         call_skycua_act,
         check_skycua_health,
+        resolve_skycua_max_history_frames,
         should_use_skycua_for_step,
     )
     from .windows_skills import build_windows_skill_hint
@@ -195,6 +197,7 @@ else:
         SkyCuaEpisodeState,
         call_skycua_act,
         check_skycua_health,
+        resolve_skycua_max_history_frames,
         should_use_skycua_for_step,
     )
     from windows_skills import build_windows_skill_hint
@@ -1836,7 +1839,9 @@ async def _plan_skydive_windows_batch(
     # Runs GUI operations at ~470ms (fast) / 63 tok/s (MTP=4 slow), while transparently
     # delegating pure chat/QA/explain/annotate/self-control/ambient turns to the chat VLM.
     if is_skycua_model(eff_model):
-        if should_use_skycua_for_step(
+        sky_ep = actx.get("skycua_episode")
+        sky_tripped = isinstance(sky_ep, SkyCuaEpisodeState) and sky_ep.disabled_for_turn
+        if not sky_tripped and should_use_skycua_for_step(
             user_text,
             frame_b64,
             annotate_only=annotate_only,
@@ -1849,7 +1854,6 @@ async def _plan_skydive_windows_batch(
             sky_task = user_text
             if live_steer:
                 sky_task = f"{user_text} (Updated instruction: {'; '.join(live_steer)})"
-            sky_ep = actx.get("skycua_episode")
             chosen_url = backend_url or pool.acquire()
             owns_lease = backend_url is None
             try:
@@ -1870,6 +1874,8 @@ async def _plan_skydive_windows_batch(
                 return sky_plan, sky_ms, sky_track
             except Exception as exc:
                 pool.mark_unhealthy(chosen_url)
+                if isinstance(sky_ep, SkyCuaEpisodeState):
+                    sky_ep.mark_failed(str(exc))
                 print(f"[SKYCUA-FALLBACK] {chosen_url} failed ({exc}); delegating step to chat VLM", flush=True)
                 eff_model, pool = _resolve_chat_model_pool(eff_model)
             finally:
@@ -2419,6 +2425,94 @@ async def api_admin_telemetry_analyze(request: Request):
     return JSONResponse({"ok": True, "report": rep})
 
 
+_SPEC_LEADING_FILLER_RE = re.compile(
+    r"^(?:(?:哎|嘿|呃|嗯|啊|哦|喂|诶|唉|那个|就是|uh+|um+|er+|ah+|hey|well)[\s,，。.!！?？:：;；~～、-]*)+",
+    re.I,
+)
+_SPEC_STRIP_PUNCT_RE = re.compile(r"[\s,，。.!！?？:：;；~～、\"'“”‘’()（）\[\]【】]+")
+
+_SCREEN_OR_ACTION_RE = re.compile(
+    r"打开|启动|关闭|退出|点击|单击|双击|右键|长按|拖动|拖拽|滑动|滚动|翻页|输入|打字|搜索|查找|下载|安装|卸载|发送|保存|删除|复制|粘贴|截图|切换|最小化|最大化|返回|回桌面"
+    r"|屏幕|画面|页面|界面|窗口|按钮|图标|链接|视频|文件|文件夹|桌面|软件|应用|网页|浏览器|这里|那里|这个|那个|上面|下面|左边|右边|圈出|画圈|标注|讲解|解释|看看|看到|看见"
+    r"|\b(?:open|launch|start|close|quit|click|tap|press|drag|swipe|scroll|type|search|find|download|install|uninstall|send|save|delete|copy|paste|screenshot|switch|back|home"
+    r"|screen|page|window|button|icon|link|video|file|folder|desktop|app|browser|circle|draw|annotate|highlight|explain|look\s+at|see\s+(?:this|my|the))\b",
+    re.I,
+)
+_SCREEN_FREE_CHAT_RE = re.compile(
+    r"你好|您好|哈喽|嗨|在吗|在不在|早上好|中午好|晚上好|早安|晚安"
+    r"|能听到|听得到|听得见|听见了吗|听得到吗|能听见吗|听到我的声音|听清了吗|听得清"
+    r"|你是谁|你叫什么|你是什么模型|你能干嘛|你能做什么|你会什么|介绍一下你自己"
+    r"|谢谢|多谢|感谢|再见|拜拜|没关系|没事了"
+    r"|\b(?:hello|hi|hey|good\s+(?:morning|afternoon|evening)|are\s+you\s+there|can\s+you\s+hear\s+me"
+    r"|who\s+are\s+you|what\s+(?:can\s+you\s+do|model\s+are\s+you)|thank(?:s|\s+you)|bye|goodbye)\b",
+    re.I,
+)
+
+
+def _speculative_core_key(text: str) -> str:
+    """Normalize a partial transcript by removing leading filler jitter and punctuation."""
+    t = _SPEC_LEADING_FILLER_RE.sub("", (text or "").strip())
+    return _SPEC_STRIP_PUNCT_RE.sub("", t).lower()
+
+
+def _should_launch_speculative(
+    clean: str,
+    *,
+    last_key: str,
+    last_ts: float,
+    now_ts: float,
+    count_in_utt: int,
+    min_interval_s: float = 1.2,
+    max_per_utt: int = 3,
+) -> tuple[bool, str]:
+    """Gate mid-sentence speculative visual prefill against 1-char ASR oscillation & spam."""
+    core = _speculative_core_key(clean)
+    if len(core) < 4:
+        return False, core
+    if count_in_utt >= max_per_utt:
+        return False, core
+    if last_key:
+        if core == last_key:
+            return False, core
+        if (now_ts - last_ts) < min_interval_s:
+            return False, core
+        sim = SequenceMatcher(None, last_key, core).ratio()
+        if sim >= 0.85 and abs(len(core) - len(last_key)) < 4:
+            return False, core
+    return True, core
+
+
+def _is_screen_free_chat(text: str) -> bool:
+    """Return True for conversational greetings/audio-checks/meta-QA that need no screenshot."""
+    clean = (text or "").strip()
+    if not clean or _SCREEN_OR_ACTION_RE.search(clean):
+        return False
+    return bool(_SCREEN_FREE_CHAT_RE.search(clean))
+
+
+def _missing_frame_message(platform: str, lang: str = "zh") -> str:
+    """Platform- and language-aware guidance when a screen-dependent turn has no frame."""
+    plat = (platform or "").strip().lower()
+    is_en = (lang or "").strip().lower().startswith("en")
+    if plat == "android":
+        return (
+            "I can't capture your phone screen yet — please enable the QwenDive Accessibility Service first and try again."
+            if is_en
+            else "还没拿到手机画面，请先开启 QwenDive 无障碍服务后再试。"
+        )
+    if plat in ("darwin", "mac", "macos"):
+        return (
+            "I can't capture the screen yet — please grant Screen Recording permission in System Settings and try again."
+            if is_en
+            else "还没拿到屏幕画面，请先在系统设置中授予屏幕录制权限后再试。"
+        )
+    return (
+        "Desktop screen frame isn't ready yet — please try again in a moment."
+        if is_en
+        else "还没拿到桌面画面，请稍等一下再试。"
+    )
+
+
 class NativeSkydiveSession:
     """Unified Full-Duplex Native Windows Desktop Skydive Session (Voice + Vision + Direct OS Actions)."""
 
@@ -2466,6 +2560,9 @@ class NativeSkydiveSession:
         self._input_revision = 0
         self._last_early_steer: str = ""
         self._last_spec_text: str = ""
+        self._last_spec_key: str = ""
+        self._last_spec_ts: float = 0.0
+        self._spec_count_in_utt: int = 0
         self.pending_exec: dict[str, asyncio.Future] = {}
         self.pending_frame_fut: asyncio.Future | None = None
         self.pending_approval_ev: asyncio.Event | None = None
@@ -2975,6 +3072,9 @@ class NativeSkydiveSession:
         self.live_steering.clear()
         self._last_early_steer = ""
         self._last_spec_text = ""
+        self._last_spec_key = ""
+        self._last_spec_ts = 0.0
+        self._spec_count_in_utt = 0
         if self.pending_approval_ev is not None:
             self.pending_approval_ok = False
             self.pending_approval_ev.set()
@@ -3035,7 +3135,7 @@ class NativeSkydiveSession:
         self.shared_ctx.record_user(lane_id, "actuator", user_text)
         goal_plan: list[str] = []
         goal_completed: list[str] = []
-        skycua_ep = SkyCuaEpisodeState()
+        skycua_ep = SkyCuaEpisodeState(max_history_frames=resolve_skycua_max_history_frames())
         recent_sigs: list[str] = []
         recent_templates: list[str] = []
         visited_frame_fps: list[bytes] = []
@@ -3101,11 +3201,12 @@ class NativeSkydiveSession:
             self.last_activity_ts = time.perf_counter()
             t_f0 = time.perf_counter()
             text_only_mode = os.environ.get("QWENDIVE_TEXT_ONLY_MODEL", "0") == "1"
+            allow_no_frame_step1 = (step == 1) and _is_screen_free_chat(user_text)
             if step == 1 and app and force_addressed and not override_frame_b64 and not self.annotate_only:
                 frame_b64, ctx = "", self.win_ctx
             elif step == 1 and override_frame_b64:
                 frame_b64, ctx = override_frame_b64, override_ctx or self.win_ctx
-            elif text_only_mode:
+            elif text_only_mode or allow_no_frame_step1:
                 frame_b64, ctx = "", self.win_ctx
             else:
                 frame_b64, ctx = await self.request_fresh_frame(min_ts=last_exec_end_ts if step >= 2 else 0.0)
@@ -3114,10 +3215,21 @@ class NativeSkydiveSession:
                 await self.send_json({"type": "quality_event", "outcome": "unverified"})
                 await self.speak(turn_id, "输入已发送，暂时无法从屏幕确认结果。")
                 return
-            if not frame_b64 and not text_only_mode and not (
+            if not frame_b64 and not text_only_mode and not allow_no_frame_step1 and not (
                 step == 1 and app and force_addressed and not self.annotate_only and not self.live_steering
             ):
-                await self.speak(turn_id, "还没拿到桌面画面，请稍试一下。")
+                plat = str((ctx or {}).get("client_os") or self.client_platform or "")
+                msg = _missing_frame_message(plat, self._effective_lang(user_text))
+                self._log_telemetry(
+                    "no_frame",
+                    turn_id=turn_id,
+                    step=step,
+                    track="plan",
+                    asr_text=user_text,
+                    reply_text=msg,
+                    exec_ok=False,
+                )
+                await self.speak(turn_id, msg)
                 return
 
             # Visual stagnation breaker: distinguish real dynamic/form progress from true blind spin-loops
@@ -4422,7 +4534,12 @@ class NativeSkydiveSession:
         clean = (text or "").strip()
         if not clean or self.closed:
             return
-        self._last_partial_ts = time.perf_counter()
+        now_p = time.perf_counter()
+        if self._last_partial_ts > 0 and (now_p - self._last_partial_ts) > 2.5:
+            self._last_spec_text = ""
+            self._last_spec_key = ""
+            self._spec_count_in_utt = 0
+        self._last_partial_ts = now_p
         if win_ctx:
             self.win_ctx = win_ctx
 
@@ -4449,13 +4566,24 @@ class NativeSkydiveSession:
         # answer path, never an action or an unresolved interrupt.
         if intent != "parallel_qa" or parse_request(clean).kind != "question":
             return
-        # Speculative visual prefill when partial is informative enough (>= 4 chars)
+        # Speculative visual prefill with filler-jitter dedup, cooldown, and per-utterance cap
         text_only_mode = os.environ.get("QWENDIVE_TEXT_ONLY_MODEL", "0") == "1"
-        if len(clean) < 4 or clean == self._last_spec_text:
-            return
         if not text_only_mode and not self.canvas_im and not self.latest_frame_b64:
             return
+        allow_spec, spec_key = _should_launch_speculative(
+            clean,
+            last_key=self._last_spec_key,
+            last_ts=self._last_spec_ts,
+            now_ts=now_p,
+            count_in_utt=self._spec_count_in_utt,
+        )
+        if not allow_spec:
+            return
         self._last_spec_text = clean
+        self._last_spec_key = spec_key
+        self._last_spec_ts = now_p
+        self._spec_count_in_utt += 1
+        self.lanes.cancel_role("speculative")
 
         async def _run_spec(lane: LaneSlot) -> None:
             input_ts = self.canvas_ts
@@ -4519,9 +4647,21 @@ class NativeSkydiveSession:
         frame_b64 = override_frame_b64 or self.get_canvas_b64()
         ctx = self.win_ctx
         text_only_mode = os.environ.get("QWENDIVE_TEXT_ONLY_MODEL", "0") == "1"
-        if not frame_b64 and not text_only_mode:
+        allow_no_frame = text_only_mode or _is_screen_free_chat(user_text)
+        if not frame_b64 and not allow_no_frame:
             frame_b64, ctx = await self.request_fresh_frame()
-        if (not frame_b64 and not text_only_mode) or lane.cancel_event.is_set():
+        if lane.cancel_event.is_set():
+            return
+        if not frame_b64 and not allow_no_frame:
+            plat = str((ctx or {}).get("client_os") or self.client_platform or "")
+            eff_lang = self._effective_lang(user_text)
+            msg = _missing_frame_message(plat, eff_lang)
+            self._log_telemetry("no_frame", track="qa", asr_text=user_text, reply_text=msg, exec_ok=False)
+            self.last_ai_said = msg
+            await self.send_json({"type": "state", "state": "speaking", "caption": msg})
+            await self.send_json(
+                {"type": "speak_text", "lane_id": lane.lane_id, "turn_id": self.turn_id, "text": msg, "lang": eff_lang, "utt_id": utt_id}
+            )
             return
 
         # Spread concurrent callout cards cleanly across screen columns so parallel lanes never overlap!
@@ -4739,6 +4879,9 @@ class NativeSkydiveSession:
             return
         self._last_early_steer = ""
         self._last_spec_text = ""
+        self._last_spec_key = ""
+        self._last_spec_ts = 0.0
+        self._spec_count_in_utt = 0
 
         # 0. Direct assistant self-control channel (mute/unmute mic, tts on/off, sleep, continuous mode): 0ms real action!
         ctrl_ops = parse_self_control_intents(clean)

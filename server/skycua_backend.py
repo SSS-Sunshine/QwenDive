@@ -97,6 +97,31 @@ def resolve_skycua_mode(default: str = "skycua_dual") -> str:
     return default
 
 
+def resolve_skycua_max_history_frames(default: int = 2) -> int:
+    """Resolve bounded prior-frame count for SkyCUA turns (keeps GPU ViT cache within VRAM)."""
+    raw = (os.environ.get("QWENDIVE_SKYCUA_MAX_HISTORY_FRAMES") or "").strip()
+    if not raw:
+        return max(0, min(9, int(default)))
+    try:
+        return max(0, min(9, int(raw)))
+    except ValueError:
+        return max(0, min(9, int(default)))
+
+
+def resolve_skycua_max_edge(default: int = 1280) -> int:
+    """Resolve max long-edge pixels sent to SkyCUA (0 disables downscaling; normalized 0..1 coords stay invariant)."""
+    raw = (os.environ.get("QWENDIVE_SKYCUA_MAX_EDGE") or "").strip()
+    if not raw:
+        return max(0, int(default))
+    try:
+        val = int(raw)
+        if val <= 0:
+            return 0
+        return max(320, min(3840, val))
+    except ValueError:
+        return max(0, int(default))
+
+
 def normalize_skycua_key(raw_key: str) -> str:
     """Normalize X11 / PyAutoGUI / SkyCUA key names to QwenDive `press_hotkey` names."""
     k = (raw_key or "").strip().lower().replace("-", "_")
@@ -119,8 +144,12 @@ def _clamp_1000(val: Any) -> int:
     return max(0, min(1000, int(round(fv))))
 
 
-def inspect_frame_b64(frame_b64: str) -> dict[str, Any]:
-    """Build a valid SkyCUA v1 `observation` dict from a base64 JPEG/PNG screenshot."""
+def inspect_frame_b64(frame_b64: str, *, max_long_edge: int | None = None) -> dict[str, Any]:
+    """Build a valid SkyCUA v1 `observation` dict from a base64 JPEG/PNG screenshot.
+
+    Downscales oversized screenshots (> `max_long_edge`, default 1280 px) proportionally to
+    keep multi-step GPU ViT patch memory bounded while preserving exact normalized [0, 1] coordinates.
+    """
     raw = base64.b64decode(frame_b64)
     encoding = ""
     if raw.startswith(b"\xff\xd8"):
@@ -128,9 +157,22 @@ def inspect_frame_b64(frame_b64: str) -> dict[str, Any]:
     elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
         encoding = "png"
 
+    eff_edge = resolve_skycua_max_edge() if max_long_edge is None else max(0, int(max_long_edge))
     with Image.open(io.BytesIO(raw)) as im:
         w, h = im.size
-        if not encoding:
+        needs_resize = eff_edge > 0 and max(w, h) > eff_edge
+        if needs_resize:
+            scale = eff_edge / float(max(w, h))
+            nw = max(2, int(round(w * scale / 2.0)) * 2)
+            nh = max(2, int(round(h * scale / 2.0)) * 2)
+            resized = im.convert("RGB").resize((nw, nh), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            resized.save(buf, format="JPEG", quality=85)
+            raw = buf.getvalue()
+            w, h = nw, nh
+            encoding = "jpeg"
+            frame_b64 = base64.b64encode(raw).decode("ascii")
+        elif not encoding:
             buf = io.BytesIO()
             im.convert("RGB").save(buf, format="JPEG", quality=88)
             raw = buf.getvalue()
@@ -182,6 +224,14 @@ class SkyCuaEpisodeState:
         self.history: list[dict[str, Any]] = []
         self.history_frames: list[dict[str, Any]] = []
         self._pending: tuple[dict[str, Any], dict[str, Any]] | None = None
+        self.disabled_for_turn: bool = False
+        self.last_error: str = ""
+
+    def mark_failed(self, reason: str = "") -> None:
+        """Trip per-turn circuit breaker so subsequent steps skip a failing SkyCUA backend immediately."""
+        self.disabled_for_turn = True
+        self.last_error = (reason or "")[:200]
+        self._pending = None
 
     def build_request(
         self,
