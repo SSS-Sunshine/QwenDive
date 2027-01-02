@@ -4248,7 +4248,8 @@ class _CodexTranscriptView(QtWidgets.QTextBrowser):
 
     def _classify(self, body: str) -> tuple[str, str]:
         # Extract user speech text cleanly for Codex indigo-slate right-aligned bubbles
-        m_edge = re.match(r"^\[端侧[^\]]*\]\s*(.+)$", body, re.S)
+        # The prefix contains nested brackets ("aed=[]"), so match those as a unit; otherwise it ends early.
+        m_edge = re.match(r"^\[端侧(?:[^\[\]]|\[[^\[\]]*\])*\]\s*(.+)$", body, re.S)
         if m_edge:
             return "user", m_edge.group(1).strip()
         if body.startswith(("🎤 ", "⌨️ ", "[用户输入] ")):
