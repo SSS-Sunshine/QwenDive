@@ -234,6 +234,61 @@ class DeveloperMediaAndAutoUpdaterTests(unittest.TestCase):
                 self.assertEqual(len(notified), 1)
                 self.assertEqual(notified[0][0], "9.9.9")
 
+    def test_download_rejects_size_mismatch_without_sha256(self) -> None:
+        class _FakeResponse(io.BytesIO):
+            def __enter__(self) -> "_FakeResponse":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                self.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "updates" / "9.9.9"
+            final_path = dest / "QwenDive-Setup.exe"
+            part_path = final_path.with_suffix(final_path.suffix + ".part")
+
+            for body, expected_size in (
+                (b"MZ-PART", 24),
+                (b"MZ-WRONG-OVERSIZED-BODY", 10),
+            ):
+                with (
+                    self.subTest(got=len(body), expected=expected_size),
+                    patch("client.auto_updater.urlopen_pinned", return_value=_FakeResponse(body)),
+                    self.assertRaisesRegex(RuntimeError, "size mismatch"),
+                ):
+                    download_update_asset(
+                        "https://example.com/QwenDive-Setup.exe",
+                        dest_dir=dest,
+                        filename="QwenDive-Setup.exe",
+                        expected_sha256="",
+                        expected_size=expected_size,
+                    )
+                self.assertFalse(final_path.exists())
+                self.assertFalse(part_path.exists())
+
+            full = b"MZ-FULL-INSTALLER-BYTES!"
+            with patch("client.auto_updater.urlopen_pinned", return_value=_FakeResponse(full)):
+                saved = download_update_asset(
+                    "https://example.com/QwenDive-Setup.exe",
+                    dest_dir=dest,
+                    filename="QwenDive-Setup.exe",
+                    expected_sha256="",
+                    expected_size=len(full),
+                )
+            self.assertEqual(saved.read_bytes(), full)
+
+            verified = b"MZ-HASH-VERIFIED"
+            verified_dest = Path(td) / "updates" / "9.9.10"
+            with patch("client.auto_updater.urlopen_pinned", return_value=_FakeResponse(verified)):
+                saved_sha = download_update_asset(
+                    "https://example.com/QwenDive-Setup.exe",
+                    dest_dir=verified_dest,
+                    filename="QwenDive-Setup.exe",
+                    expected_sha256=hashlib.sha256(verified).hexdigest(),
+                    expected_size=len(verified) + 99,
+                )
+            self.assertEqual(saved_sha.read_bytes(), verified)
+
     def test_gateway_release_and_media_endpoints(self) -> None:
         from fastapi.testclient import TestClient
 
