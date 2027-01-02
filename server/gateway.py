@@ -18,12 +18,16 @@ from difflib import SequenceMatcher
 import io
 from decimal import Decimal, InvalidOperation
 import json
+import logging
+import math
 import os
 from pathlib import Path
 import re
+import secrets
 import struct
 import threading
 import time
+from urllib.parse import urlsplit
 import uuid
 import weakref
 import zlib
@@ -35,7 +39,42 @@ import numpy as np
 from PIL import Image
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+
+# Prevent decompression bombs (e.g. malicious 200MP PNG/JPEG in WS frames) from exhausting gateway RAM.
+Image.MAX_IMAGE_PIXELS = 12_000_000
+
+_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,36}$")
+_TOKEN_QUERY_REDACT_RE = re.compile(r"([?&](?:token|code)=)[^&\s\"']+", re.I)
+MAX_WS_BINARY_BYTES = 4 * 1024 * 1024
+MAX_WS_TEXT_BYTES = 4 * 1024 * 1024
+MAX_PTT_SAMPLES = 16000 * 60
+
+
+class _RedactTokenLogFilter(logging.Filter):
+    """Ensure plaintext `?token=...` query strings never leak into Uvicorn access logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if isinstance(record.msg, str) and ("token=" in record.msg or "code=" in record.msg):
+                record.msg = _TOKEN_QUERY_REDACT_RE.sub(r"\1***", record.msg)
+            if record.args:
+                if isinstance(record.args, tuple):
+                    record.args = tuple(
+                        _TOKEN_QUERY_REDACT_RE.sub(r"\1***", a) if isinstance(a, str) else a
+                        for a in record.args
+                    )
+                elif isinstance(record.args, dict):
+                    record.args = {
+                        k: (_TOKEN_QUERY_REDACT_RE.sub(r"\1***", v) if isinstance(v, str) else v)
+                        for k, v in record.args.items()
+                    }
+        except Exception:
+            pass
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactTokenLogFilter())
 
 if __package__:
     from .desktop_policy import (
@@ -116,7 +155,7 @@ if __package__:
         should_use_skycua_for_step,
     )
     from .windows_skills import build_windows_skill_hint
-    from .access_control import AccessController, AuthPrincipal, AuthResult
+    from .access_control import AccessController, AuthPrincipal, AuthRateLimiter, AuthResult
     from .telemetry import TelemetryStore
     from .pain_miner import mine_pain_points
     from .monitor_ui import MONITOR_HTML
@@ -201,7 +240,7 @@ else:
         should_use_skycua_for_step,
     )
     from windows_skills import build_windows_skill_hint
-    from access_control import AccessController, AuthPrincipal, AuthResult
+    from access_control import AccessController, AuthPrincipal, AuthRateLimiter, AuthResult
     from telemetry import TelemetryStore
     from pain_miner import mine_pain_points
     from monitor_ui import MONITOR_HTML
@@ -237,8 +276,45 @@ CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS"
 NO_PROGRESS_EXPLORE_LIMIT = max(8, int(os.environ.get("QWENDIVE_NO_PROGRESS_LIMIT", "14")))
 TURN_QUEUE_TTL_S = float(os.environ.get("QWENDIVE_TURN_QUEUE_TTL_S", "14.0"))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.8.5")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app = FastAPI(title="QwenDive-Gateway", version="5.8.6")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+_ADMIN_CSP_TMPL = (
+    "default-src 'self'; "
+    "script-src 'nonce-{nonce}'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' blob: data:; "
+    "media-src 'self' blob:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "object-src 'none'; "
+    "base-uri 'self'"
+)
+
+
+@app.middleware("http")
+async def _security_headers_and_admin_origin_guard(request: Request, call_next):
+    path = request.url.path or ""
+    # Block cross-origin browser requests to admin APIs (the console is served same-origin at /admin/monitor).
+    if path.startswith("/api/admin/"):
+        origin = (request.headers.get("origin") or "").strip()
+        host = (request.headers.get("host") or "").strip().lower()
+        if origin and origin.lower() != "null":
+            o_host = (urlsplit(origin).netloc or "").strip().lower()
+            if host and o_host and o_host != host:
+                return JSONResponse({"ok": False, "error": "Cross-origin admin access denied"}, status_code=403)
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    if path in ("/admin", "/admin/monitor") or path.startswith("/api/admin/"):
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
 _asr: SenseVoiceASR | None = None
@@ -334,15 +410,73 @@ _access = AccessController(
     invite_file=INVITE_FILE,
     max_concurrent_sessions=MAX_CONCURRENT_SESSIONS,
 )
+_auth_limiter = AuthRateLimiter(
+    max_failures=int(os.environ.get("QWENDIVE_AUTH_MAX_FAILURES", "12") or "12"),
+    window_s=60.0,
+    block_s=120.0,
+)
 _telemetry = TelemetryStore()
 _vlm_loop_sems: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 _vlm_inflight_state = {"count": 0}
 
 
+def _sync_access_tokens() -> None:
+    _access.master_token = (LAPTOP_AGENT_TOKEN or "").strip()
+    ded = (ADMIN_TOKEN or "").strip()
+    _access._dedicated_admin = bool(ded and ded != _access.master_token)
+    _access.admin_token = ded or _access.master_token
+
+
 def _authenticate_token(token: str) -> AuthResult:
-    _access.master_token = LAPTOP_AGENT_TOKEN
-    _access.admin_token = ADMIN_TOKEN or LAPTOP_AGENT_TOKEN
+    _sync_access_tokens()
     return _access.authenticate(token)
+
+
+def _client_ip_from_request(req: Request | WebSocket) -> str:
+    try:
+        if req.client and req.client.host:
+            return str(req.client.host).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _extract_ws_token(ws: WebSocket) -> str:
+    auth_hdr = (ws.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    return (ws.query_params.get("token") or "").strip()
+
+
+def _sanitize_session_id(raw: str) -> str:
+    cand = (raw or "").strip()
+    if cand and _SAFE_SESSION_ID_RE.fullmatch(cand):
+        return cand
+    return ""
+
+
+def _estimate_text_tokens(text: str) -> int:
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    other = len(text) - cjk
+    return max(1, int(math.ceil(cjk * 1.15 + other / 3.8)))
+
+
+def _estimate_vlm_usage(
+    sys_prompt: str,
+    user_prompt: str,
+    output_text: str,
+    *,
+    has_image: bool = False,
+    image_b64_len: int = 0,
+) -> tuple[int, int, int]:
+    pt = _estimate_text_tokens(sys_prompt) + _estimate_text_tokens(user_prompt)
+    if has_image:
+        # Calibrated Qwen-VL patch estimate (~600 tokens for 720p, ~1100 for 1080p)
+        pt += 1100 if image_b64_len > 90_000 else 600
+    ct = _estimate_text_tokens(output_text) if output_text else 0
+    return pt, ct, pt + ct
 
 
 def _extract_bearer(req: Request, body_token: str = "") -> str:
@@ -1772,6 +1906,7 @@ async def _plan_skydive_windows_batch(
     qa_lane_mode: bool = False,
     system_prompt: str | None = None,
     model_name: str | None = None,
+    usage_ctx: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any] | None, float, str]:
     """Plan a desktop step using the current UI tree, screen and conversation context."""
     sw = int(win_ctx.get("screen_w", 2560))
@@ -1871,11 +2006,44 @@ async def _plan_skydive_windows_batch(
                 pool.mark_healthy(chosen_url)
                 if sky_plan is not None:
                     sky_plan["actions"] = _normalize_actions(sky_plan.get("actions"))
+                if _telemetry.enabled:
+                    uctx = usage_ctx or {}
+                    est_pt = 600 + _estimate_text_tokens(sky_task)
+                    est_ct = max(24, _estimate_text_tokens(json.dumps(sky_plan or {}, ensure_ascii=False)))
+                    _telemetry.record_llm_usage(
+                        user_id=uctx.get("user_id", ""),
+                        user_label=uctx.get("user_label", ""),
+                        token_hash=uctx.get("token_hash", ""),
+                        session_id=uctx.get("session_id", ""),
+                        model=eff_model,
+                        backend_url=chosen_url,
+                        track=sky_track,
+                        prompt_tokens=est_pt,
+                        completion_tokens=est_ct,
+                        total_tokens=est_pt + est_ct,
+                        latency_ms=sky_ms,
+                        ok=(sky_plan is not None),
+                        estimated=True,
+                    )
                 return sky_plan, sky_ms, sky_track
             except Exception as exc:
                 pool.mark_unhealthy(chosen_url)
                 if isinstance(sky_ep, SkyCuaEpisodeState):
                     sky_ep.mark_failed(str(exc))
+                if _telemetry.enabled:
+                    uctx = usage_ctx or {}
+                    _telemetry.record_llm_usage(
+                        user_id=uctx.get("user_id", ""),
+                        user_label=uctx.get("user_label", ""),
+                        token_hash=uctx.get("token_hash", ""),
+                        session_id=uctx.get("session_id", ""),
+                        model=eff_model,
+                        backend_url=chosen_url,
+                        track="skycua_err",
+                        latency_ms=0.0,
+                        ok=False,
+                        estimated=True,
+                    )
                 print(f"[SKYCUA-FALLBACK] {chosen_url} failed ({exc}); delegating step to chat VLM", flush=True)
                 eff_model, pool = _resolve_chat_model_pool(eff_model)
             finally:
@@ -1962,6 +2130,42 @@ async def _plan_skydive_windows_batch(
     headers = build_auth_headers()
     tried_urls: set[str] = set()
     max_attempts = max(3, len(pool.urls) + 2)
+    stream_usage: dict[str, int] | None = None
+
+    def _record_chat_usage(ok_flag: bool, elapsed_ms: float) -> None:
+        if not _telemetry.enabled:
+            return
+        uctx = usage_ctx or {}
+        if stream_usage is not None:
+            pt = int(stream_usage.get("prompt_tokens") or 0)
+            ct = int(stream_usage.get("completion_tokens") or 0)
+            tt = int(stream_usage.get("total_tokens") or (pt + ct))
+            is_est = False
+        else:
+            pt, ct, tt = _estimate_vlm_usage(
+                sys_prompt,
+                user_prompt,
+                buf,
+                has_image=(not text_only_mode and bool(frame_b64)),
+                image_b64_len=len(frame_b64 or ""),
+            )
+            is_est = True
+        _telemetry.record_llm_usage(
+            user_id=uctx.get("user_id", ""),
+            user_label=uctx.get("user_label", ""),
+            token_hash=uctx.get("token_hash", ""),
+            session_id=uctx.get("session_id", ""),
+            model=eff_model,
+            backend_url=chosen_url,
+            track="qa" if qa_lane_mode else track,
+            prompt_tokens=pt,
+            completion_tokens=ct,
+            total_tokens=tt,
+            latency_ms=elapsed_ms,
+            ok=ok_flag,
+            estimated=is_est,
+        )
+
     try:
         async with _vlm_slot():
             for _attempt in range(max_attempts):
@@ -1980,6 +2184,7 @@ async def _plan_skydive_windows_batch(
                 if headers:
                     stream_kw["headers"] = headers
                 buf = ""
+                stream_usage = None
                 try:
                     async with _http.stream("POST", f"{chosen_url}/chat/completions", **stream_kw) as resp:
                         if resp.status_code in (502, 503, 504):
@@ -2009,9 +2214,14 @@ async def _plan_skydive_windows_batch(
                                 break
                             try:
                                 ch = json.loads(ds)
-                                delta = ch["choices"][0]["delta"].get("content") or ""
                             except Exception:
                                 continue
+                            if isinstance(ch.get("usage"), dict):
+                                stream_usage = ch["usage"]
+                            choices = ch.get("choices") or []
+                            if not choices:
+                                continue
+                            delta = (choices[0].get("delta") or {}).get("content") or ""
                             if delta:
                                 now_t = time.perf_counter()
                                 if ttft_ms is None:
@@ -2033,7 +2243,9 @@ async def _plan_skydive_windows_batch(
                                 parsed = _extract_json_object(buf)
                                 if parsed is not None:
                                     parsed["actions"] = _normalize_actions(parsed.get("actions"))
-                                    return parsed, (time.perf_counter() - t0) * 1000.0, track
+                                    el = (time.perf_counter() - t0) * 1000.0
+                                    _record_chat_usage(True, el)
+                                    return parsed, el, track
                     break
                 except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
                     tried_urls.add(chosen_url)
@@ -2047,6 +2259,7 @@ async def _plan_skydive_windows_batch(
                         chosen_url = next_url
                         owns_lease = True
                         continue
+                    _record_chat_usage(False, (time.perf_counter() - t0) * 1000.0)
                     raise
     finally:
         if owns_lease:
@@ -2066,12 +2279,14 @@ async def _plan_skydive_windows_batch(
                 parsed = rescued
             else:
                 print(f"[PARSE-WARN] track={track} raw_len={len(buf)} preview={buf[:200]!r}", flush=True)
-    return parsed, (time.perf_counter() - t0) * 1000.0, track
+    el_final = (time.perf_counter() - t0) * 1000.0
+    _record_chat_usage(parsed is not None, el_final)
+    return parsed, el_final, track
 
 
 @app.get("/api/health")
 @app.get("/api/skydive/health")
-async def api_health():
+async def api_health(request: Request):
     vlm_ok = False
     default_url = _vllm_pool.urls[0] if _vllm_pool.urls else SYSTEM2_VLLM_URLS[0]
     api_style = detect_api_style(default_url)
@@ -2099,44 +2314,63 @@ async def api_health():
         models_health[m_name] = m_ok
     vlm_ok = bool(models_health.get(SYSTEM2_MODEL, False))
 
-    return JSONResponse(
-        {
-            "status": "ok",
-            "service": "QwenDive-Gateway",
-            "version": "5.8.5",
-            "intent_policy": "scoped-v2",
-            "api_style": api_style,
-            "self_verify": SELF_VERIFY_ENABLED,
-            "default_max_steps": DEFAULT_MAX_STEPS,
-            "continuous_max_steps": CONTINUOUS_MAX_STEPS,
-            "telemetry_enabled": _telemetry.enabled,
-            "telemetry_save_media": bool(_telemetry.enabled and _telemetry.save_media),
-            "reasoning_effort": REASONING_EFFORT,
-            "complex_reasoning_effort": COMPLEX_REASONING_EFFORT,
-            "reasoning_requested": REASONING_EFFORT != "none",
-            "active_sessions": len(_native_sessions),
-            "max_sessions": _access.max_concurrent_sessions,
-            "vlm_inflight": _vlm_inflight_state["count"],
-            "max_inflight_vlm": MAX_INFLIGHT_VLM,
-            "multi_user_enabled": _access.multi_user_enabled,
-            "gateway_gpu_usage": "0 MiB (CPU Gateway — Edge SenseVoice + CAM++ on Laptop)" if CPU_GATEWAY_ONLY else "server_voice_enabled",
-            "asr_mode": "edge_sensevoice_int8 + cam++_voiceprint" if CPU_GATEWAY_ONLY else (_asr.backend_name if _asr else "initializing"),
-            "vlm_url": default_url,
-            "vlm_backends": _vllm_pool.inflight_counts(),
-            "max_lanes": DEFAULT_MAX_LANES,
-            "vlm_model": SYSTEM2_MODEL,
-            "default_model": SYSTEM2_MODEL,
-            "available_models": _available_models(),
-            "models_health": models_health,
-            "vlm_ok": vlm_ok,
-            "nat_port_required": "8151/TCP (HTTPS + WSS)",
-        }
-    )
+    # Minimal public health response (avoids leaking internal backend URLs, telemetry flags, or seat counts).
+    public_body: dict[str, Any] = {
+        "status": "ok",
+        "service": "QwenDive-Gateway",
+        "version": "5.8.6",
+        "vlm_ok": vlm_ok,
+        "vlm_model": SYSTEM2_MODEL,
+        "default_model": SYSTEM2_MODEL,
+        "available_models": _available_models(),
+        "models_health": models_health,
+        "max_lanes": DEFAULT_MAX_LANES,
+        "multi_user_enabled": _access.multi_user_enabled,
+        "reasoning_effort": REASONING_EFFORT,
+    }
+    _sync_access_tokens()
+    caller_tok = _extract_bearer(request)
+    if caller_tok and _access.verify_admin(caller_tok):
+        public_body.update(
+            {
+                "intent_policy": "scoped-v2",
+                "api_style": api_style,
+                "self_verify": SELF_VERIFY_ENABLED,
+                "default_max_steps": DEFAULT_MAX_STEPS,
+                "continuous_max_steps": CONTINUOUS_MAX_STEPS,
+                "telemetry_enabled": _telemetry.enabled,
+                "telemetry_save_media": bool(_telemetry.enabled and _telemetry.save_media),
+                "complex_reasoning_effort": COMPLEX_REASONING_EFFORT,
+                "reasoning_requested": REASONING_EFFORT != "none",
+                "active_sessions": len(_native_sessions),
+                "max_sessions": _access.max_concurrent_sessions,
+                "vlm_inflight": _vlm_inflight_state["count"],
+                "max_inflight_vlm": MAX_INFLIGHT_VLM,
+                "gateway_gpu_usage": "0 MiB (CPU Gateway — Edge SenseVoice + CAM++ on Laptop)" if CPU_GATEWAY_ONLY else "server_voice_enabled",
+                "asr_mode": "edge_sensevoice_int8 + cam++_voiceprint" if CPU_GATEWAY_ONLY else (_asr.backend_name if _asr else "initializing"),
+                "vlm_url": default_url,
+                "vlm_backends": _vllm_pool.inflight_counts(),
+                "nat_port_required": "8151/TCP (HTTPS + WSS)",
+            }
+        )
+    return JSONResponse(public_body)
 
 
 @app.post("/api/beta/verify")
 async def api_beta_verify(request: Request):
     """Verify a tester invite code (or master token) before connecting from the beta client."""
+    cip = _client_ip_from_request(request)
+    allowed, retry_after = _auth_limiter.check(cip)
+    if not allowed:
+        return JSONResponse(
+            {
+                "ok": False,
+                "reason_code": "rate_limited",
+                "message": f"验证失败次数过多，请 {retry_after} 秒后再试。",
+            },
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
     body_token = ""
     try:
         raw = await request.json()
@@ -2147,6 +2381,7 @@ async def api_beta_verify(request: Request):
     token = _extract_bearer(request, body_token)
     auth = _authenticate_token(token)
     if not auth.ok or auth.principal is None:
+        _auth_limiter.record_failure(cip)
         return JSONResponse(
             {
                 "ok": False,
@@ -2157,6 +2392,7 @@ async def api_beta_verify(request: Request):
             },
             status_code=401 if auth.ws_close_code == 4401 else 403,
         )
+    _auth_limiter.record_success(cip)
     qi = _access.quota_info(auth.principal)
     return JSONResponse(
         {
@@ -2176,11 +2412,20 @@ async def api_beta_verify(request: Request):
 
 
 def _require_admin(request: Request) -> JSONResponse | None:
-    _access.master_token = LAPTOP_AGENT_TOKEN
-    _access.admin_token = ADMIN_TOKEN or LAPTOP_AGENT_TOKEN
+    _sync_access_tokens()
+    cip = _client_ip_from_request(request)
+    allowed, retry_after = _auth_limiter.check(cip)
+    if not allowed:
+        return JSONResponse(
+            {"ok": False, "error": f"管理员鉴权失败次数过多，请 {retry_after} 秒后再试。"},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
     token = _extract_bearer(request)
     if not _access.verify_admin(token):
-        return JSONResponse({"ok": False, "error": "需要管理员密钥（Authorization: Bearer <QWENDIVE_TOKEN>）。"}, status_code=403)
+        _auth_limiter.record_failure(cip)
+        return JSONResponse({"ok": False, "error": "需要管理员密钥（Authorization: Bearer <QWENDIVE_ADMIN_TOKEN>）。"}, status_code=403)
+    _auth_limiter.record_success(cip)
     return None
 
 
@@ -2252,10 +2497,128 @@ async def api_admin_revoke_invite(request: Request):
     return JSONResponse({"ok": True, "revoked": revoked})
 
 
+@app.post("/api/admin/invites/update")
+async def api_admin_update_invite(request: Request):
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "JSON body required"}, status_code=400)
+        target = str(body.get("target") or body.get("code") or body.get("user_id") or "").strip()
+        if not target:
+            return JSONResponse({"ok": False, "error": "缺少 target/code/user_id"}, status_code=400)
+        updated = _access.update_invite(
+            target,
+            enabled=bool(body["enabled"]) if "enabled" in body and body["enabled"] is not None else None,
+            daily_quota=int(body["daily_quota"]) if "daily_quota" in body and body["daily_quota"] is not None else None,
+            rpm_limit=int(body["rpm_limit"]) if "rpm_limit" in body and body["rpm_limit"] is not None else None,
+            max_sessions=int(body["max_sessions"]) if "max_sessions" in body and body["max_sessions"] is not None else None,
+            max_lanes=int(body["max_lanes"]) if "max_lanes" in body and body["max_lanes"] is not None else None,
+            days=float(body["days"]) if "days" in body and body["days"] is not None else None,
+            note=str(body["note"]) if "note" in body and body["note"] is not None else None,
+        )
+        if updated is None:
+            return JSONResponse({"ok": False, "error": "未找到对应的体验码"}, status_code=404)
+        return JSONResponse({"ok": True, "invite": updated})
+    except (ValueError, TypeError, RuntimeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@app.get("/api/admin/usage")
+async def api_admin_usage(request: Request):
+    """Unified Key / Token / Model consumption & live quota endpoint for the Admin HTML Console."""
+    denied = _require_admin(request)
+    if denied is not None:
+        return denied
+    try:
+        hours = max(0.25, min(720.0, float(request.query_params.get("hours", "24"))))
+    except ValueError:
+        hours = 24.0
+    usage = _telemetry.usage_summary(hours=hours, recent_limit=80)
+    invites = _access.list_invites(mask_codes=True)
+    usage_by_uid = {str(u.get("user_id") or ""): u for u in usage.get("by_user") or []}
+    usage_by_lbl = {str(u.get("user_label") or ""): u for u in usage.get("by_user") or []}
+    merged_keys: list[dict[str, Any]] = []
+    for inv in invites:
+        u = usage_by_uid.get(inv["user_id"]) or usage_by_lbl.get(inv["label"]) or {}
+        row = dict(inv)
+        row["window_calls"] = int(u.get("calls") or 0)
+        row["window_prompt_tokens"] = int(u.get("prompt_tokens") or 0)
+        row["window_completion_tokens"] = int(u.get("completion_tokens") or 0)
+        row["window_total_tokens"] = int(u.get("total_tokens") or 0)
+        row["window_errors"] = int(u.get("error_calls") or 0)
+        row["models_used"] = list(u.get("models_used") or [])
+        merged_keys.append(row)
+
+    models_live = []
+    usage_by_model = {str(m.get("model") or ""): m for m in usage.get("by_model") or []}
+    seen_models: set[str] = set()
+    for m_name in _available_models():
+        seen_models.add(m_name)
+        _, m_pool = _resolve_model_pool(m_name)
+        um = usage_by_model.get(m_name) or {}
+        models_live.append(
+            {
+                "model": m_name,
+                "is_default": m_name == SYSTEM2_MODEL,
+                "backends": len(m_pool.urls),
+                "inflight": sum(m_pool.inflight_counts().values()),
+                "calls": int(um.get("calls") or 0),
+                "error_calls": int(um.get("error_calls") or 0),
+                "estimated_calls": int(um.get("estimated_calls") or 0),
+                "prompt_tokens": int(um.get("prompt_tokens") or 0),
+                "completion_tokens": int(um.get("completion_tokens") or 0),
+                "total_tokens": int(um.get("total_tokens") or 0),
+                "avg_latency_ms": float(um.get("avg_latency_ms") or 0.0),
+            }
+        )
+    for m_name, um in usage_by_model.items():
+        if m_name and m_name not in seen_models:
+            models_live.append(
+                {
+                    "model": m_name,
+                    "is_default": False,
+                    "backends": 0,
+                    "inflight": 0,
+                    "calls": int(um.get("calls") or 0),
+                    "error_calls": int(um.get("error_calls") or 0),
+                    "estimated_calls": int(um.get("estimated_calls") or 0),
+                    "prompt_tokens": int(um.get("prompt_tokens") or 0),
+                    "completion_tokens": int(um.get("completion_tokens") or 0),
+                    "total_tokens": int(um.get("total_tokens") or 0),
+                    "avg_latency_ms": float(um.get("avg_latency_ms") or 0.0),
+                }
+            )
+    models_live.sort(key=lambda x: (x["total_tokens"], x["calls"], 1 if x["is_default"] else 0), reverse=True)
+
+    return JSONResponse(
+        {
+            "ok": True,
+            **usage,
+            "models_live": models_live,
+            "keys": merged_keys,
+        }
+    )
+
+
+@app.get("/admin")
 @app.get("/admin/monitor")
 async def admin_monitor_page():
-    """Serve dark-mode live Admin Monitoring & Pain-Point Mining dashboard (API calls require Admin Bearer)."""
-    return HTMLResponse(content=MONITOR_HTML)
+    """Serve hardened dark-mode Admin Console (Key Management, Token/Model Consumption & Pain Mining)."""
+    nonce = secrets.token_urlsafe(16)
+    html = MONITOR_HTML.replace("__CSP_NONCE__", nonce)
+    return HTMLResponse(
+        content=html,
+        headers={
+            "Content-Security-Policy": _ADMIN_CSP_TMPL.format(nonce=nonce),
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.get("/api/admin/telemetry/summary")
@@ -2686,6 +3049,7 @@ class NativeSkydiveSession:
             kwargs.setdefault("foreground_title", str(ctx.get("foreground_title") or ""))
             kwargs.setdefault("allow_media", bool(self.dev_mode and self.dev_capture_media))
             kwargs.setdefault("client_version", self.client_version or "")
+            kwargs.setdefault("model", self.vlm_model or "")
             _telemetry.record(event_type, **kwargs)
         except Exception:
             pass
@@ -3098,6 +3462,16 @@ class NativeSkydiveSession:
     async def plan_batch(self, **kwargs: Any) -> tuple[dict[str, Any] | None, float, str]:
         """Every desktop plan and answer goes through here."""
         kwargs.setdefault("model_name", self.vlm_model)
+        p = self.principal
+        kwargs.setdefault(
+            "usage_ctx",
+            {
+                "user_id": p.user_id if p is not None else "anonymous",
+                "user_label": p.label if p is not None else "unknown",
+                "token_hash": p.token_hash if p is not None else "",
+                "session_id": self.session_id or "",
+            },
+        )
         if kwargs.get("qa_lane_mode") and (
             self.annotate_only or _is_annotate_request(str(kwargs.get("user_text", "")))
         ):
@@ -5252,12 +5626,19 @@ async def ws_skydive_video(ws: WebSocket):
       - `0x01` / `0x02` / `0x03` binary Keyframe / Dirty-Rect / 8x4 Multi-Tile fallback packets
       - JSON `{"type": "win_ctx", ...}` foreground window context
     """
-    token = ws.query_params.get("token", "")
-    sid = ws.query_params.get("session", "")
+    cip = _client_ip_from_request(ws)
+    allowed, _retry = _auth_limiter.check(cip)
+    if not allowed:
+        await ws.close(code=4429, reason="Too many failed auth attempts")
+        return
+    token = _extract_ws_token(ws)
+    sid = _sanitize_session_id(ws.query_params.get("session", ""))
     auth = _authenticate_token(token)
     if not auth.ok or auth.principal is None:
+        _auth_limiter.record_failure(cip)
         await ws.close(code=auth.ws_close_code, reason=auth.message[:100])
         return
+    _auth_limiter.record_success(cip)
     principal = auth.principal
     await ws.accept()
     try:
@@ -5265,13 +5646,13 @@ async def ws_skydive_video(ws: WebSocket):
             msg = await ws.receive()
             if msg.get("type") == "websocket.disconnect":
                 break
-            sess = _native_sessions.get(sid)
+            sess = _native_sessions.get(sid) if sid else None
             # Strict multi-user session ownership check: never allow cross-user video/context injection!
             if sess is None or (sess.owner_token_hash and sess.owner_token_hash != principal.token_hash):
                 continue
             if msg.get("bytes") is not None:
                 raw_b = msg["bytes"]
-                if not raw_b:
+                if not raw_b or len(raw_b) > MAX_WS_BINARY_BYTES:
                     continue
                 tag = raw_b[0]
                 if tag == 0x05 and len(raw_b) > 1:
@@ -5283,8 +5664,11 @@ async def ws_skydive_video(ws: WebSocket):
                 elif tag == 0x03 and len(raw_b) > 6:
                     await asyncio.to_thread(sess.apply_binary_tiles, raw_b[1:])
             elif msg.get("text"):
+                txt_v = msg["text"]
+                if len(txt_v) > MAX_WS_TEXT_BYTES:
+                    continue
                 try:
-                    d = json.loads(msg["text"])
+                    d = json.loads(txt_v)
                     if d.get("type") == "win_ctx" and d.get("win_ctx"):
                         sess.win_ctx = d["win_ctx"]
                 except Exception:
@@ -5296,15 +5680,22 @@ async def ws_skydive_video(ws: WebSocket):
 @app.websocket("/ws/skydive-native")
 async def ws_skydive_native(ws: WebSocket):
     """Unified Control & Voice Channel for the native desktop Skydive Floating App (multi-user safe)."""
-    token = ws.query_params.get("token", "")
-    req_sid = (ws.query_params.get("session", "") or "").strip()
+    cip = _client_ip_from_request(ws)
+    allowed, _retry = _auth_limiter.check(cip)
+    if not allowed:
+        await ws.close(code=4429, reason="Too many failed auth attempts")
+        return
+    token = _extract_ws_token(ws)
+    req_sid = _sanitize_session_id(ws.query_params.get("session", ""))
     auth = _authenticate_token(token)
     if not auth.ok or auth.principal is None:
+        _auth_limiter.record_failure(cip)
         await ws.close(code=auth.ws_close_code, reason=auth.message[:100])
         return
+    _auth_limiter.record_success(cip)
     principal = auth.principal
 
-    # Prevent cross-user session ID collision or hijacking
+    # Prevent cross-user session ID collision or hijacking (and reject unsafe/XSS session strings!)
     sid = req_sid or uuid.uuid4().hex[:12]
     existing = _native_sessions.get(sid)
     if existing is not None and existing.owner_token_hash != principal.token_hash:
@@ -5376,7 +5767,7 @@ async def ws_skydive_native(ws: WebSocket):
 
             if msg.get("bytes") is not None:
                 raw_b = msg["bytes"]
-                if not raw_b:
+                if not raw_b or len(raw_b) > MAX_WS_BINARY_BYTES:
                     continue
                 # Multiplexed SkyStream Binary Protocol:
                 #   0x01 = Full-HD Keyframe (raw JPEG, zero Base64!)
@@ -5402,10 +5793,11 @@ async def ws_skydive_native(ws: WebSocket):
                 else:
                     pcm_b = raw_b
 
-                # Push-to-Talk mode: accumulate clean audio directly without VAD cutoffs
+                # Push-to-Talk mode: accumulate clean audio directly without VAD cutoffs (capped at 60s)
                 if sess.ptt_active:
                     arr = np.frombuffer(pcm_b, dtype=np.int16).astype(np.float32) / 32768.0
-                    sess._ptt_chunks.append(arr)
+                    if sum(c.size for c in sess._ptt_chunks) + arr.size <= MAX_PTT_SAMPLES:
+                        sess._ptt_chunks.append(arr)
                     continue
 
                 # Free-speech full-duplex mode with strict acoustic echo gate (only when server ASR active)
@@ -5432,7 +5824,7 @@ async def ws_skydive_native(ws: WebSocket):
                 continue
 
             txt = msg.get("text")
-            if not txt:
+            if not txt or len(txt) > MAX_WS_TEXT_BYTES:
                 continue
             try:
                 data = json.loads(txt)

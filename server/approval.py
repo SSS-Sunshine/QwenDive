@@ -9,16 +9,54 @@ from client.feedback import feedback_signal
 DANGEROUS_PATTERNS = (
     r"\bremove-item\b", r"\brm\b", r"\bdel\b", r"\berase\b", r"\brmdir\b", r"\bformat-volume\b", r"\bformat\s+[a-z]:",
     r"\bshutdown\b", r"\brestart-computer\b", r"\bstop-process\b", r"\btaskkill\b",
-    r"\breg\s+delete\b", r"\bnet\s+user\b", r"\bset-executionpolicy\b", r"\bcurl\b.*\|",
-    r"\biwr\b.*\|", r"\binvoke-expression\b", r"\biex\b",
+    r"\breg\s+delete\b", r"\bnet\s+user\b", r"\bset-executionpolicy\b", r"\bcurl\b",
+    r"\biwr\b", r"\binvoke-webrequest\b", r"\binvoke-restmethod\b", r"\birm\b", r"\bwget\b",
+    r"\binvoke-expression\b", r"\biex\b", r"-enc(?:odedcommand)?\b", r"\bfrombase64string\b",
+    r"\bstart-process\b", r"\bsaps\b", r"\bstart-bitstransfer\b", r"\bdownload(?:string|file)\b",
+    r"\b(?:ri|rd|rp|sp|spps|kill|sal|sbp)\b", r"\b(?:cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin)\b",
+    r"\b(?:schtasks|netsh|icacls|takeown|set-content|add-content|out-file|new-item|set-item|copy-item|move-item|rename-item)\b",
+    r"\b(?:python\d*(?:\.\d+)?|node|perl|ruby|bash|sh)\s+-[ce]\b",
     r"\bsudo\b", r"\bpkill\b", r"\bkillall\b", r"\bmkfs\b", r"\bdd\s+if=",
     r"\breboot\b", r"\bpoweroff\b", r"\bsystemctl\s+(?:stop|disable|kill|poweroff|reboot)\b",
 )
 
+# Strict read-only diagnostic command allowlist: any bg_subtask outside this set requires user confirmation,
+# eliminating blacklist-bypass risks via PowerShell aliases or indirect prompt injection.
+_SHELL_META_RE = re.compile(r"[|;`<>]|[$][(]|\r|\n")
+_SAFE_READONLY_VERBS = frozenset({
+    "get-date", "get-location", "pwd", "dir", "ls", "whoami", "hostname",
+    "uname", "sw_vers", "df", "uptime", "free", "ps", "get-process",
+    "get-childitem", "ipconfig", "ifconfig", "date",
+})
+_SAFE_GIT_SUBCMDS = frozenset({"status", "log", "diff", "branch", "show"})
+
+
+def _is_readonly_diagnostic_command(cmd: str) -> bool:
+    raw = (cmd or "").strip()
+    if not raw or len(raw) > 200 or _SHELL_META_RE.search(raw):
+        return False
+    segments = [seg.strip() for seg in raw.split("&&")]
+    if not segments or any(not seg for seg in segments):
+        return False
+    for seg in segments:
+        parts = seg.split()
+        if not parts:
+            return False
+        head = parts[0].lower()
+        if head in _SAFE_READONLY_VERBS:
+            continue
+        if head == "git" and len(parts) >= 2 and parts[1].lower() in _SAFE_GIT_SUBCMDS:
+            continue
+        return False
+    return True
+
 
 def is_command_destructive(cmd: str) -> bool:
-    low = cmd.lower()
-    return any(re.search(pat, low) for pat in DANGEROUS_PATTERNS)
+    """Return True whenever a shell subtask is destructive OR outside the read-only diagnostic allowlist."""
+    low = (cmd or "").lower()
+    if any(re.search(pat, low) for pat in DANGEROUS_PATTERNS):
+        return True
+    return not _is_readonly_diagnostic_command(cmd)
 
 
 _POWER_ACTION_RE = re.compile(r"关机|重启电脑|注销|休眠|睡眠|shut\s*down|power\s*off|reboot", re.I)

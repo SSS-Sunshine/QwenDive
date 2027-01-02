@@ -17,18 +17,25 @@ android {
             ?: System.getenv("QWENDIVE_DEFAULT_TOKEN")
             ?: ""
         ).trim()
+    val defaultCertSha256 = (
+        (project.findProperty("QWENDIVE_CERT_SHA256") as? String)
+            ?: System.getenv("QWENDIVE_CERT_SHA256")
+            ?: ""
+        ).trim()
     val escapedServer = defaultServer.replace("\\", "\\\\").replace("\"", "\\\"")
     val escapedToken = defaultToken.replace("\\", "\\\\").replace("\"", "\\\"")
+    val escapedCertSha = defaultCertSha256.replace("\\", "\\\\").replace("\"", "\\\"")
 
     defaultConfig {
         applicationId = "com.qwendive.mobile"
         minSdk = 30
         targetSdk = 35
-        versionCode = ((project.findProperty("QWENDIVE_VERSION_CODE") as? String)?.toIntOrNull()) ?: 84
-        versionName = ((project.findProperty("QWENDIVE_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() }) ?: "0.8.4-android"
+        versionCode = ((project.findProperty("QWENDIVE_VERSION_CODE") as? String)?.toIntOrNull()) ?: 85
+        versionName = ((project.findProperty("QWENDIVE_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() }) ?: "0.8.5-android"
         resourceConfigurations += listOf("en", "zh", "zh-rCN")
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedServer\"")
         buildConfigField("String", "DEFAULT_TOKEN", "\"$escapedToken\"")
+        buildConfigField("String", "DEFAULT_CERT_SHA256", "\"$escapedCertSha\"")
     }
 
     buildFeatures {

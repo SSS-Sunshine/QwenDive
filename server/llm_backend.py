@@ -205,6 +205,8 @@ def build_chat_payload(
         "max_tokens": eff_max_tokens,
         "stream": stream,
     }
+    if stream and "stream_options" not in disabled:
+        payload["stream_options"] = {"include_usage": True}
 
     if is_muse:
         if style == "vllm" and "vllm_kwargs" not in disabled:
@@ -245,6 +247,11 @@ def downgrade_on_bad_request(base_url: str, payload: dict[str, Any], error_text:
     disabled = _DISABLED_FEATURES.setdefault(key, set())
     low = (error_text or "").lower()
 
+    if "stream_options" in payload and (
+        "stream_options" in low or "include_usage" in low or "extra_forbidden" in low or "unrecognized" in low
+    ):
+        disabled.add("stream_options")
+        return True
     if "chat_template_kwargs" in payload and (
         "chat_template_kwargs" in low or "reasoning_effort" in low or "extra_forbidden" in low or "unrecognized" in low
     ):

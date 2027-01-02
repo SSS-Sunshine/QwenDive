@@ -30,9 +30,11 @@ from urllib.parse import urlsplit
 
 if __package__:
     from .config import PROFILE_DIR, ROOT
+    from .tls_pinning import is_safe_update_url, make_ssl_context, resolve_pinned_cert_sha256, urlopen_pinned
     from .version import APP_VERSION, is_newer_version
 else:
     from config import PROFILE_DIR, ROOT
+    from tls_pinning import is_safe_update_url, make_ssl_context, resolve_pinned_cert_sha256, urlopen_pinned
     from version import APP_VERSION, is_newer_version
 
 DEFAULT_GITHUB_REPO = "SSS-Sunshine/QwenDive"
@@ -71,15 +73,17 @@ def detect_platform_asset_key(app_root: Path | None = None) -> str:
     return "ubuntu_deb"
 
 
-def _make_ssl_context(allow_self_signed: bool) -> ssl.SSLContext:
-    ctx = ssl.create_default_context()
-    if allow_self_signed:
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+def _make_ssl_context(allow_self_signed: bool, *, cert_sha256: str = "") -> ssl.SSLContext:
+    return make_ssl_context(allow_self_signed=allow_self_signed, cert_sha256=cert_sha256)
 
 
-def _http_get_json(url: str, *, allow_self_signed: bool = False, timeout_s: float = 8.0) -> dict[str, Any] | None:
+def _http_get_json(
+    url: str,
+    *,
+    allow_self_signed: bool = False,
+    cert_sha256: str = "",
+    timeout_s: float = 8.0,
+) -> dict[str, Any] | None:
     req = urllib.request.Request(
         url,
         headers={
@@ -88,8 +92,7 @@ def _http_get_json(url: str, *, allow_self_signed: bool = False, timeout_s: floa
         },
         method="GET",
     )
-    ctx = _make_ssl_context(allow_self_signed) if url.lower().startswith("https://") else None
-    with urllib.request.urlopen(req, timeout=timeout_s, context=ctx) as resp:
+    with urlopen_pinned(req, timeout=timeout_s, allow_self_signed=allow_self_signed, cert_sha256=cert_sha256) as resp:
         if getattr(resp, "status", 200) != 200:
             return None
         return json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -142,9 +145,15 @@ def fetch_latest_manifest(
     """Fetch latest release manifest from Gateway first, falling back to GitHub if unreachable or stale."""
     gw_manifest: dict[str, Any] | None = None
     gw_base = derive_gateway_http_base(server_wss)
+    cert_pin = resolve_pinned_cert_sha256()
     if gw_base:
         try:
-            data = _http_get_json(f"{gw_base}/api/client/latest", allow_self_signed=True, timeout_s=timeout_s)
+            data = _http_get_json(
+                f"{gw_base}/api/client/latest",
+                allow_self_signed=True,
+                cert_sha256=cert_pin,
+                timeout_s=timeout_s,
+            )
             if isinstance(data, dict) and data.get("version") and isinstance(data.get("platforms"), dict):
                 data.setdefault("source", "gateway")
                 gw_manifest = data
@@ -211,10 +220,17 @@ def download_update_asset(
     expected_sha256: str = "",
     expected_size: int = 0,
     allow_self_signed: bool = True,
+    require_sha256: bool = False,
+    cert_sha256: str = "",
     timeout_s: float = 300.0,
     cancel_ev: threading.Event | None = None,
 ) -> Path:
-    """Download an installer cleanly with atomic rename, resume-skip, and optional SHA-256 check."""
+    """Download an installer cleanly with HTTPS check, TLS pin verification, atomic rename, and SHA-256 verification."""
+    if not is_safe_update_url(url):
+        raise ValueError(f"Blocked insecure update URL: {url}")
+    clean_sha = expected_sha256.strip().lower()
+    if require_sha256 and not re.fullmatch(r"[0-9a-f]{64}", clean_sha):
+        raise ValueError("Refusing unverified update without valid 64-hex SHA-256 digest")
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename).name)
     if not safe_name:
         raise ValueError("Invalid update filename")
@@ -223,10 +239,10 @@ def download_update_asset(
 
     # Reuse already verified download so periodic checks never re-download the same version
     if final_path.is_file() and final_path.stat().st_size > 0:
-        if expected_sha256:
-            if _sha256_file(final_path) == expected_sha256.strip().lower():
+        if clean_sha:
+            if _sha256_file(final_path) == clean_sha:
                 return final_path
-        elif expected_size <= 0 or final_path.stat().st_size == expected_size:
+        elif not require_sha256 and (expected_size <= 0 or final_path.stat().st_size == expected_size):
             return final_path
 
     part_path = final_path.with_suffix(final_path.suffix + ".part")
@@ -235,10 +251,10 @@ def download_update_asset(
         headers={"User-Agent": f"QwenDive-Updater/{APP_VERSION}"},
         method="GET",
     )
-    ctx = _make_ssl_context(allow_self_signed) if url.lower().startswith("https://") else None
+    eff_pin = cert_sha256 or (resolve_pinned_cert_sha256() if allow_self_signed else "")
     h = hashlib.sha256()
     written = 0
-    with urllib.request.urlopen(req, timeout=timeout_s, context=ctx) as resp:
+    with urlopen_pinned(req, timeout=timeout_s, allow_self_signed=allow_self_signed, cert_sha256=eff_pin) as resp:
         with part_path.open("wb") as out:
             while True:
                 if cancel_ev is not None and cancel_ev.is_set():
@@ -253,7 +269,7 @@ def download_update_asset(
     if written <= 0:
         part_path.unlink(missing_ok=True)
         raise RuntimeError("Downloaded update file is empty")
-    if expected_sha256 and h.hexdigest().lower() != expected_sha256.strip().lower():
+    if clean_sha and h.hexdigest().lower() != clean_sha:
         part_path.unlink(missing_ok=True)
         raise RuntimeError("Downloaded update SHA-256 mismatch")
 
@@ -392,13 +408,18 @@ class AutoUpdateMonitor:
         try:
             if self._on_log:
                 self._on_log(f"⬆️ 检测到新版本 v{remote_ver}（当前 v{self.current_version}），正在后台自动下载…")
+            from_gw = manifest.get("source") == "gateway"
+            dl_url = str(asset["url"])
+            is_gh_url = urlsplit(dl_url).hostname in ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
             local_path = download_update_asset(
-                str(asset["url"]),
+                dl_url,
                 dest_dir=self.updates_dir / remote_ver,
                 filename=str(asset["filename"]),
                 expected_sha256=str(asset.get("sha256") or ""),
                 expected_size=int(asset.get("size") or 0),
-                allow_self_signed=(manifest.get("source") == "gateway"),
+                allow_self_signed=(from_gw and not is_gh_url),
+                require_sha256=(from_gw and not is_gh_url),
+                cert_sha256=(resolve_pinned_cert_sha256() if (from_gw and not is_gh_url) else ""),
                 cancel_ev=self._stop_ev,
             )
             notes = str(manifest.get("release_notes") or "").strip()

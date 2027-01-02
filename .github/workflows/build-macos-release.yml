@@ -58,10 +58,14 @@ jobs:
         env:
           BETA_SERVER: ${{ secrets.QWENDIVE_BETA_SERVER }}
           BETA_INVITE: ${{ secrets.QWENDIVE_BETA_DEFAULT_TOKEN }}
+          BETA_CERT_PIN: ${{ secrets.QWENDIVE_BETA_CERT_SHA256 }}
         run: |
           ARGS=(--server "$BETA_SERVER" --max-lanes "${{ inputs.max_lanes }}" --version "${{ inputs.version }}")
           if [ -n "$BETA_INVITE" ]; then
             ARGS+=(--invite-code "$BETA_INVITE")
+          fi
+          if [ -n "$BETA_CERT_PIN" ]; then
+            ARGS+=(--cert-sha256 "$BETA_CERT_PIN")
           fi
           bash scripts/build_beta_macos.sh "${ARGS[@]}"
           ls -lh dist/QwenDive-Beta-v${{ inputs.version }}-macOS-arm64.dmg
@@ -126,10 +130,14 @@ jobs:
         env:
           BETA_SERVER: ${{ secrets.QWENDIVE_BETA_SERVER }}
           BETA_INVITE: ${{ secrets.QWENDIVE_BETA_DEFAULT_TOKEN }}
+          BETA_CERT_PIN: ${{ secrets.QWENDIVE_BETA_CERT_SHA256 }}
         run: |
           ARGS=(--server "$BETA_SERVER" --max-lanes "${{ inputs.max_lanes }}" --version "${{ inputs.version }}")
           if [ -n "$BETA_INVITE" ]; then
             ARGS+=(--invite-code "$BETA_INVITE")
+          fi
+          if [ -n "$BETA_CERT_PIN" ]; then
+            ARGS+=(--cert-sha256 "$BETA_CERT_PIN")
           fi
           bash scripts/build_beta_macos.sh "${ARGS[@]}"
           ls -lh dist/QwenDive-Beta-v${{ inputs.version }}-macOS-arm64.dmg

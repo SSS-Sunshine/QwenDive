@@ -769,14 +769,18 @@ def _write_launchers_and_config(
     server_url: str,
     invite_code: str,
     max_lanes: int,
+    cert_sha256: str = "",
     has_native_exe: bool = False,
 ) -> None:
     tok = (invite_code or "").strip() or "ENTER_YOUR_INVITE_CODE"
+    pin = (cert_sha256 or "").strip()
+    pin_line = f"QWENDIVE_CERT_SHA256={pin}\n" if pin else ""
     env_content = (
         "# QwenDive Beta Portable Client Configuration\n"
         "# Tip: Run `QwenDive配置中心.exe` (or `修改配置或更换体验码.bat`) to edit visually.\n"
         f"QWENDIVE_SERVER={server_url.strip()}\n"
         f"QWENDIVE_TOKEN={tok}\n"
+        f"{pin_line}"
         f"QWENDIVE_MAX_LANES={max(1, min(8, int(max_lanes)))}\n"
         "QWENDIVE_MODELS_DIR=./client/models\n"
         "QWENDIVE_ASR_BACKEND=sherpa\n"
@@ -880,6 +884,7 @@ def build_beta_package(
     output_zip: Path | None = None,
     output_exe: Path | None = None,
     cache_dir: Path | None = None,
+    cert_sha256: str = "",
     keep_dir: bool = False,
 ) -> list[Path]:
     if not server_url.strip().lower().startswith(("ws://", "wss://")):
@@ -934,6 +939,7 @@ def build_beta_package(
             server_url=server_url,
             invite_code=invite_code,
             max_lanes=max_lanes,
+            cert_sha256=cert_sha256,
             has_native_exe=has_native_exe,
         )
         if fmt in ("zip", "both"):
@@ -966,7 +972,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--invite-code", default="", help="Optional per-tester invite code to pre-bake into .env")
     ap.add_argument("--label", default="", help="Optional suffix label for personalized package (e.g. alice)")
     ap.add_argument("--format", choices=("zip", "exe", "both"), default="exe", help="Output format: exe / zip / both (default exe)")
-    ap.add_argument("--version", default="0.8.0", help="Installer display version (default 0.8.0)")
+    ap.add_argument("--version", default="0.8.5", help="Installer display version (default 0.8.5)")
+    ap.add_argument("--cert-sha256", default="", help="Optional server TLS certificate SHA-256 pin (64 hex chars)")
     ap.add_argument("--install-threads", type=int, default=16, help="Parallel decompression threads in Windows Setup EXE (default 16)")
     ap.add_argument("--iscc-path", default="", help="Explicit path to Inno Setup ISCC.exe")
     ap.add_argument("--models-dir", default="", help="Directory containing pre-downloaded ONNX edge models")
@@ -998,6 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
         iscc_path=args.iscc_path,
         output_zip=Path(args.output) if args.output else None,
         output_exe=Path(args.output_exe) if args.output_exe else None,
+        cert_sha256=args.cert_sha256,
         keep_dir=args.keep_dir,
     )
     return 0

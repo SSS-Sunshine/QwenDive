@@ -266,9 +266,30 @@ class TelemetryStore:
                     summary_json TEXT DEFAULT '{}',
                     report_md TEXT DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS llm_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    user_id TEXT DEFAULT '',
+                    user_label TEXT DEFAULT '',
+                    token_hash TEXT DEFAULT '',
+                    session_id TEXT DEFAULT '',
+                    model TEXT DEFAULT '',
+                    backend_url TEXT DEFAULT '',
+                    track TEXT DEFAULT '',
+                    prompt_tokens INTEGER DEFAULT 0,
+                    completion_tokens INTEGER DEFAULT 0,
+                    total_tokens INTEGER DEFAULT 0,
+                    latency_ms REAL DEFAULT 0,
+                    ok INTEGER DEFAULT 1,
+                    estimated INTEGER DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_llm_usage_ts ON llm_usage(ts DESC);
+                CREATE INDEX IF NOT EXISTS idx_llm_usage_user ON llm_usage(user_id, ts DESC);
+                CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(model, ts DESC);
                 """
             )
-            # Idempotent schema migration for existing DBs upgrading from v5.5.0 -> v5.6.0
+            # Idempotent schema migration for existing DBs upgrading from v5.5.0 -> v5.8.6
             existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
             if "screenshot_rel" not in existing_cols:
                 conn.execute("ALTER TABLE events ADD COLUMN screenshot_rel TEXT DEFAULT ''")
@@ -276,6 +297,8 @@ class TelemetryStore:
                 conn.execute("ALTER TABLE events ADD COLUMN audio_rel TEXT DEFAULT ''")
             if "client_version" not in existing_cols:
                 conn.execute("ALTER TABLE events ADD COLUMN client_version TEXT DEFAULT ''")
+            if "model" not in existing_cols:
+                conn.execute("ALTER TABLE events ADD COLUMN model TEXT DEFAULT ''")
             conn.commit()
             if sys.platform != "win32":
                 try:
@@ -330,6 +353,7 @@ class TelemetryStore:
         raw_audio_wav_b64: str = "",
         allow_media: bool = True,
         client_version: str = "",
+        model: str = "",
     ) -> dict[str, Any] | None:
         if not self.enabled:
             return None
@@ -364,6 +388,7 @@ class TelemetryStore:
             "uia_count": None if uia_count is None else int(uia_count),
             "dedup_key": str(dedup_key or "")[:80],
             "client_version": str(client_version or "").strip()[:32],
+            "model": str(model or "").strip()[:64],
         }
         tags, score, reason = detect_pain_points(
             {
@@ -389,7 +414,7 @@ class TelemetryStore:
                         done, exec_ok, exec_error, self_verify_ok, self_verify_msg,
                         llm_ms, exec_ms, frame_ms, uia_count,
                         pain_tags, pain_score, pain_reason, dedup_key,
-                        screenshot_rel, audio_rel, client_version
+                        screenshot_rel, audio_rel, client_version, model
                     ) VALUES (
                         :ts, :user_id, :user_label, :session_id, :turn_id, :step, :event_type, :track,
                         :asr_text, :asr_ms, :vp_zone, :vp_score, :aed_tags, :ink,
@@ -397,7 +422,7 @@ class TelemetryStore:
                         :done, :exec_ok, :exec_error, :self_verify_ok, :self_verify_msg,
                         :llm_ms, :exec_ms, :frame_ms, :uia_count,
                         :pain_tags_s, :pain_score, :pain_reason, :dedup_key,
-                        '', '', :client_version
+                        '', '', :client_version, :model
                     )
                     """,
                     {**ev, "pain_tags_s": json.dumps(tags, ensure_ascii=False)},
@@ -727,6 +752,292 @@ class TelemetryStore:
             "pain_breakdown": pain_breakdown,
             "users": user_list[:30],
             "top_pains": top_pains[:40],
+        }
+
+    def record_llm_usage(
+        self,
+        *,
+        ts: float | None = None,
+        user_id: str = "",
+        user_label: str = "",
+        token_hash: str = "",
+        session_id: str = "",
+        model: str = "",
+        backend_url: str = "",
+        track: str = "",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+        latency_ms: float = 0.0,
+        ok: bool = True,
+        estimated: bool = False,
+    ) -> dict[str, Any] | None:
+        """Persist per-call LLM / CUA token and model consumption for admin analytics."""
+        if not self.enabled:
+            return None
+        now_ts = float(ts if ts is not None else time.time())
+        pt = max(0, int(prompt_tokens or 0))
+        ct = max(0, int(completion_tokens or 0))
+        tt = max(pt + ct, int(total_tokens or 0))
+        rec = {
+            "ts": round(now_ts, 3),
+            "user_id": str(user_id or "anonymous")[:64],
+            "user_label": str(user_label or user_id or "unknown")[:64],
+            "token_hash": str(token_hash or "")[:32],
+            "session_id": str(session_id or "")[:64],
+            "model": str(model or "unknown")[:80],
+            "backend_url": str(backend_url or "")[:120],
+            "track": str(track or "")[:32],
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": tt,
+            "latency_ms": round(max(0.0, float(latency_ms or 0.0)), 1),
+            "ok": 1 if ok else 0,
+            "estimated": 1 if estimated else 0,
+        }
+        try:
+            with self._lock:
+                conn = self._ensure_db()
+                conn.execute(
+                    """
+                    INSERT INTO llm_usage (
+                        ts, user_id, user_label, token_hash, session_id, model, backend_url,
+                        track, prompt_tokens, completion_tokens, total_tokens, latency_ms, ok, estimated
+                    ) VALUES (
+                        :ts, :user_id, :user_label, :token_hash, :session_id, :model, :backend_url,
+                        :track, :prompt_tokens, :completion_tokens, :total_tokens, :latency_ms, :ok, :estimated
+                    )
+                    """,
+                    rec,
+                )
+                conn.commit()
+        except Exception as exc:
+            print(f"[TELEMETRY] llm_usage write error: {exc}", flush=True)
+        return rec
+
+    def usage_summary(self, *, hours: float = 24.0, recent_limit: int = 60) -> dict[str, Any]:
+        """Aggregate LLM token & model usage across keys/users, models, and time buckets."""
+        if not self.enabled and not self.db_path.is_file():
+            return {
+                "enabled": self.enabled,
+                "window_hours": hours,
+                "totals": {
+                    "calls": 0, "ok_calls": 0, "error_calls": 0,
+                    "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+                    "estimated_calls": 0, "avg_latency_ms": 0,
+                },
+                "by_model": [],
+                "by_user": [],
+                "timeline": [],
+                "recent_calls": [],
+            }
+        now_ts = time.time()
+        h_val = max(0.25, min(720.0, float(hours)))
+        since = now_ts - h_val * 3600.0
+        with self._lock:
+            conn = self._ensure_db()
+            rows = conn.execute(
+                "SELECT * FROM llm_usage WHERE ts >= ? ORDER BY ts ASC",
+                (since,),
+            ).fetchall()
+
+        calls = 0
+        ok_calls = 0
+        err_calls = 0
+        est_calls = 0
+        sum_pt = 0
+        sum_ct = 0
+        sum_tt = 0
+        sum_lat = 0.0
+
+        by_model: dict[str, dict[str, Any]] = {}
+        by_user: dict[str, dict[str, Any]] = {}
+
+        # Choose sensible bucket width: <=2h -> 10m, <=48h -> 1h, >48h -> 1d
+        if h_val <= 2.0:
+            bucket_s = 600
+            bucket_fmt = "%H:%M"
+        elif h_val <= 48.0:
+            bucket_s = 3600
+            bucket_fmt = "%m-%d %H:00"
+        else:
+            bucket_s = 86400
+            bucket_fmt = "%m-%d"
+        buckets: dict[int, dict[str, Any]] = {}
+
+        for r in rows:
+            d = dict(r)
+            calls += 1
+            is_ok = int(d.get("ok") or 0) == 1
+            if is_ok:
+                ok_calls += 1
+            else:
+                err_calls += 1
+            if int(d.get("estimated") or 0) == 1:
+                est_calls += 1
+            pt = int(d.get("prompt_tokens") or 0)
+            ct = int(d.get("completion_tokens") or 0)
+            tt = int(d.get("total_tokens") or (pt + ct))
+            lat = float(d.get("latency_ms") or 0.0)
+            sum_pt += pt
+            sum_ct += ct
+            sum_tt += tt
+            sum_lat += lat
+
+            m_name = str(d.get("model") or "unknown")
+            bm = by_model.setdefault(
+                m_name,
+                {
+                    "model": m_name,
+                    "calls": 0,
+                    "error_calls": 0,
+                    "estimated_calls": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "_lat_sum": 0.0,
+                },
+            )
+            bm["calls"] += 1
+            if not is_ok:
+                bm["error_calls"] += 1
+            if int(d.get("estimated") or 0) == 1:
+                bm["estimated_calls"] += 1
+            bm["prompt_tokens"] += pt
+            bm["completion_tokens"] += ct
+            bm["total_tokens"] += tt
+            bm["_lat_sum"] += lat
+
+            uid = str(d.get("user_id") or d.get("user_label") or "unknown")
+            ulbl = str(d.get("user_label") or uid)
+            bu = by_user.setdefault(
+                uid,
+                {
+                    "user_id": uid,
+                    "user_label": ulbl,
+                    "token_hash": str(d.get("token_hash") or ""),
+                    "calls": 0,
+                    "error_calls": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "_lat_sum": 0.0,
+                    "_models": {},
+                    "last_ts": 0.0,
+                },
+            )
+            bu["calls"] += 1
+            if not is_ok:
+                bu["error_calls"] += 1
+            bu["prompt_tokens"] += pt
+            bu["completion_tokens"] += ct
+            bu["total_tokens"] += tt
+            bu["_lat_sum"] += lat
+            bu["_models"][m_name] = bu["_models"].get(m_name, 0) + 1
+            ts_v = float(d.get("ts") or 0.0)
+            if ts_v > bu["last_ts"]:
+                bu["last_ts"] = ts_v
+                if ulbl:
+                    bu["user_label"] = ulbl
+                if d.get("token_hash"):
+                    bu["token_hash"] = str(d["token_hash"])
+
+            b_key = int(ts_v // bucket_s) * bucket_s
+            bk = buckets.setdefault(
+                b_key,
+                {
+                    "bucket_ts": b_key,
+                    "label": datetime.datetime.fromtimestamp(b_key).strftime(bucket_fmt),
+                    "calls": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                },
+            )
+            bk["calls"] += 1
+            bk["prompt_tokens"] += pt
+            bk["completion_tokens"] += ct
+            bk["total_tokens"] += tt
+
+        model_list = []
+        for bm in by_model.values():
+            c = max(1, bm["calls"])
+            model_list.append(
+                {
+                    "model": bm["model"],
+                    "calls": bm["calls"],
+                    "error_calls": bm["error_calls"],
+                    "estimated_calls": bm["estimated_calls"],
+                    "prompt_tokens": bm["prompt_tokens"],
+                    "completion_tokens": bm["completion_tokens"],
+                    "total_tokens": bm["total_tokens"],
+                    "avg_latency_ms": round(bm["_lat_sum"] / c, 0),
+                }
+            )
+        model_list.sort(key=lambda x: (x["total_tokens"], x["calls"]), reverse=True)
+
+        user_list = []
+        for bu in by_user.values():
+            c = max(1, bu["calls"])
+            top_models = [k for k, _ in sorted(bu["_models"].items(), key=lambda kv: kv[1], reverse=True)[:3]]
+            user_list.append(
+                {
+                    "user_id": bu["user_id"],
+                    "user_label": bu["user_label"],
+                    "token_hash": bu["token_hash"],
+                    "calls": bu["calls"],
+                    "error_calls": bu["error_calls"],
+                    "prompt_tokens": bu["prompt_tokens"],
+                    "completion_tokens": bu["completion_tokens"],
+                    "total_tokens": bu["total_tokens"],
+                    "avg_latency_ms": round(bu["_lat_sum"] / c, 0),
+                    "models_used": top_models,
+                    "last_seen": datetime.datetime.fromtimestamp(bu["last_ts"]).strftime("%m-%d %H:%M:%S")
+                    if bu["last_ts"]
+                    else "-",
+                }
+            )
+        user_list.sort(key=lambda x: (x["total_tokens"], x["calls"]), reverse=True)
+
+        timeline = [buckets[k] for k in sorted(buckets)]
+        recent_calls = []
+        for r in reversed(rows[-max(1, min(200, int(recent_limit))):]):
+            d = dict(r)
+            recent_calls.append(
+                {
+                    "id": d.get("id"),
+                    "time_str": datetime.datetime.fromtimestamp(float(d.get("ts") or 0.0)).strftime("%m-%d %H:%M:%S"),
+                    "user_id": d.get("user_id", ""),
+                    "user_label": d.get("user_label", ""),
+                    "session_id": d.get("session_id", ""),
+                    "model": d.get("model", ""),
+                    "track": d.get("track", ""),
+                    "prompt_tokens": int(d.get("prompt_tokens") or 0),
+                    "completion_tokens": int(d.get("completion_tokens") or 0),
+                    "total_tokens": int(d.get("total_tokens") or 0),
+                    "latency_ms": round(float(d.get("latency_ms") or 0.0), 0),
+                    "ok": int(d.get("ok") or 0) == 1,
+                    "estimated": int(d.get("estimated") or 0) == 1,
+                }
+            )
+
+        return {
+            "enabled": self.enabled,
+            "window_hours": h_val,
+            "totals": {
+                "calls": calls,
+                "ok_calls": ok_calls,
+                "error_calls": err_calls,
+                "estimated_calls": est_calls,
+                "prompt_tokens": sum_pt,
+                "completion_tokens": sum_ct,
+                "total_tokens": sum_tt,
+                "avg_latency_ms": round(sum_lat / max(1, calls), 0) if calls else 0,
+            },
+            "by_model": model_list,
+            "by_user": user_list,
+            "timeline": timeline,
+            "recent_calls": recent_calls,
         }
 
     def save_report(

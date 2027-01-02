@@ -584,7 +584,13 @@ def verify_invite_code(ws_url: str, token: str, timeout_s: float = 4.5) -> dict[
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context_for_url(url, allow_self_signed=True)) as resp:
+        if __package__:
+            from .tls_pinning import resolve_pinned_cert_sha256, urlopen_pinned
+        else:
+            from tls_pinning import resolve_pinned_cert_sha256, urlopen_pinned
+        pin = resolve_pinned_cert_sha256()
+        opener_ctx = urlopen_pinned(req, timeout=timeout_s, allow_self_signed=True, cert_sha256=pin) if pin else urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context_for_url(url, allow_self_signed=True))
+        with opener_ctx as resp:
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
             if isinstance(data, dict):
                 return data
@@ -639,7 +645,13 @@ def probe_gateway(ws_url: str, timeout_s: float = 3.5, token: str = "") -> Probe
     t0 = time.perf_counter()
     req = urllib.request.Request(health_url, headers={"User-Agent": f"QwenDive-Settings/{_client_app_version()}"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context_for_url(health_url, allow_self_signed=True)) as resp:
+        if __package__:
+            from .tls_pinning import resolve_pinned_cert_sha256, urlopen_pinned
+        else:
+            from tls_pinning import resolve_pinned_cert_sha256, urlopen_pinned
+        pin = resolve_pinned_cert_sha256()
+        opener_ctx = urlopen_pinned(req, timeout=timeout_s, allow_self_signed=True, cert_sha256=pin) if pin else urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context_for_url(health_url, allow_self_signed=True))
+        with opener_ctx as resp:
             ms = (time.perf_counter() - t0) * 1000.0
             body = json.loads(resp.read().decode("utf-8", errors="ignore"))
             ver = body.get("version", "?")

@@ -19,8 +19,9 @@ SERVER_URL=""
 INVITE_CODE=""
 LABEL=""
 MAX_LANES=8
+CERT_SHA256=""
 MODELS_DIR="${QWENDIVE_MODELS_DIR:-$ROOT/client/models}"
-VERSION="0.8.4"
+VERSION="0.8.5"
 PY_TAG="20240814"
 PY_VER="3.11.9"
 PIP_INDEX_URL=""
@@ -31,6 +32,7 @@ while [[ $# -gt 0 ]]; do
     --invite-code) INVITE_CODE="$2"; shift 2 ;;
     --label) LABEL="$2"; shift 2 ;;
     --max-lanes) MAX_LANES="$2"; shift 2 ;;
+    --cert-sha256) CERT_SHA256="$2"; shift 2 ;;
     --models-dir) MODELS_DIR="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
     --pip-index-url) PIP_INDEX_URL="$2"; shift 2 ;;
@@ -126,6 +128,7 @@ QWENDIVE_SHOW_SCREEN_INTRO=0
 QWENDIVE_AUTO_UPDATE=1
 QWENDIVE_LANG=en
 EOF
+[[ -n "$CERT_SHA256" ]] && echo "QWENDIVE_CERT_SHA256=${CERT_SHA256}" >> "$APP_DIR/.env"
 
 cat > "$APP_DIR/bin/qwendive" <<'SH'
 #!/usr/bin/env bash

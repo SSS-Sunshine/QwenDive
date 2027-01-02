@@ -19,7 +19,9 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -112,14 +114,25 @@ class GatewayClient(
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
         if (AppConfig.isTrustSelfSigned(context)) {
-            val trustAll = object : X509TrustManager {
+            val expectedPin = AppConfig.builtInCertSha256()
+            val trustManager = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    if (expectedPin.isNotEmpty()) {
+                        val leaf = chain?.firstOrNull()
+                            ?: throw CertificateException("Server presented no TLS certificate")
+                        val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+                            .joinToString("") { "%02x".format(it) }
+                        if (!MessageDigest.isEqual(digest.toByteArray(), expectedPin.toByteArray())) {
+                            throw CertificateException("Server TLS certificate SHA-256 pin mismatch")
+                        }
+                    }
+                }
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             }
             val sslCtx = SSLContext.getInstance("TLS")
-            sslCtx.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
-            b.sslSocketFactory(sslCtx.socketFactory, trustAll)
+            sslCtx.init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
+            b.sslSocketFactory(sslCtx.socketFactory, trustManager)
             b.hostnameVerifier { _, _ -> true }
         }
         return b.build()

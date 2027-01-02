@@ -187,6 +187,91 @@ class _UserRuntimeStats:
     last_seen_ts: float = 0.0
 
 
+class AuthRateLimiter:
+    """Thread-safe per-IP sliding-window brute-force limiter with bounded memory."""
+
+    def __init__(
+        self,
+        *,
+        max_failures: int = 12,
+        window_s: float = 60.0,
+        block_s: float = 120.0,
+        max_tracked_ips: int = 4096,
+    ) -> None:
+        self._lock = threading.Lock()
+        self.max_failures = max(1, int(max_failures))
+        self.window_s = max(1.0, float(window_s))
+        self.block_s = max(1.0, float(block_s))
+        self.max_tracked_ips = max(64, int(max_tracked_ips))
+        self._failures: dict[str, deque[float]] = {}
+        self._blocked_until: dict[str, float] = {}
+
+    def _prune(self, now_ts: float) -> None:
+        if len(self._failures) <= self.max_tracked_ips and len(self._blocked_until) <= self.max_tracked_ips:
+            return
+        for ip in list(self._blocked_until):
+            if self._blocked_until[ip] <= now_ts:
+                self._blocked_until.pop(ip, None)
+        cutoff = now_ts - self.window_s
+        for ip in list(self._failures):
+            dq = self._failures[ip]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if not dq:
+                self._failures.pop(ip, None)
+        # Hard cap fallback if under distributed flood
+        while len(self._failures) > self.max_tracked_ips:
+            self._failures.pop(next(iter(self._failures)), None)
+        while len(self._blocked_until) > self.max_tracked_ips:
+            self._blocked_until.pop(next(iter(self._blocked_until)), None)
+
+    def check(self, client_ip: str, *, now: float | None = None) -> tuple[bool, int]:
+        """Return `(allowed, retry_after_s)`."""
+        ip = (client_ip or "").strip()
+        if not ip:
+            return True, 0
+        now_ts = time.time() if now is None else now
+        with self._lock:
+            until = self._blocked_until.get(ip, 0.0)
+            if until > now_ts:
+                return False, max(1, int(math.ceil(until - now_ts)))
+            if until:
+                self._blocked_until.pop(ip, None)
+            return True, 0
+
+    def record_failure(self, client_ip: str, *, now: float | None = None) -> int:
+        """Record a failed auth attempt; returns block seconds if threshold tripped, else 0."""
+        ip = (client_ip or "").strip()
+        if not ip:
+            return 0
+        now_ts = time.time() if now is None else now
+        with self._lock:
+            self._prune(now_ts)
+            dq = self._failures.setdefault(ip, deque())
+            cutoff = now_ts - self.window_s
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            dq.append(now_ts)
+            if len(dq) >= self.max_failures:
+                self._blocked_until[ip] = now_ts + self.block_s
+                dq.clear()
+                return int(math.ceil(self.block_s))
+            return 0
+
+    def record_success(self, client_ip: str) -> None:
+        ip = (client_ip or "").strip()
+        if not ip:
+            return
+        with self._lock:
+            self._failures.pop(ip, None)
+            self._blocked_until.pop(ip, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures.clear()
+            self._blocked_until.clear()
+
+
 class AccessController:
     """Thread-safe multi-user invite store, admission gate, and rate/quota manager."""
 
@@ -201,7 +286,9 @@ class AccessController:
     ) -> None:
         self._lock = threading.RLock()
         self.master_token = (master_token or "").strip()
-        self.admin_token = (admin_token or "").strip() or self.master_token
+        dedicated_admin = (admin_token or "").strip()
+        self._dedicated_admin = bool(dedicated_admin and dedicated_admin != self.master_token)
+        self.admin_token = dedicated_admin or self.master_token
         self.invite_file = Path(invite_file) if invite_file else None
         self.max_concurrent_sessions = (
             max(1, int(max_concurrent_sessions))
@@ -294,9 +381,11 @@ class AccessController:
         t = (token or "").strip()
         if not t or not self.admin_token:
             return False
-        return hmac.compare_digest(t, self.admin_token) or (
-            bool(self.master_token) and hmac.compare_digest(t, self.master_token)
-        )
+        if hmac.compare_digest(t, self.admin_token):
+            return True
+        if not self._dedicated_admin and self.master_token and hmac.compare_digest(t, self.master_token):
+            return True
+        return False
 
     def authenticate(self, token: str, *, now: float | None = None) -> AuthResult:
         now_ts = time.time() if now is None else now
@@ -501,19 +590,73 @@ class AccessController:
                 self._persist_invites()
             return count
 
+    def update_invite(
+        self,
+        target: str,
+        *,
+        enabled: bool | None = None,
+        daily_quota: int | None = None,
+        rpm_limit: int | None = None,
+        max_sessions: int | None = None,
+        max_lanes: int | None = None,
+        days: float | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update an existing invite's status, quotas, rate limits, or expiry and persist with 0600 perms."""
+        t = (target or "").strip()
+        if not t:
+            return None
+        now_ts = time.time()
+        with self._lock:
+            self._reload_if_needed()
+            matched: _InviteRecord | None = None
+            for rec in self._invites:
+                if hmac.compare_digest(t, rec.code) or rec.user_id == t or rec.label == t:
+                    matched = rec
+                    break
+            if matched is None:
+                return None
+            if enabled is not None:
+                matched.enabled = bool(enabled)
+            if daily_quota is not None:
+                matched.daily_quota = max(0, min(100000, int(daily_quota)))
+            if rpm_limit is not None:
+                matched.rpm_limit = max(0, min(600, int(rpm_limit)))
+            if max_sessions is not None:
+                matched.max_sessions = max(1, min(16, int(max_sessions)))
+            if max_lanes is not None:
+                matched.max_lanes = max(1, min(8, int(max_lanes)))
+            if days is not None:
+                d_val = float(days)
+                matched.expires_at = (now_ts + d_val * 86400.0) if d_val > 0 else 0.0
+            if note is not None:
+                matched.note = str(note)[:120]
+            self._persist_invites()
+            row = matched.to_dict()
+            row["token_hash"] = token_fingerprint(matched.code)
+            return row
+
     def list_invites(self, *, mask_codes: bool = False) -> list[dict[str, Any]]:
         now_ts = time.time()
+        cutoff_rpm = now_ts - 60.0
         with self._lock:
             self._reload_if_needed()
             out: list[dict[str, Any]] = []
             for rec in self._invites:
                 st = self._stats.get(rec.user_id)
                 row = rec.to_dict()
+                row["token_hash"] = token_fingerprint(rec.code)
                 if mask_codes and len(rec.code) > 10:
                     row["code"] = rec.code[:8] + "..." + rec.code[-4:]
                 row["expired"] = bool(rec.expires_at > 0 and now_ts >= rec.expires_at)
                 row["active_sessions"] = len(st.active_sessions) if st else 0
                 row["daily_used"] = st.daily_used if (st and st.day_key == _current_day_key(now_ts)) else 0
+                if st:
+                    while st.rpm_window and st.rpm_window[0] < cutoff_rpm:
+                        st.rpm_window.popleft()
+                    row["rpm_used"] = len(st.rpm_window)
+                else:
+                    row["rpm_used"] = 0
                 row["total_requests"] = st.total_requests if st else 0
                 row["last_seen_ts"] = st.last_seen_ts if st else 0.0
                 out.append(row)

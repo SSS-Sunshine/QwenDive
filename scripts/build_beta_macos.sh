@@ -19,6 +19,7 @@ SERVER_URL=""
 INVITE_CODE=""
 LABEL=""
 MAX_LANES=8
+CERT_SHA256=""
 MODELS_DIR="${QWENDIVE_MODELS_DIR:-$ROOT/client/models}"
 VERSION="$(python3 -c 'import re, pathlib; m=re.search(r"APP_VERSION\s*=\s*\"([^\"]+)\"", pathlib.Path("client/version.py").read_text(encoding="utf-8")); print(m.group(1) if m else "0.6.7")')"
 PY_TAG="20240814"
@@ -32,6 +33,7 @@ while [[ $# -gt 0 ]]; do
     --invite-code) INVITE_CODE="$2"; shift 2 ;;
     --label) LABEL="$2"; shift 2 ;;
     --max-lanes) MAX_LANES="$2"; shift 2 ;;
+    --cert-sha256) CERT_SHA256="$2"; shift 2 ;;
     --models-dir) MODELS_DIR="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
     --pip-index-url) PIP_INDEX_URL="$2"; shift 2 ;;
@@ -157,6 +159,7 @@ QWENDIVE_SHOW_SCREEN_INTRO=0
 QWENDIVE_AUTO_UPDATE=1
 QWENDIVE_LANG=en
 EOF
+[[ -n "$CERT_SHA256" ]] && echo "QWENDIVE_CERT_SHA256=${CERT_SHA256}" >> "$RES/.env"
 
 echo "[5/6] Compiling relocatable native launcher (Contents/MacOS/QwenDiveQt)..."
 PY_INC="$RES/runtime/python/include/python${PY_SHORT}"

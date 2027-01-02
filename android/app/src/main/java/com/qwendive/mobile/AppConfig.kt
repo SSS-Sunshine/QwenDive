@@ -30,6 +30,16 @@ object AppConfig {
 
     fun builtInToken(): String = BuildConfig.DEFAULT_TOKEN.trim()
 
+    fun builtInCertSha256(): String = normalizeCertSha256(BuildConfig.DEFAULT_CERT_SHA256)
+
+    fun normalizeCertSha256(raw: String): String {
+        val cleaned = raw.trim().lowercase()
+            .removePrefix("sha256:")
+            .removePrefix("sha-256:")
+            .replace(Regex("[\\s:_-]+"), "")
+        return if (cleaned.length == 64 && cleaned.all { it in '0'..'9' || it in 'a'..'f' }) cleaned else ""
+    }
+
     fun hasBuiltInServer(): Boolean = builtInServerUrl().isNotEmpty()
 
     fun hasBuiltInToken(): Boolean = builtInToken().isNotEmpty()

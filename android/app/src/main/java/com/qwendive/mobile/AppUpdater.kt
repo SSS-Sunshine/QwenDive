@@ -23,6 +23,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -167,14 +168,25 @@ object AppUpdater {
             .followRedirects(true)
             .followSslRedirects(true)
         if (trustSelfSigned) {
-            val trustAll = object : X509TrustManager {
+            val expectedPin = AppConfig.builtInCertSha256()
+            val trustManager = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    if (expectedPin.isNotEmpty()) {
+                        val leaf = chain?.firstOrNull()
+                            ?: throw CertificateException("Server presented no TLS certificate")
+                        val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+                            .joinToString("") { "%02x".format(it) }
+                        if (!MessageDigest.isEqual(digest.toByteArray(), expectedPin.toByteArray())) {
+                            throw CertificateException("Server TLS certificate SHA-256 pin mismatch")
+                        }
+                    }
+                }
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             }
             val sslCtx = SSLContext.getInstance("TLS")
-            sslCtx.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
-            b.sslSocketFactory(sslCtx.socketFactory, trustAll)
+            sslCtx.init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
+            b.sslSocketFactory(sslCtx.socketFactory, trustManager)
             b.hostnameVerifier { _, _ -> true }
         }
         return b.build()
@@ -526,6 +538,10 @@ object AppUpdater {
         val trustSelf = AppConfig.isTrustSelfSigned(ctx) &&
             !info.downloadUrl.contains("github.com", ignoreCase = true) &&
             !info.downloadUrl.contains("githubusercontent.com", ignoreCase = true)
+        val cleanSha = info.sha256.trim().lowercase()
+        if (trustSelf && !(cleanSha.length == 64 && cleanSha.all { it in '0'..'9' || it in 'a'..'f' })) {
+            throw IllegalStateException("Refusing self-signed gateway APK without valid SHA-256 digest")
+        }
         return downloadFileParallel(
             url = info.downloadUrl,
             target = target,

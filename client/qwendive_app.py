@@ -125,6 +125,7 @@ sys.excepthook = _qwendive_excepthook
 
 from gestures import GESTURES, MAX_BATCH_MS, MAX_COORD, Gestures, duration_ms
 from edge_audio import EdgeTranscript, LocalSenseVoiceEngine, LocalSileroVAD
+from tls_pinning import make_ssl_context as _make_tls_ctx, resolve_pinned_cert_sha256, verify_ws_cert_pin
 from vad_backends import create_vad_backend
 from local_shortcuts import installed_apps, launch_known_app, launch_local_app, prewarm_app_catalog, try_execute_local_shortcut, parse_open_request
 from feedback import FeedbackStore, feedback_signal, command_after_feedback
@@ -3660,10 +3661,9 @@ class QwenDiveWorker(QtCore.QObject):
         """Dedicated Parallel Full-HD 1920x1080 AUD H.264 + Windows UIA Channel (Active ONLY when woken!)."""
         self._video_loop = asyncio.get_running_loop()
         ssl_ctx = self.local_ssl
+        cert_pin = "" if ssl_ctx is not None else resolve_pinned_cert_sha256()
         if ssl_ctx is None:
-            ssl_ctx = ssl.create_default_context()
-            ssl_ctx.check_hostname = False
-            ssl_ctx.verify_mode = ssl.CERT_NONE
+            ssl_ctx = _make_tls_ctx(allow_self_signed=True, cert_sha256=cert_pin)
         video_wss = self.server_wss.replace("/ws/skydive-native", "/ws/skydive-video")
         url = f"{video_wss.rstrip('/')}?session={self.session_id}&token={self.token}&client_version={APP_VERSION}&platform={sys.platform}"
         ff_bin = None if IS_MAC else _find_ffmpeg()
@@ -3693,6 +3693,8 @@ class QwenDiveWorker(QtCore.QObject):
             proc = None
             try:
                 async with websockets.connect(url, ssl=(ssl_ctx if url.startswith("wss") else None), max_size=16 * 1024 * 1024, ping_interval=20, compression=None) as vws:
+                    if cert_pin and url.startswith("wss"):
+                        verify_ws_cert_pin(vws, cert_pin)
                     self._video_ws = vws
 
                     async def _ctx_pump():
@@ -3797,10 +3799,9 @@ class QwenDiveWorker(QtCore.QObject):
     async def _ws_main(self) -> None:
         self._main_loop = asyncio.get_running_loop()
         ssl_ctx = self.local_ssl
+        cert_pin = "" if ssl_ctx is not None else resolve_pinned_cert_sha256()
         if ssl_ctx is None:
-            ssl_ctx = ssl.create_default_context()
-            ssl_ctx.check_hostname = False
-            ssl_ctx.verify_mode = ssl.CERT_NONE
+            ssl_ctx = _make_tls_ctx(allow_self_signed=True, cert_sha256=cert_pin)
         url = f"{self.server_wss.rstrip('/')}?session={self.session_id}&token={self.token}&client_version={APP_VERSION}&platform={sys.platform}"
 
         while not self._stop_all:
@@ -3815,6 +3816,8 @@ class QwenDiveWorker(QtCore.QObject):
                     ping_interval=20,
                     compression=None,
                 ) as ws:
+                    if cert_pin and url.startswith("wss"):
+                        verify_ws_cert_pin(ws, cert_pin)
                     self._main_ws = ws
 
                     def modes() -> dict[str, Any]:
