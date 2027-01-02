@@ -233,5 +233,28 @@ class PrivateFileTests(unittest.TestCase):
             os.umask(old)
 
 
+class ProcessEnvPrecedenceTests(unittest.TestCase):
+    def test_include_process_env_overrides_dotenv_both_directions(self):
+        from client import env_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("QWENDIVE_DEV_CAPTURE_MEDIA=1\n", encoding="utf-8")
+            with patch.dict(os.environ, {"QWENDIVE_DEV_CAPTURE_MEDIA": "0"}, clear=False):
+                # Default (include_process_env=False) reads file value; include_process_env=True lets process env win.
+                self.assertEqual(env_config.load_effective_settings(env_file)["QWENDIVE_DEV_CAPTURE_MEDIA"], "1")
+                self.assertEqual(
+                    env_config.load_effective_settings(env_file, include_process_env=True)["QWENDIVE_DEV_CAPTURE_MEDIA"],
+                    "0",
+                )
+
+            env_file.write_text("QWENDIVE_DEV_CAPTURE_MEDIA=0\n", encoding="utf-8")
+            with patch.dict(os.environ, {"QWENDIVE_DEV_CAPTURE_MEDIA": "1"}, clear=False):
+                self.assertEqual(
+                    env_config.load_effective_settings(env_file, include_process_env=True)["QWENDIVE_DEV_CAPTURE_MEDIA"],
+                    "1",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

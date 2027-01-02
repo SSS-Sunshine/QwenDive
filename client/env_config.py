@@ -268,7 +268,7 @@ def load_effective_settings(
     for k in MANAGED_KEYS:
         if k in file_vals:
             vals[k] = file_vals[k]
-        elif include_process_env and k in os.environ:
+        if include_process_env and k in os.environ:
             vals[k] = os.environ[k]
     return vals
 
