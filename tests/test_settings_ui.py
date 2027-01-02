@@ -247,3 +247,133 @@ class SettingsDialogGuiTests(unittest.TestCase):
 
             dlg.close()
             qapp.processEvents()
+
+    def test_reject_detaches_running_probe_thread_and_unsubscribes_lang(self) -> None:
+        import threading
+        import time
+        from PyQt5 import QtWidgets
+        from client import i18n, settings_ui, ui_theme
+
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        gate = threading.Event()
+
+        def slow_probe(_vals):
+            gate.wait(timeout=2.0)
+            return (
+                env_config.ProbeStatus(True, "ok", "ok"),
+                env_config.ProbeStatus(True, "ok", "ok"),
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            env_file = Path(td) / ".env"
+            with patch.object(settings_ui, "probe_connections", side_effect=slow_probe):
+                dlg = settings_ui.SettingsDialog(env_path=env_file)
+                dlg.apply_preset("remote_gpu")
+                dlg.ed_server.setText("wss://203.0.113.10:8151/ws/skydive-native")
+                dlg.ed_token.setText("qd-test-tok")
+                self.assertIn(dlg._on_lang_changed, i18n._LISTENERS)
+
+                dlg._run_probe()
+                th = dlg._probe_thread
+                self.assertIsNotNone(th)
+                self.assertTrue(th.isRunning())
+
+                # Closing via reject() (Cancel button / Esc) must NOT block UI, must unsubscribe
+                # language listener, and must detach in-flight QThread so deleteLater never aborts Qt.
+                t0 = time.perf_counter()
+                dlg.reject()
+                dlg.deleteLater()
+                qapp.processEvents()
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertLess(elapsed_ms, 250.0)
+                self.assertNotIn(dlg._on_lang_changed, i18n._LISTENERS)
+
+                gate.set()
+                self.assertTrue(th.wait(2000))
+                qapp.processEvents()
+                self.assertNotIn(th, ui_theme._DETACHED_QTHREADS)
+
+    def test_dialog_capture_exclusion_honors_show_ui_preference(self) -> None:
+        from PyQt5 import QtCore, QtWidgets
+        from client import settings_ui, ui_theme
+
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as td:
+            ini = str(Path(td) / "prefs.ini")
+            orig_qs = QtCore.QSettings
+            env_file = Path(td) / ".env"
+            with (
+                patch.object(ui_theme.QtCore, "QSettings", side_effect=lambda *_: orig_qs(ini, orig_qs.IniFormat)),
+                patch("ctypes.windll.user32.SetWindowDisplayAffinity") as mock_affinity,
+            ):
+                # Default: capture/showUi=False -> WDA_EXCLUDEFROMCAPTURE (0x11)
+                dlg1 = settings_ui.SettingsDialog(env_path=env_file)
+                dlg1.show()
+                qapp.processEvents()
+                self.assertEqual(mock_affinity.call_args.args[1].value, 0x11)
+                dlg1.close()
+                qapp.processEvents()
+
+                # User enabled "Show QwenDive in screenshots/recordings" -> affinity 0 (NEVER invisible!)
+                mock_affinity.reset_mock()
+                s = orig_qs(ini, orig_qs.IniFormat)
+                s.setValue("capture/showUi", True)
+                s.sync()
+                dlg2 = settings_ui.SettingsDialog(env_path=env_file)
+                dlg2.show()
+                qapp.processEvents()
+                self.assertEqual(mock_affinity.call_args.args[1].value, 0)
+                dlg2.close()
+                qapp.processEvents()
+
+    def test_head_unit_show_settings_is_non_modal_single_instance_and_unowned_by_hidden_orb(self) -> None:
+        import ctypes
+        from PyQt5 import QtCore, QtWidgets
+        from client import qwendive_app as app_mod
+
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        # Build a lightweight stand-in with real QWidget console + QwenDiveHeadUnit._show_settings bound
+        class _DummyHead:
+            _dialog_parent = app_mod.QwenDiveHeadUnit._dialog_parent
+            _show_settings = app_mod.QwenDiveHeadUnit._show_settings
+
+            def __init__(self) -> None:
+                self._settings_dialog = None
+                self.console = QtWidgets.QWidget()
+                self.console.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.Window)
+                self.console.resize(420, 300)
+                self.console.show()
+
+            def _on_settings_saved(self, _vals, _changed) -> None:
+                pass
+
+        dummy = _DummyHead()
+        try:
+            qapp.processEvents()
+            dummy._show_settings()
+            qapp.processEvents()
+            dlg = dummy._settings_dialog
+            self.assertIsNotNone(dlg)
+            self.assertIsNone(dlg.parentWidget())
+            self.assertEqual(dlg.windowModality(), QtCore.Qt.NonModal)
+            self.assertIsNone(qapp.activeModalWidget())
+            self.assertTrue(dlg.isVisible())
+            # Console window MUST remain enabled (never locked by ApplicationModal!)
+            u32 = ctypes.windll.user32
+            self.assertTrue(bool(u32.IsWindowEnabled(int(dummy.console.winId()))))
+            self.assertEqual(int(u32.GetWindow(int(dlg.winId()), 4)), 0)  # GW_OWNER == 0 (own taskbar entry)
+
+            # Re-clicking Settings MUST reuse existing window instead of spawning a second/nested dialog
+            dummy._show_settings()
+            qapp.processEvents()
+            self.assertIs(dummy._settings_dialog, dlg)
+
+            # Closing via reject() clears reference cleanly
+            dlg.reject()
+            qapp.processEvents()
+            self.assertIsNone(dummy._settings_dialog)
+        finally:
+            if dummy._settings_dialog is not None:
+                dummy._settings_dialog.close()
+            dummy.console.close()
+            qapp.processEvents()

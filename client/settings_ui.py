@@ -38,7 +38,16 @@ if __package__:
         validate_settings,
     )
     from .i18n import get_lang, subscribe_lang, toggle_lang, tr, unsubscribe_lang
-    from .ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY, apply_win11_dark_frame
+    from .ui_theme import (
+        FONT_BODY,
+        FONT_CAPTION,
+        FONT_TITLE,
+        FONT_UI,
+        UI_FONT_FAMILY,
+        apply_capture_exclusion,
+        apply_win11_dark_frame,
+        detach_qthread,
+    )
     from .version import APP_VERSION, is_newer_version
 else:
     from auto_updater import (
@@ -65,7 +74,16 @@ else:
         validate_settings,
     )
     from i18n import get_lang, subscribe_lang, toggle_lang, tr, unsubscribe_lang
-    from ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY, apply_win11_dark_frame
+    from ui_theme import (
+        FONT_BODY,
+        FONT_CAPTION,
+        FONT_TITLE,
+        FONT_UI,
+        UI_FONT_FAMILY,
+        apply_capture_exclusion,
+        apply_win11_dark_frame,
+        detach_qthread,
+    )
     from version import APP_VERSION, is_newer_version
 
 _FONT_FAMILY = UI_FONT_FAMILY
@@ -347,6 +365,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self._ready_upd_path: str = ""
         self._last_remote_server: str = ""
         self._preset_buttons: dict[str, QtWidgets.QPushButton] = {}
+        self._cleaned_up: bool = False
         self.saved_values: dict[str, str] | None = None
         self.changed_keys: set[str] = set()
 
@@ -356,7 +375,13 @@ class SettingsDialog(QtWidgets.QDialog):
             _logo = Path(__file__).resolve().parent.parent / "assets" / "qwendive.ico"
         if _logo.is_file():
             self.setWindowIcon(QtGui.QIcon(str(_logo)))
-        self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowMaximizeButtonHint)
+        flags = (
+            self.windowFlags()
+            | QtCore.Qt.WindowMinimizeButtonHint
+            | QtCore.Qt.WindowMaximizeButtonHint
+            | QtCore.Qt.WindowCloseButtonHint
+        ) & ~QtCore.Qt.WindowContextHelpButtonHint
+        self.setWindowFlags(flags)
         self.setSizeGripEnabled(True)
         self.setStyleSheet(_DIALOG_QSS)
 
@@ -366,9 +391,18 @@ class SettingsDialog(QtWidgets.QDialog):
         self._fit_to_screen()
         self.load_from_disk()
 
-    def _fit_to_screen(self) -> None:
+    def _fit_to_screen(self, anchor: QtWidgets.QWidget | None = None) -> None:
         """Clamp initial & minimum size to screen availableGeometry so footer buttons NEVER hide below taskbar."""
-        screen = QtWidgets.QApplication.primaryScreen()
+        screen = None
+        ref = anchor if anchor is not None else self.parentWidget()
+        if ref is not None:
+            try:
+                if ref.isVisible():
+                    screen = QtWidgets.QApplication.screenAt(ref.frameGeometry().center())
+            except Exception:
+                screen = None
+        if screen is None:
+            screen = QtWidgets.QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
             target_w = min(730, max(500, int(avail.width() * 0.88)))
@@ -398,22 +432,34 @@ class SettingsDialog(QtWidgets.QDialog):
         if sys.platform == "win32":
             try:
                 hwnd = int(self.winId())
-                ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)
-                dwm = ctypes.windll.dwmapi
-                v_dark = ctypes.c_int(1)
-                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(v_dark), ctypes.sizeof(v_dark))
-                v_cap = ctypes.c_int(0x00181818)
-                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(v_cap), ctypes.sizeof(v_cap))
+                apply_capture_exclusion(hwnd)
+                apply_win11_dark_frame(hwnd, rounded=False)
             except Exception:
                 pass
 
-    def closeEvent(self, event) -> None:
+    def _cleanup_runtime_resources(self) -> None:
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
         unsubscribe_lang(self._on_lang_changed)
-        if self._probe_thread is not None and self._probe_thread.isRunning():
-            self._probe_thread.wait(800)
+        if self._probe_thread is not None:
+            detach_qthread(self._probe_thread, self._probe_thread.finished_probe)
+            self._probe_thread = None
+        if self._upd_thread is not None:
+            detach_qthread(self._upd_thread, self._upd_thread.status_changed, self._upd_thread.download_ready)
+            self._upd_thread = None
+
+    def done(self, result: int) -> None:
+        self._cleanup_runtime_resources()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_runtime_resources()
         super().closeEvent(event)
 
     def _on_lang_changed(self, _lang: str) -> None:
+        if self._cleaned_up:
+            return
         self.apply_language()
 
     def apply_language(self) -> None:
@@ -1037,6 +1083,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self._upd_thread.start()
 
     def _on_upd_status(self, kind: str, detail: str) -> None:
+        if self._cleaned_up:
+            return
         if kind == "checking":
             self.lbl_upd_status.setText(tr("set.upd_checking"))
         elif kind == "downloading":
@@ -1056,6 +1104,8 @@ class SettingsDialog(QtWidgets.QDialog):
             self._set_banner("warn", tr("set.upd_err", err=detail), "")
 
     def _on_upd_ready(self, ver: str, path: str) -> None:
+        if self._cleaned_up:
+            return
         self._ready_upd_ver = ver
         self._ready_upd_path = path
 
@@ -1074,6 +1124,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self._probe_thread.start()
 
     def _on_probe_done(self, gw: ProbeStatus, llm: ProbeStatus) -> None:
+        if self._cleaned_up:
+            return
         self.btn_probe.setEnabled(True)
         if gw.ok and llm.ok:
             self._set_banner("ok", f"✅ 全部连通 · {gw.title} | {llm.title}", f"网关：{gw.detail}\n模型：{llm.detail}")

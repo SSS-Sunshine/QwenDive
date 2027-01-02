@@ -5615,6 +5615,8 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._pending_update_ver = ""
         self._pending_update_path = ""
         self._applying_update = False
+        self._settings_dialog: SettingsDialog | None = None
+        self._feedback_dialog: FeedbackDialog | None = None
         self.update_banner = UpdateReadyBanner(self._apply_pending_update)
         self.sig_update_launched.connect(self._on_update_launched)
 
@@ -5859,9 +5861,17 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self._tray_quit_act.setText(tr("tray.quit"))
         self._refresh_sub_info()
 
+    def _dialog_parent(self) -> QtWidgets.QWidget | None:
+        """Return a safe visible top-level parent for modal prompts; never parent to the hidden Tool/NOACTIVATE orb."""
+        console = getattr(self, "console", None)
+        if isinstance(console, QtWidgets.QWidget) and console.isVisible() and not console.isMinimized():
+            return console
+        return None
+
     def _toggle_capture_ui(self, enabled: bool):
+        parent = self._dialog_parent() if isinstance(self, QtWidgets.QWidget) else None
         if enabled and QtWidgets.QMessageBox.question(
-            self, tr("tray.capture_ui"), tr("tray.capture_warning"),
+            parent, tr("tray.capture_ui"), tr("tray.capture_warning"),
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No,
         ) != QtWidgets.QMessageBox.Yes:
             with QtCore.QSignalBlocker(self._capture_action):
@@ -5872,6 +5882,13 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         settings.sync()
         for window in (self, self.overlay, self.console, self.update_banner):
             exclude_hwnd_from_capture(int(window.winId()))
+        for attr in ("_settings_dialog", "_feedback_dialog"):
+            dlg = getattr(self, attr, None)
+            if isinstance(dlg, QtWidgets.QWidget):
+                try:
+                    exclude_hwnd_from_capture(int(dlg.winId()))
+                except RuntimeError:
+                    pass
 
     def _setup_tray(self):
         self.tray = QtWidgets.QSystemTrayIcon(self._icon_standby, self)
@@ -5901,9 +5918,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._capture_action.toggled.connect(self._toggle_capture_ui)
             tmenu.addAction(self._capture_action)
         self._tray_settings_act = tmenu.addAction(tr("tray.settings"))
-        self._tray_settings_act.triggered.connect(self._show_settings)
+        self._tray_settings_act.triggered.connect(lambda _=False: QtCore.QTimer.singleShot(0, self._show_settings))
         self._tray_feedback_act = tmenu.addAction(tr("tray.feedback"))
-        self._tray_feedback_act.triggered.connect(self._show_feedback)
+        self._tray_feedback_act.triggered.connect(lambda _=False: QtCore.QTimer.singleShot(0, self._show_feedback))
         tmenu.addSeparator()
         self._tray_tts_act = tmenu.addAction(tr("tray.tts_off"))
         self._tray_tts_act.triggered.connect(self._toggle_voice_reply)
@@ -6019,9 +6036,38 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._show_console()
 
     def _show_settings(self):
-        dialog = SettingsDialog(on_saved=self._on_settings_saved, parent=self)
-        dialog.exec_()
-        dialog.deleteLater()
+        existing = self._settings_dialog
+        if existing is not None:
+            try:
+                existing.showNormal()
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            except RuntimeError:
+                self._settings_dialog = None
+
+        # Open as an independent non-modal top-level window (never parented to the hidden
+        # Qt.Tool/WS_EX_NOACTIVATE floating orb and never freezing the Console via exec_()).
+        dialog = SettingsDialog(on_saved=self._on_settings_saved, parent=None)
+        dialog.setWindowModality(QtCore.Qt.NonModal)
+        dialog.setAttribute(QtCore.Qt.WA_DeleteOnClose, True)
+        dialog._fit_to_screen(anchor=self._dialog_parent())
+
+        def _on_closed(*_args, dlg=dialog):
+            if self._settings_dialog is dlg:
+                self._settings_dialog = None
+            try:
+                dlg.deleteLater()
+            except RuntimeError:
+                pass
+
+        dialog.finished.connect(_on_closed)
+        dialog.destroyed.connect(lambda *_args, dlg=dialog: setattr(self, "_settings_dialog", None) if self._settings_dialog is dlg else None)
+        self._settings_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _on_settings_saved(self, vals: dict[str, str], changed: set[str]):
         if not changed:
@@ -6093,9 +6139,35 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.console.append_log("⚙️ 配置已写入 .env 并已热更新到当前客户端。")
 
     def _show_feedback(self):
-        dialog = FeedbackDialog(self.worker.feedback, self)
-        dialog.exec_()
-        dialog.deleteLater()
+        existing = self._feedback_dialog
+        if existing is not None:
+            try:
+                existing.showNormal()
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            except RuntimeError:
+                self._feedback_dialog = None
+
+        dialog = FeedbackDialog(self.worker.feedback, parent=None)
+        dialog.setWindowModality(QtCore.Qt.NonModal)
+        dialog.setAttribute(QtCore.Qt.WA_DeleteOnClose, True)
+
+        def _on_closed(*_args, dlg=dialog):
+            if self._feedback_dialog is dlg:
+                self._feedback_dialog = None
+            try:
+                dlg.deleteLater()
+            except RuntimeError:
+                pass
+
+        dialog.finished.connect(_on_closed)
+        dialog.destroyed.connect(lambda *_args, dlg=dialog: setattr(self, "_feedback_dialog", None) if self._feedback_dialog is dlg else None)
+        self._feedback_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _show_console(self):
         self.console.showNormal()
@@ -6201,11 +6273,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.console.append_log(f"[AutoUpdate] {msg}")
         if ok:
             # Release UI & file locks immediately without blocking main thread on audio/WS teardown
-            for w in (self.update_banner, self.update_bar, self.console, self.overlay, self):
-                try:
-                    w.hide()
-                except Exception:
-                    pass
+            for w in (self._settings_dialog, self._feedback_dialog, self.update_banner, self.update_bar, self.console, self.overlay, self):
+                if w is not None:
+                    try:
+                        w.hide()
+                    except Exception:
+                        pass
             try:
                 self.tray.hide()
             except Exception:
@@ -6223,6 +6296,12 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self._on_caption(msg[:22])
 
     def quit_app(self):
+        for dlg in (self._settings_dialog, self._feedback_dialog):
+            if dlg is not None:
+                try:
+                    dlg.close()
+                except Exception:
+                    pass
         try:
             self.update_banner.hide()
         except Exception:
@@ -6321,9 +6400,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         elif chosen == act_console:
             self._show_console()
         elif chosen == act_settings:
-            self._show_settings()
+            QtCore.QTimer.singleShot(0, self._show_settings)
         elif chosen == act_feedback:
-            self._show_feedback()
+            QtCore.QTimer.singleShot(0, self._show_feedback)
         elif chosen == act_tts:
             self._toggle_voice_reply()
         elif chosen == act_duplex:

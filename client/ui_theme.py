@@ -8,12 +8,19 @@ fractional px font sizes!).
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes as _wt
 import sys
+from typing import Any
 
-from PyQt5 import QtGui, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+# Keep strong references to detached background QThreads until they naturally finish so
+# closing a dialog never stalls the UI thread or triggers Qt's fatal "QThread destroyed while running".
+_DETACHED_QTHREADS: set[QtCore.QThread] = set()
 
 # Single primary sans-serif family with matched Latin + CJK glyphs on each OS (zero fallback jumps!)
 UI_FONT_FAMILY: str = (
@@ -53,6 +60,25 @@ def apply_app_font(app: QtWidgets.QApplication) -> None:
     app.setFont(font)
 
 
+def capture_ui_enabled() -> bool:
+    """Return True when the user opted into showing QwenDive windows in screenshots/recordings."""
+    try:
+        return bool(QtCore.QSettings("QwenDive", "Desktop").value("capture/showUi", False, type=bool))
+    except Exception:
+        return False
+
+
+def apply_capture_exclusion(hwnd: int) -> None:
+    """Apply Windows capture exclusion matching the user's `capture/showUi` preference."""
+    if not IS_WIN or not hwnd:
+        return
+    try:
+        affinity = 0 if capture_ui_enabled() else WDA_EXCLUDEFROMCAPTURE
+        ctypes.windll.user32.SetWindowDisplayAffinity(_wt.HWND(int(hwnd)), _wt.DWORD(affinity))
+    except Exception:
+        pass
+
+
 def apply_win11_dark_frame(hwnd: int, *, rounded: bool = True) -> None:
     """Enable seamless Win11 immersive dark caption bar & rounded corners (safe no-op elsewhere)."""
     if not IS_WIN or not hwnd:
@@ -68,3 +94,41 @@ def apply_win11_dark_frame(hwnd: int, *, rounded: bool = True) -> None:
             dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(corner), ctypes.sizeof(corner))
     except Exception:
         pass
+
+
+def detach_qthread(thread: QtCore.QThread | None, *signals: Any) -> None:
+    """Detach an in-flight QThread from a closing dialog without blocking or aborting Qt."""
+    if thread is None:
+        return
+    for sig in signals:
+        try:
+            sig.disconnect()
+        except Exception:
+            pass
+    try:
+        if not thread.isRunning():
+            return
+    except RuntimeError:
+        return
+    try:
+        thread.setParent(None)
+    except Exception:
+        pass
+    _DETACHED_QTHREADS.add(thread)
+
+    def _reap(t: QtCore.QThread = thread) -> None:
+        _DETACHED_QTHREADS.discard(t)
+        try:
+            t.deleteLater()
+        except RuntimeError:
+            pass
+
+    try:
+        thread.finished.connect(_reap)
+    except Exception:
+        _DETACHED_QTHREADS.discard(thread)
+    try:
+        if not thread.isRunning():
+            _reap()
+    except RuntimeError:
+        _DETACHED_QTHREADS.discard(thread)

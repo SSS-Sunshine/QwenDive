@@ -24,7 +24,16 @@ if __package__:
     )
     from .settings_ui import SettingsDialog
     from .i18n import subscribe_lang, toggle_lang, tr, unsubscribe_lang
-    from .ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY
+    from .ui_theme import (
+        FONT_BODY,
+        FONT_CAPTION,
+        FONT_TITLE,
+        FONT_UI,
+        UI_FONT_FAMILY,
+        apply_capture_exclusion,
+        apply_win11_dark_frame,
+        detach_qthread,
+    )
 else:
     from env_config import (
         DEFAULT_ENV_PATH,
@@ -36,7 +45,16 @@ else:
     )
     from settings_ui import SettingsDialog
     from i18n import subscribe_lang, toggle_lang, tr, unsubscribe_lang
-    from ui_theme import FONT_BODY, FONT_CAPTION, FONT_TITLE, FONT_UI, UI_FONT_FAMILY
+    from ui_theme import (
+        FONT_BODY,
+        FONT_CAPTION,
+        FONT_TITLE,
+        FONT_UI,
+        UI_FONT_FAMILY,
+        apply_capture_exclusion,
+        apply_win11_dark_frame,
+        detach_qthread,
+    )
 
 _FONT_FAMILY = UI_FONT_FAMILY
 
@@ -145,6 +163,7 @@ class BetaInviteDialog(QtWidgets.QDialog):
         self.verify_payload: dict[str, Any] = {}
         self._health_thread: _HealthCheckThread | None = None
         self._verify_thread: _VerifyThread | None = None
+        self._cleaned_up: bool = False
 
         self.setWindowTitle(tr("onboard.win_title"))
         _logo = Path(__file__).resolve().parent.parent / "assets" / "qwendive_logo.png"
@@ -175,23 +194,34 @@ class BetaInviteDialog(QtWidgets.QDialog):
         if sys.platform == "win32":
             try:
                 hwnd = int(self.winId())
-                ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)
-                dwm = ctypes.windll.dwmapi
-                v_dark = ctypes.c_int(1)
-                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(v_dark), ctypes.sizeof(v_dark))
-                v_cap = ctypes.c_int(0x00181818)
-                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(v_cap), ctypes.sizeof(v_cap))
+                apply_capture_exclusion(hwnd)
+                apply_win11_dark_frame(hwnd, rounded=False)
             except Exception:
                 pass
 
-    def closeEvent(self, event) -> None:
+    def _cleanup_runtime_resources(self) -> None:
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
         unsubscribe_lang(self._on_lang_changed)
-        for th in (self._health_thread, self._verify_thread):
-            if th is not None and th.isRunning():
-                th.wait(600)
+        if self._health_thread is not None:
+            detach_qthread(self._health_thread, self._health_thread.done)
+            self._health_thread = None
+        if self._verify_thread is not None:
+            detach_qthread(self._verify_thread, self._verify_thread.done)
+            self._verify_thread = None
+
+    def done(self, result: int) -> None:
+        self._cleanup_runtime_resources()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_runtime_resources()
         super().closeEvent(event)
 
     def _on_lang_changed(self, _lang: str) -> None:
+        if self._cleaned_up:
+            return
         self.apply_language()
 
     def apply_language(self) -> None:
@@ -287,6 +317,8 @@ class BetaInviteDialog(QtWidgets.QDialog):
         self._health_thread.start()
 
     def _on_health_done(self, status: Any) -> None:
+        if self._cleaned_up:
+            return
         if getattr(status, "ok", False):
             self.srv_badge.setText(f"🟢 {status.title} · {status.detail}")
             self.srv_badge.setStyleSheet("font-size: 12px; color: #34D399; font-weight: 600;")
@@ -322,6 +354,8 @@ class BetaInviteDialog(QtWidgets.QDialog):
         self._verify_thread.start()
 
     def _on_verify_done(self, code: str, res: dict[str, Any]) -> None:
+        if self._cleaned_up:
+            return
         self.btn_start.setEnabled(True)
         if not res.get("ok"):
             self.status_lbl.setStyleSheet(f"font-size: {FONT_UI}px; color: #FCA5A5; font-weight: 600;")

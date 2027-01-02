@@ -6,16 +6,16 @@ import sqlite3
 import sys
 import time
 
-from PyQt5 import QtWidgets as Qt
+from PyQt5 import QtCore, QtWidgets as Qt
 
 if __package__:
     from .feedback import FeedbackStore, KEEP_DAYS, MAX_EVENTS, REASONS
     from .settings_ui import install_no_wheel_selection_guard
-    from .ui_theme import FONT_UI, UI_FONT_FAMILY
+    from .ui_theme import FONT_UI, UI_FONT_FAMILY, apply_capture_exclusion, apply_win11_dark_frame
 else:
     from feedback import FeedbackStore, KEEP_DAYS, MAX_EVENTS, REASONS
     from settings_ui import install_no_wheel_selection_guard
-    from ui_theme import FONT_UI, UI_FONT_FAMILY
+    from ui_theme import FONT_UI, UI_FONT_FAMILY, apply_capture_exclusion, apply_win11_dark_frame
 
 
 class FeedbackDialog(Qt.QDialog):
@@ -23,6 +23,13 @@ class FeedbackDialog(Qt.QDialog):
         super().__init__(parent)
         self.store = store
         self.setWindowTitle("QwenDive · 本机反馈记录")
+        flags = (
+            self.windowFlags()
+            | QtCore.Qt.WindowMinimizeButtonHint
+            | QtCore.Qt.WindowMaximizeButtonHint
+            | QtCore.Qt.WindowCloseButtonHint
+        ) & ~QtCore.Qt.WindowContextHelpButtonHint
+        self.setWindowFlags(flags)
         self.resize(770, 620)
         self.setStyleSheet(
             f"QDialog, QWidget {{ font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; }}"
@@ -88,15 +95,11 @@ class FeedbackDialog(Qt.QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         if sys.platform == "win32":
-            # Match the overlay's capture exclusion where the OS supports it.
-            hwnd = int(self.winId())
-            ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)
+            # Match QwenDive's capture visibility setting & dark chrome cleanly.
             try:
-                dwm = ctypes.windll.dwmapi
-                v_dark = ctypes.c_int(1)
-                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(v_dark), ctypes.sizeof(v_dark))
-                v_cap = ctypes.c_int(0x00181818)
-                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(v_cap), ctypes.sizeof(v_cap))
+                hwnd = int(self.winId())
+                apply_capture_exclusion(hwnd)
+                apply_win11_dark_frame(hwnd, rounded=False)
             except Exception:
                 pass
 
