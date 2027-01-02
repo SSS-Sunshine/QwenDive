@@ -5,6 +5,7 @@ two intent hints and last batch are temporal clues, not proof of task identity.
 """
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import threading
@@ -178,6 +179,8 @@ class FeedbackStore:
         self.reset_context()
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
+            os.chmod(self.path, 0o600)
             with closing(self._connect()) as db, db:
                 db.execute("CREATE TABLE IF NOT EXISTS events "
                            "(ts REAL, reason TEXT, previous TEXT, task TEXT, action TEXT, result TEXT)")

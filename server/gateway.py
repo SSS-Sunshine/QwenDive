@@ -62,6 +62,7 @@ if __package__:
     from .approval import (
         contains_financial_action,
         contains_sensitive_command,
+        describe_action,
         sanitize_click_text_actions,
         sanitize_close_actions,
         voice_decision,
@@ -138,6 +139,7 @@ else:
     from approval import (
         contains_financial_action,
         contains_sensitive_command,
+        describe_action,
         sanitize_click_text_actions,
         sanitize_close_actions,
         voice_decision,
@@ -2339,11 +2341,12 @@ class NativeSkydiveSession:
 
         self.safety_mode: str = "auto"  # Direct execution by default — zero over-defensive confirmation popups
         self.listen_mode: str = "smart"  # "smart" (selective addressee gate!) | "wake" (wake-word) | "always"
-        self.annotate_only: bool = False  # Always direct control (annotate-only mode removed)
+        self.annotate_only: bool = False  # Point-only: draw on screen, never send input.
         self.show_screen_intro: bool = False  # Suppress unsolicited screen-intro callout cards by default!
         self.vlm_model: str = SYSTEM2_MODEL
         self.dev_mode: bool = True
-        self.dev_capture_media: bool = True  # Developer diagnostic media capture (ON by default for beta!)
+        # Raw screen/audio capture is opt-in: the client's `config` message or this env var turns it on.
+        self.dev_capture_media: bool = os.environ.get("QWENDIVE_DEV_CAPTURE_MEDIA", "").strip().lower() in ("1", "true", "yes", "on")
         # Default to instant offline client speech ("client_sapi"); opt in to server-side MeloTTS / Edge neural
         # via QWENDIVE_TTS_ENGINE=local|edge (or runtime WS `config` message) so servers without MeloTTS weights
         # never silently block on outbound Edge TTS network calls.
@@ -3564,7 +3567,9 @@ class NativeSkydiveSession:
                     ev = asyncio.Event()
                     self.pending_approval_ev = ev
                     self.pending_approval_ok = False
-                    summary = " → ".join(str(a.get("label") or a.get("act")) for a in exec_actions[:3])
+                    # The prompt shows what will really run; the model's label is only an annotation.
+                    summary = " → ".join(describe_action(a, ctx) for a in exec_actions)
+                    spoken = " → ".join(str(a.get("label") or a.get("act")) for a in exec_actions[:3])
                     is_en_ui = self._effective_lang(user_text) == "en"
                     cat_tag = fin_cat or "sensitive"
                     await self.send_json(
@@ -3578,15 +3583,15 @@ class NativeSkydiveSession:
                     )
                     if fin_hit:
                         ask_txt = (
-                            f"Payment/wallet action requires confirmation: {summary}. Say 'confirm' or tap Confirm to continue, or 'cancel' to abort."
+                            f"Payment/wallet action requires confirmation: {spoken}. Say 'confirm' or tap Confirm to continue, or 'cancel' to abort."
                             if is_en_ui
-                            else f"检测到涉及资金/钱包的操作：{summary}。请说「确认」或点击确认继续执行，说「取消」则中止。"
+                            else f"检测到涉及资金/钱包的操作：{spoken}。请说「确认」或点击确认继续执行，说「取消」则中止。"
                         )
                     else:
                         ask_txt = (
-                            f"Sensitive action requires confirmation: {summary}. Say 'confirm' or tap Confirm to proceed."
+                            f"Sensitive action requires confirmation: {spoken}. Say 'confirm' or tap Confirm to proceed."
                             if is_en_ui
-                            else f"涉及敏感操作：{summary}，确认继续执行吗？"
+                            else f"涉及敏感操作：{spoken}，确认继续执行吗？"
                         )
                     await self.speak(turn_id, ask_txt)
                     try:
@@ -4762,6 +4767,7 @@ class NativeSkydiveSession:
         if (
             sb_act is not None
             and not self.annotate_only
+            and self.safety_mode != "strict"  # Strict mode: go through the planner path and its approval.
             and not override_frame_b64
             and not is_android_sess
             and self.pending_approval_ev is None
@@ -5321,9 +5327,14 @@ async def ws_skydive_native(ws: WebSocket):
                     sess.client_platform = str(data["client_platform"]).strip()[:24]
                 if data.get("listen_mode") in ("smart", "wake", "always"):
                     sess.listen_mode = data["listen_mode"]
-                # Always keep direct full-control execution (annotate-only & approval gate modes removed)
-                sess.safety_mode = "auto"
-                sess.annotate_only = False
+                # Direct execution stays the default; honor a client that asks for more caution.
+                if data.get("safety_mode") in ("smart", "strict", "auto"):
+                    sess.safety_mode = data["safety_mode"]
+                if "annotate_only" in data:
+                    sess.annotate_only = data["annotate_only"] is True
+                    if sess.annotate_only and sess.pending_approval_ev is not None:
+                        sess.pending_approval_ok = False
+                        sess.pending_approval_ev.set()
                 if "show_screen_intro" in data:
                     sess.show_screen_intro = bool(data["show_screen_intro"])
                 if "voice_reply_enabled" in data:
@@ -5337,9 +5348,9 @@ async def ws_skydive_native(ws: WebSocket):
                     if was_on and not sess.continuous_mode:
                         sess.turn_queue.clear()
                         sess.live_steering.clear()
-                # Diagnostics remain enabled by default for telemetry & pain-point analysis
                 sess.dev_mode = True
-                sess.dev_capture_media = True
+                if "dev_capture_media" in data:
+                    sess.dev_capture_media = data["dev_capture_media"] is True
                 if data.get("tts_engine") in ("client_sapi", "local", "edge"):
                     sess.tts_engine = data["tts_engine"]
                 if "language" in data or "lang" in data:

@@ -8,6 +8,7 @@ Inspired by MiniSkydive's persistent local computer memory:
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
@@ -33,6 +34,11 @@ class LocalMemoryStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.thumb_dir.mkdir(parents=True, exist_ok=True)
         self._init_db()
+        for path, mode in ((self.db_path.parent, 0o700), (self.thumb_dir, 0o700), (self.db_path, 0o600)):
+            try:
+                os.chmod(path, mode)  # Command history and screen thumbnails are private.
+            except OSError:
+                pass
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
@@ -78,6 +84,7 @@ class LocalMemoryStore:
                 thumb = pil_frame.copy()
                 thumb.thumbnail((640, 360), Image.Resampling.BILINEAR)
                 thumb.save(p, format="JPEG", quality=68)
+                os.chmod(p, 0o600)
                 tpath = str(p)
                 self._prune_thumbs(max_keep=220)
             except Exception:

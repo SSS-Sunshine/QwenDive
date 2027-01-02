@@ -5,6 +5,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def dev_capture_media_enabled(value: str | None = None) -> bool:
+    """Raw screen/microphone diagnostic capture is opt-in: only an explicit yes enables it."""
+    if value is None:
+        value = os.environ.get("QWENDIVE_DEV_CAPTURE_MEDIA", "")
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
 def _dir_is_writable(directory: Path) -> bool:
     try:
         return directory.is_dir() and os.access(str(directory), os.W_OK)

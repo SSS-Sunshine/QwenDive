@@ -80,11 +80,18 @@ for _i, _arg in enumerate(sys.argv[1:], 1):
 _CLIENT_LOG_PATH = Path.home() / ".qwendive" / "client.log"
 
 
+def _private_opener(path: str, flags: int) -> int:
+    fd = os.open(path, flags, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
+    return fd
+
+
 def _append_client_log(line: str) -> None:
     try:
         _CLIENT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        with open(_CLIENT_LOG_PATH, "a", encoding="utf-8") as fh:
+        with open(_CLIENT_LOG_PATH, "a", encoding="utf-8", opener=_private_opener) as fh:
             fh.write(f"[{ts}] {line}\n")
     except Exception:
         pass
@@ -93,7 +100,7 @@ def _append_client_log(line: str) -> None:
 if sys.stdout is None or sys.stderr is None:
     try:
         _CLIENT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _log_f = open(_CLIENT_LOG_PATH, "a", encoding="utf-8", buffering=1)
+        _log_f = open(_CLIENT_LOG_PATH, "a", encoding="utf-8", buffering=1, opener=_private_opener)
         if sys.stdout is None:
             sys.stdout = _log_f
         if sys.stderr is None:
@@ -123,6 +130,7 @@ from local_shortcuts import installed_apps, launch_known_app, launch_local_app, 
 from feedback import FeedbackStore, feedback_signal, command_after_feedback
 from feedback_ui import FeedbackDialog
 from env_config import GATEWAY_ONLY_KEYS, needs_invite_onboarding, save_env_file
+from config import dev_capture_media_enabled
 if __package__:
     from .beta_onboarding import BetaInviteDialog
     from .settings_ui import SettingsDialog
@@ -2894,7 +2902,7 @@ class QwenDiveWorker(QtCore.QObject):
         )
         self.available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
         self.dev_mode = True
-        self.dev_capture_media = True
+        self.dev_capture_media = dev_capture_media_enabled()
         self._stop_all = False
         self.drafting = False  # The user is typing in the Mac console.
         self.local_ssl: ssl.SSLContext | None = None
@@ -4999,7 +5007,10 @@ class QwenDiveConsole(QtWidgets.QWidget):
 
         if IS_MAC:
             self.text_only = QtWidgets.QCheckBox(tr("console.mac_text_only"))
-            side_lay.addWidget(self.text_only)
+            self.guide = QtWidgets.QCheckBox(tr("console.mac_guide"))
+            self.strict = QtWidgets.QCheckBox(tr("console.mac_strict"))
+            for option in (self.text_only, self.guide, self.strict):
+                side_lay.addWidget(option)
 
         side_lay.addStretch(1)
 
@@ -5228,10 +5239,19 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._comp_meta.setText(f"{self._lanes_active}/{self._lanes_max}")
 
     def set_safety_ui(self, mode: str) -> None:
-        self._safety_mode = "auto"
+        self._safety_mode = mode
+        self._check_quietly("strict", mode == "strict")
 
     def set_annotate_ui(self, annotate_only: bool) -> None:
-        self._annotate_only = False
+        self._annotate_only = bool(annotate_only)
+        self._check_quietly("guide", self._annotate_only)
+
+    def _check_quietly(self, name: str, on: bool) -> None:
+        box = getattr(self, name, None)  # These checkboxes exist on macOS only.
+        if box is not None:
+            old = box.blockSignals(True)
+            box.setChecked(on)
+            box.blockSignals(old)
 
     def set_live_caption(self, text: str) -> None:
         clean = (text or "").strip()
@@ -5284,6 +5304,8 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self.set_mic_muted_ui(self._mic_muted_ui)
         if IS_MAC:
             self.text_only.setText(tr("console.mac_text_only"))
+            self.guide.setText(tr("console.mac_guide"))
+            self.strict.setText(tr("console.mac_strict"))
 
     def set_voice_reply_ui(self, enabled: bool) -> None:
         self._voice_reply_on = bool(enabled)
@@ -5546,7 +5568,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.approval_bar_lbl.setStyleSheet(
             f"color: #FDE68A; font-family: '{UI_FONT_FAMILY}'; font-size: {FONT_UI}px; font-weight: 600; border: none; background: transparent;"
         )
-        self.approval_bar_lbl.setMaximumWidth(210)
+        self.approval_bar_lbl.setTextFormat(QtCore.Qt.PlainText)  # Model text must not be parsed as markup.
+        self.approval_bar_lbl.setWordWrap(True)
+        self.approval_bar_lbl.setMinimumWidth(300)
+        self.approval_bar_lbl.setMaximumWidth(420)
         self.btn_approve_ok = QtWidgets.QPushButton(tr("approval.btn_ok"))
         self.btn_approve_ok.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_approve_ok.setStyleSheet(
@@ -5624,6 +5649,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.console.command_box.textChanged.connect(lambda text: setattr(worker, "drafting", bool(text)))
             # Accessibility clients toggle a checkbox without "clicked". Follow the visible state instead.
             self.console.text_only.toggled.connect(self.set_mic_muted)
+            self.console.guide.toggled.connect(lambda on: on != worker.annotate_only and self._toggle_annotate())
+            self.console.strict.toggled.connect(
+                lambda on: on != (worker.safety_mode == "strict") and self._toggle_safety())
 
     def set_mic_muted(self, muted: bool) -> None:
         m = bool(muted)
@@ -5745,7 +5773,9 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.worker.safety_mode = "auto"
 
     def _toggle_safety(self) -> None:
-        self.worker.safety_mode = "auto"
+        self.worker.safety_mode = "auto" if self.worker.safety_mode == "strict" else "strict"
+        self.worker.enqueue({"type": "config", "safety_mode": self.worker.safety_mode})
+        self.console.set_safety_ui(self.worker.safety_mode)
 
     def _refresh_sub_info(self):
         vp_str = self.worker.edge_asr.voiceprint.status_label
@@ -5999,7 +6029,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
                 pass
         if changed & {"QWENDIVE_DEV_MODE", "QWENDIVE_DEV_CAPTURE_MEDIA", "QWENDIVE_SHOW_SCREEN_INTRO"}:
             self.worker.dev_mode = True
-            self.worker.dev_capture_media = True
+            self.worker.dev_capture_media = dev_capture_media_enabled(vals.get("QWENDIVE_DEV_CAPTURE_MEDIA", "0"))
             self.worker.show_screen_intro = vals.get("QWENDIVE_SHOW_SCREEN_INTRO", "0") == "1"
             self._sync_dev_intro_labels()
             self.worker.enqueue(
@@ -6007,7 +6037,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
                     "type": "config",
                     "show_screen_intro": self.worker.show_screen_intro,
                     "dev_mode": True,
-                    "dev_capture_media": True,
+                    "dev_capture_media": self.worker.dev_capture_media,
                 }
             )
         if "QWENDIVE_AUTO_UPDATE" in changed:
@@ -6084,7 +6114,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
             self.pill.adjustSize()
 
     def _toggle_annotate(self):
-        self.worker.annotate_only = False
+        self.worker.trigger_stop()  # An action already waiting or running must not continue in point-only mode.
+        self.worker.annotate_only = not self.worker.annotate_only
+        self.worker.enqueue({"type": "config", "annotate_only": self.worker.annotate_only})
+        self.console.set_annotate_ui(self.worker.annotate_only)
 
     def _sync_dev_intro_labels(self):
         self._tray_intro_act.setText(tr("tray.intro_on") if self.worker.show_screen_intro else tr("tray.intro_off"))
@@ -6364,8 +6397,10 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
     def _on_approval(self, summary: str):
         # Secondary confirmation gate for financial / wallet / money / destructive actions.
         # User can either click Confirm/Cancel here OR answer by voice ("confirm"/"确认" or "cancel"/"取消").
-        short = (summary or "").strip()[:36]
-        self.approval_bar_lbl.setText(f"{tr('approval.prefix')}{short}")
+        full = (summary or "").strip()
+        shown = full if len(full) <= 700 else f"{full[:550]} … {full[-150:]}"  # Full text: tooltip and log.
+        self.approval_bar_lbl.setText(f"{tr('approval.prefix')}{shown}")
+        self.approval_bar_lbl.setToolTip(f"<qt>{html.escape(full)}</qt>")
         self.approval_bar.show()
         self.adjustSize()
         self.console.append_log(f"⚠️ {tr('approval.prefix')}{summary}")
@@ -6377,6 +6412,11 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
 
     def _decide(self, ok: bool):
         self._hide_approval()
+        if IS_MAC and ok:
+            try:
+                mac.native("dismiss")  # Give focus back to the target window before input is sent.
+            except (OSError, RuntimeError):
+                pass  # The executor's focus guard still refuses input to the wrong window.
         self.worker.enqueue({"type": "approval_decision", "approved": ok})
 
 

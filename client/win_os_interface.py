@@ -951,6 +951,23 @@ def execute_browser_op(
     return True, f"browser:{op_k}"
 
 
+# macOS "packages" are directories that `open` launches or installs instead of showing.
+_MAC_PACKAGE_SUFFIXES = (
+    ".app", ".appex", ".bundle", ".framework", ".kext", ".plugin", ".pkg", ".mpkg", ".prefpane", ".action",
+    ".workflow", ".service", ".qlgenerator", ".saver", ".wdgt", ".xpc", ".scptd",
+)
+
+
+def _is_plain_folder(path: str) -> bool:
+    real = os.path.realpath(path)
+    return (os.path.isdir(real) and not real.lower().endswith(_MAC_PACKAGE_SUFFIXES)
+            and not os.path.isfile(os.path.join(real, "Contents", "Info.plist")))
+
+
+def _reveal_in_finder(path: str) -> None:
+    subprocess.run(["/usr/bin/open", "-R", path], check=True, timeout=4, capture_output=True)
+
+
 def execute_system_op(
     op: str,
     *,
@@ -984,6 +1001,14 @@ def execute_system_op(
         expanded = resolve_artifact_path(raw_path)
         if not os.path.exists(expanded):
             return False, f"路径不存在: {expanded}", ""
+        # On macOS `open <path>` runs .command scripts and launches apps, so anything but a folder is only shown.
+        if sys.platform == "darwin" and not _is_plain_folder(expanded):
+            reveal = getattr(os, "revealfile", None) or _reveal_in_finder  # mac_desktop's version tracks focus.
+            try:
+                reveal(os.path.abspath(expanded))
+            except (OSError, subprocess.SubprocessError) as exc:
+                return False, f"无法在访达中显示: {exc}", ""
+            return True, f"system:explorer_reveal({expanded[:48]})", f"已在访达中显示（未打开或运行）: {expanded}"
         if starter is None:
             return False, "当前平台不支持打开资源管理器", ""
         starter(expanded)

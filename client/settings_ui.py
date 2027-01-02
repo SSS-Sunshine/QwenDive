@@ -1011,7 +1011,9 @@ class SettingsDialog(QtWidgets.QDialog):
             "QWENDIVE_WHISPER_MODEL": self.cb_whisper_model.currentText().strip(),
             "QWENDIVE_COALESCE_MS": str(self.sp_coalesce_ms.value()),
             "QWENDIVE_DEV_MODE": "1",
-            "QWENDIVE_DEV_CAPTURE_MEDIA": "1",
+            # No UI switch: keep a value set by hand; saving settings must not turn raw capture on.
+            "QWENDIVE_DEV_CAPTURE_MEDIA": load_effective_settings(self.env_path, include_process_env=True).get(
+                "QWENDIVE_DEV_CAPTURE_MEDIA", "0"),
             "QWENDIVE_SHOW_SCREEN_INTRO": "1" if self.chk_show_intro.isChecked() else "0",
             "QWENDIVE_AUTO_UPDATE": "1" if self.chk_auto_update.isChecked() else "0",
             "QWENDIVE_LANG": get_lang(self.env_path),
