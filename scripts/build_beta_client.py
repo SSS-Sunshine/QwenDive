@@ -782,7 +782,7 @@ def _write_launchers_and_config(
         "QWENDIVE_ASR_BACKEND=sherpa\n"
         "QWENDIVE_VAD_BACKEND=silero\n"
         "QWENDIVE_DEV_MODE=1\n"
-        "QWENDIVE_DEV_CAPTURE_MEDIA=1\n"
+        "QWENDIVE_DEV_CAPTURE_MEDIA=0\n"
         "QWENDIVE_SHOW_SCREEN_INTRO=0\n"
         "QWENDIVE_AUTO_UPDATE=1\n"
         "QWENDIVE_LANG=en\n"

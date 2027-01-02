@@ -1,4 +1,5 @@
 """Approval rules shared by fast and multi-step gateway plans."""
+import json
 import re
 
 from client.stop_intent import is_stop_intent
@@ -190,6 +191,38 @@ def contains_financial_action(
                 if ks in _FINANCIAL_SUBMIT_HOTKEYS:
                     return True, "financial"
     return False, ""
+
+
+def _quoted(value: object, limit: int = 400) -> str:
+    text = str(value)
+    if len(text) > limit:  # Keep the tail too: the dangerous part of a long command is often at the end.
+        text = f"{text[:limit - 100]} …[{len(text) - limit} more chars]… {text[-100:]}"
+    return json.dumps(text, ensure_ascii=False)  # Newlines and control characters stay visible.
+
+
+def describe_action(action: dict, win_ctx: dict | None = None) -> str:
+    """One action as the user should see it before approving: verb, target or payload, then the model's label."""
+    act = str(action.get("act", "")).strip().lower()
+    op = str(action.get("op") or "").strip()
+    parts = [f"[{act} {op}]" if op else f"[{act}]"]
+    keys = action.get("keys") or ([action["key"]] if action.get("key") else [])
+    if keys:
+        parts.append("+".join(map(str, keys)))
+    for field in ("app", "title", "value", "cmd", "url", "query", "text"):
+        if action.get(field) not in (None, ""):
+            parts.append(_quoted(action[field]))
+    if action.get("target_id") is not None:  # The observed control name, independent of the model's label.
+        name = next((c.get("n") for c in (win_ctx or {}).get("uia") or []
+                     if str(c.get("id")) == str(action["target_id"])), "")
+        if name:
+            parts.append(f"control {_quoted(name, 120)}")
+    if action.get("x") is not None and action.get("y") is not None:
+        parts.append(f"@({action['x']},{action['y']})")
+    if act == "type" and action.get("press_enter"):
+        parts.append("+Enter")
+    if action.get("label"):
+        parts.append(f"— {_quoted(action['label'], 120)}")
+    return " ".join(parts)
 
 
 def contains_sensitive_command(actions: list[dict], user_text: str = "", win_ctx: dict | None = None) -> bool:

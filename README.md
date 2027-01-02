@@ -20,7 +20,7 @@
 
 **Feedback & regression harness** Right-click the orb or tray icon and open *Local Feedback* to record failures or spoken corrections, inspect recurring issue categories, and export sanitized drafts without raw user payloads. See [docs/DESKTOP_FEEDBACK_zh.md](docs/DESKTOP_FEEDBACK_zh.md).
 
-**Privacy** The client starts asleep in the tray. When awake, it streams the screen to your gateway. Microphone audio stays on your PC. Model requests include transcripts, window and control details, speaker scores, and a summary of recent activity.
+**Privacy** The client starts asleep in the tray. When awake, it streams the screen to your gateway. Microphone audio stays on your PC unless you set `QWENDIVE_DEV_CAPTURE_MEDIA=1` to share raw diagnostics with your gateway. Model requests include transcripts, window and control details, speaker scores, and a summary of recent activity.
 
 [Callout preview](assets/callout_preview.png) · [Architecture and benchmarks (Chinese)](docs/ARCHITECTURE.md) · [Multi-lane full-duplex](docs/FULL_DUPLEX.md) · [Multi-user beta hosting & portable client (Chinese)](docs/MULTI_USER_BETA_zh.md) · [Timed & relative input](docs/INPUT.md) · [MIT license](LICENSE)
 

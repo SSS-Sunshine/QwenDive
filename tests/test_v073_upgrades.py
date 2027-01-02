@@ -137,13 +137,13 @@ class Layer6BrowserOpAndLaunchGrammarTests(unittest.TestCase):
 
 
 class SettingsUiAndAndroidWiringTests(unittest.TestCase):
-    def test_dev_toggles_removed_from_frontend_ui_and_default_enabled(self):
+    def test_dev_toggles_removed_from_frontend_ui_and_capture_is_opt_in(self):
         ui_src = (REPO_ROOT / "client" / "settings_ui.py").read_text(encoding="utf-8")
         app_src = (REPO_ROOT / "client" / "qwendive_app.py").read_text(encoding="utf-8")
         self.assertNotIn("chk_dev_mode", ui_src)
         self.assertNotIn("chk_dev_media", ui_src)
         self.assertIn('"QWENDIVE_DEV_MODE": "1"', ui_src)
-        self.assertIn('"QWENDIVE_DEV_CAPTURE_MEDIA": "1"', ui_src)
+        self.assertNotIn('"QWENDIVE_DEV_CAPTURE_MEDIA": "1"', ui_src)
         self.assertNotIn("_tray_dev_act", app_src)
         self.assertNotIn("_toggle_dev_media", app_src)
 

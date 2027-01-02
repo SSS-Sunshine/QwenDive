@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 import threading
@@ -185,6 +186,7 @@ class AdaptiveVoiceprintLock:
         try:
             self.profile_path.parent.mkdir(parents=True, exist_ok=True)
             np.save(str(self.profile_path), self._owner_emb)
+            os.chmod(self.profile_path, 0o600)
         except Exception:
             pass
 

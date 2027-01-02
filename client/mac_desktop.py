@@ -133,7 +133,19 @@ def startfile(target: str) -> None:
     _expect()
 
 
+def reveal_in_finder(path: str) -> None:
+    """Select `path` in Finder without opening it."""
+    if check := getattr(_state, "check", None):
+        check()
+    try:
+        subprocess.run(["/usr/bin/open", "-R", path], check=True, timeout=4, capture_output=True)
+    except subprocess.SubprocessError as exc:
+        raise OSError(f"无法显示 {path}") from exc
+    _expect()
+
+
 os.startfile = startfile  # Shared code opens apps, settings and folders through this name.
+os.revealfile = reveal_in_finder
 
 
 @contextmanager
