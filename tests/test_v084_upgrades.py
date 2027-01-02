@@ -183,10 +183,10 @@ class AndroidHintsAndMacosWorkflowTests(unittest.TestCase):
 
     def test_macos_workflow_has_arm64_fallback_and_version_aligned(self) -> None:
         wf = (REPO_ROOT / ".github" / "workflows" / "build-macos-release.yml").read_text(encoding="utf-8")
-        self.assertIn("macos-14", wf)
+        self.assertIn("macos-26", wf)
         self.assertIn("macos-15", wf)
         self.assertIn("fallback-macos-arm64", wf)
-        self.assertIn("if: ${{ failure() }}", wf)
+        self.assertIn("needs.build-macos-arm64.result != 'success'", wf)
         self.assertEqual(APP_VERSION, "0.8.4")
         self.assertEqual(gateway.app.version, "5.8.4")
 
