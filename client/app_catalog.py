@@ -193,6 +193,31 @@ def _key(name: str) -> str:
     return re.sub(r"[\s._·-]+", "", base.casefold())
 
 
+def _uwp_package_tokens(target: str) -> set[str]:
+    """Extract language-independent product tokens from UWP/Store `shell:AppsFolder\\...` IDs.
+
+    Works uniformly across ALL Windows display languages (e.g. `Microsoft.WindowsCalculator_...!App`
+    -> `{"windowscalculator", "calculator"}`, `Microsoft.WindowsNotepad_...!App` -> `{"windowsnotepad", "notepad"}`)
+    without any per-language synonym table.
+    """
+    if not target or not target.startswith("shell:AppsFolder\\"):
+        return set()
+    body = target[len("shell:AppsFolder\\"):]
+    pkg_part, _, app_part = body.partition("!")
+    # Strip trailing Microsoft Store publisher hash (`_8wekyb3d8bbwe`)
+    pkg_clean = re.sub(r"_[a-z0-9]{10,16}$", "", pkg_part, flags=re.I)
+    tokens: set[str] = set()
+    for raw in (pkg_clean, app_part):
+        for seg in re.split(r"[._\-]+", raw):
+            seg_low = seg.strip().lower()
+            if len(seg_low) < 3 or seg_low in ("microsoft", "windows", "app", "desktop", "client", "uwp", "store"):
+                continue
+            tokens.add(seg_low)
+            if seg_low.startswith("windows") and len(seg_low) > 9:
+                tokens.add(seg_low[len("windows"):])
+    return tokens
+
+
 def _exe_stem_key(target: str) -> str:
     """Return normalized executable stem for local `.exe` targets (excluding generic stems like `launcher`)."""
     if not target or target.startswith(("shell:AppsFolder\\", "/")):
@@ -314,8 +339,12 @@ class AppCatalog:
         exact = {app.target.casefold(): app for app in apps if _key(app.name) == key}
         if not exact:
             # General secondary lookup: unique exact match against registered local `.exe` stem
-            # (handles localized shortcuts whose display name differs from the executable name).
-            exe_hits = {app.target.casefold(): app for app in apps if _exe_stem_key(app.target) == key}
+            # OR language-independent UWP PackageFamilyName product token (works across ALL OS locales!).
+            exe_hits = {
+                app.target.casefold(): app
+                for app in apps
+                if _exe_stem_key(app.target) == key or (len(key) >= 4 and key in _uwp_package_tokens(app.target))
+            }
             if len(exe_hits) == 1:
                 exact = exe_hits
         if not exact:
@@ -328,9 +357,13 @@ class AppCatalog:
                 if len(kind_hits) == 1:
                     exact = kind_hits
         if not exact and key in ("计算机", "计算器", "calculator", "calc"):
-            # General OS calculator synonym normalization across Windows/macOS locales
+            # General OS calculator synonym normalization across Windows/macOS locales (including UWP package token)
             calc_keys = {"计算器", "calculator", "calc"}
-            calc_hits = {app.target.casefold(): app for app in apps if _key(app.name) in calc_keys}
+            calc_hits = {
+                app.target.casefold(): app
+                for app in apps
+                if _key(app.name) in calc_keys or "calculator" in _uwp_package_tokens(app.target)
+            }
             if len(calc_hits) == 1:
                 exact = calc_hits
         if not exact and len(key) >= 4:

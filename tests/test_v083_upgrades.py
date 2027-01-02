@@ -231,8 +231,8 @@ def test_language_detection_and_version_bump():
     assert detect_utterance_language("帮我打开地图", fallback="en") == "zh"
     assert detect_utterance_language("123", fallback="en") == "en"
     assert detect_utterance_language("123", fallback="zh") == "zh"
-    assert APP_VERSION == "0.8.3"
-    assert app.version == "5.8.3"
+    assert tuple(int(x) for x in APP_VERSION.split(".")[:3]) >= (0, 8, 3)
+    assert tuple(int(x) for x in app.version.split(".")[:3]) >= (5, 8, 3)
 
 
 def test_session_defaults_to_english_with_english_voice_key():

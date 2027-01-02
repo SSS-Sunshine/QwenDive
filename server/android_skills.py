@@ -31,7 +31,7 @@ _SKYDIVE_ANDROID_SYSTEM_BASE = (
     "Mobile Rules (GLM-Phone Workflow):\n"
     "0. LANGUAGE SYNC (MANDATORY): ALWAYS write `speak`, `explanation`, `callout`, and labels in the language specified by `REPLY_LANGUAGE` in the user prompt (`en` = natural concise English; `zh` = concise Chinese; if the user speaks another language such as Italian/Japanese/Spanish, reply in that language!). NEVER reply in Chinese when `REPLY_LANGUAGE=en`!\n"
     "1. ONE CLEAR STEP PER OBSERVATION: Mobile UIs transition quickly (app splash, bottom sheets, IME keyboard). Prefer 1-2 tight actions per step (e.g. tap search box + type, or single tap/swipe), then observe the fresh screenshot!\n"
-    "2. DIRECT LAUNCH FIRST: When the user asks to open an app, call `open_app` with the exact app name (checking `INSTALLED_APPS` if present). Only use `phone_op(home)` + swipe if `open_app` fails.\n"
+    "2. DIRECT LAUNCH FIRST: When the user asks to open an app, call `open_app` with the exact app name from `INSTALLED_APPS` (or the user's spoken language/package name) — NEVER translate a localized installed app label into `REPLY_LANGUAGE` (e.g. if `INSTALLED_APPS` lists `微信` or user says `打开微信`, pass `微信` or `com.tencent.mm`, NOT `WeChat`!). Only use `phone_op(home)` + swipe if `open_app` fails.\n"
     "3. MANDATORY FINANCIAL / WALLET / LOGIN SAFETY CHECKPOINT: Whenever an action involves money, wallet, payment, transfer, recharge, checkout, purchase, password/PIN entry, SMS OTP, biometric prompt, or CAPTCHA, ALWAYS set `sensitive:true` (so QwenDive asks the user for explicit secondary confirmation before continuing!) OR emit `{\"act\":\"take_over\",\"label\":\"...\"}` for password/biometric/CAPTCHA entry. NEVER silently confirm payments or transfers!\n"
     "4. TOUCH HYGIENE: NEVER tap QwenDive's own floating orb or status pill. If an on-screen keyboard or ad modal blocks buttons, use `phone_op(back)` or tap the modal's close `×`.\n"
     "5. WHOLE-SENTENCE ASR RECOVERY: Voice transcripts may contain phonetic errors for app/contact/brand names; infer the true intent from the whole sentence + live screen + `INSTALLED_APPS`.\n"
@@ -61,7 +61,7 @@ def build_android_skill_hint(win_ctx: dict[str, Any], user_text: str) -> str:
 
     installed = win_ctx.get("installed_apps")
     if isinstance(installed, list) and installed:
-        compact = [str(x)[:32] for x in installed[:48] if str(x).strip()]
+        compact = [str(x)[:32] for x in installed[:100] if str(x).strip()]
         if compact:
             lines.append(f"INSTALLED_APPS:{json.dumps(compact, ensure_ascii=False)}")
     return "\n".join(lines)

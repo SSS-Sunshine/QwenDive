@@ -672,6 +672,9 @@ def focus_open_window(query: str, *, exact: bool = False, require_primary_monito
         "browser": ("msedge", "chrome", "firefox", "brave", "opera"),
         "chrome": ("chrome", "googlechrome"),
         "谷歌浏览器": ("chrome", "googlechrome"),
+        "火狐": ("firefox", "mozillafirefox"),
+        "火狐浏览器": ("firefox", "mozillafirefox"),
+        "firefox": ("firefox", "火狐"),
         "vscode": ("code", "visual studio code"),
         "记事本": ("notepad",),
         "notepad": ("记事本", "notepad"),
@@ -1510,6 +1513,10 @@ def _execute(
                     out_err: dict[str, Any] = {"ok": False, "error": desc_w}
                     if "受系统保护" in desc_w or "高完整性级别" in desc_w:
                         out_err["uipi_blocked"] = True
+                    elif "前台为桌面" in desc_w or "未找到已打开窗口" in desc_w:
+                        out_err["recoverable"] = True
+                        out_err["miss_kind"] = "window_not_found"
+                        out_err["win_ctx"] = get_window_context(include_uia=False)
                     return out_err
                 details.append(desc_w)
             elif act == "browser_op":
@@ -3981,28 +3988,35 @@ class QwenDiveWorker(QtCore.QObject):
                                     is_spec_local = bool(msg.get("speculative"))
                                     if not is_spec_local:
                                         self.feedback.batch(actions, res)
-                                    if res.get("launch_status") in {"ambiguous", "not_found"} and not is_spec_local:
-                                        self.sig_callout.emit(500, 250, "本机应用", res["error"], False, 12000, "local-app", False, None)
                                     if not res.get("ok") and "左上角急停区" in str(res.get("error") or ""):
                                         self.sig_caption.emit("⚠️ 鼠标在左上角急停区，移开即可恢复")
                                         self.sig_log.emit(f"⚠️ {res.get('error')}")
-                                    # Persist trace to local SQLite episodic memory
-                                    try:
-                                        fg = (res.get("win_ctx") or {}).get("foreground_title", "")
-                                        im = await asyncio.to_thread(ImageGrab.grab, all_screens=False)
-                                        self.memory.record(
-                                            fg_window=fg,
-                                            user_text=request_text,
-                                            actions_summary=str(res.get("detail", "")),
-                                            mode=mtg,
-                                            pil_frame=im.convert("RGB"),
-                                        )
-                                    except Exception:
-                                        pass
+                                    # Send exec_result IMMEDIATELY before episodic disk recording so slow
+                                    # screenshot/SQLite I/O can never add step latency or trigger client_timeout!
                                     try:
                                         await sock.send(json.dumps({"type": "exec_result", "req_id": req_id, **res}, ensure_ascii=False))
                                     except Exception:
                                         pass
+                                    # Persist trace to local SQLite episodic memory asynchronously in background
+                                    async def _record_mem(
+                                        fg_w: str = (res.get("win_ctx") or {}).get("foreground_title", ""),
+                                        u_txt: str = request_text,
+                                        a_sum: str = str(res.get("detail", "")),
+                                        m_tag: str = mtg,
+                                    ) -> None:
+                                        try:
+                                            im = await asyncio.to_thread(ImageGrab.grab, all_screens=False)
+                                            await asyncio.to_thread(
+                                                self.memory.record,
+                                                fg_window=fg_w,
+                                                user_text=u_txt,
+                                                actions_summary=a_sum,
+                                                mode=m_tag,
+                                                pil_frame=im.convert("RGB"),
+                                            )
+                                        except Exception:
+                                            pass
+                                    asyncio.create_task(_record_mem())
 
                                 asyncio.create_task(_run_exec())
                             elif mtype == "cancel_batch":

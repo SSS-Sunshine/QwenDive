@@ -104,6 +104,44 @@ class ProtocolAndCatalogTest {
     }
 
     @Test
+    fun prefixTieBreakAndLocalizedContextRanking() {
+        val apps = listOf(
+            InstalledAppEntry("Copilot", "com.microsoft.copilot", "copilot", AppCatalog.phoneticEn("Copilot")),
+            InstalledAppEntry("Opera", "com.opera.browser", "opera", AppCatalog.phoneticEn("Opera")),
+            InstalledAppEntry("AlphaTool", "com.demo.alpha", "alphatool", AppCatalog.phoneticEn("AlphaTool")),
+            InstalledAppEntry("BetaTool", "com.demo.beta", "betatool", AppCatalog.phoneticEn("BetaTool")),
+            InstalledAppEntry("微信", "com.tencent.mm", "微信", ""),
+            InstalledAppEntry("小米浏览器", "com.android.browser", "小米浏览器", ""),
+            InstalledAppEntry("设置", "com.android.settings", "设置", ""),
+        )
+
+        // Prefix match ("Opera") MUST win over mid-word substring ("Copilot") for query "OP"
+        val (opHit, _) = AppCatalog.resolveApp("OP", apps)
+        assertNotNull(opHit)
+        assertEquals("Opera", opHit?.label)
+
+        // Package-segment fallback matches localized app when VLM passes package token
+        val (browserHit, _) = AppCatalog.resolveApp("browser", listOf(
+            InstalledAppEntry("浏览器", "com.android.browser", "浏览器", ""),
+            InstalledAppEntry("微信", "com.tencent.mm", "微信", ""),
+        ))
+        assertNotNull(browserHit)
+        assertEquals("com.android.browser", browserHit?.packageName)
+
+        // Localized apps are never starved behind alphabetical ASCII names in context hints
+        val manyAscii = (1..70).map { idx ->
+            InstalledAppEntry("AppA${"%02d".format(idx)}", "com.demo.a$idx", "appa${"%02d".format(idx)}", "")
+        } + apps
+        val rankedDefault = AppCatalog.rankAppsForContext(manyAscii, queryHint = "", limit = 40)
+        assertTrue("Localized apps must appear in top context hints", rankedDefault.contains("微信"))
+        assertTrue("Localized apps must appear in top context hints", rankedDefault.contains("小米浏览器"))
+
+        // Query-aware ranking puts directly relevant localized apps at the very top
+        val rankedBrowser = AppCatalog.rankAppsForContext(manyAscii, queryHint = "打开我的小米浏览器", limit = 20)
+        assertEquals("小米浏览器", rankedBrowser.firstOrNull())
+    }
+
+    @Test
     fun stopPhrasesPreemptImmediately() {
         assertTrue(VoiceController.isStopPhrase("停一下。"))
         assertTrue(VoiceController.isStopPhrase("stop"))

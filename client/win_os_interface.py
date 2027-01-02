@@ -852,12 +852,16 @@ def execute_window_op(
             return True, f"window:close(窗口已关，但进程 {tgt_proc} 仍在后台驻留，可能最小化到托盘；如需彻底退出请用 window_op op=quit)"
         return True, "window:close"
 
-    if op_k in ("maximize", "minimize", "restore") and user32 is not None:
+    if op_k in ("maximize", "minimize", "restore", "snap_left", "snap_right") and user32 is not None:
         hwnd = user32.GetForegroundWindow()
         if hwnd:
-            cmd_map = {"maximize": 3, "minimize": 6, "restore": 9}  # SW_MAXIMIZE / SW_MINIMIZE / SW_RESTORE
-            user32.ShowWindow(hwnd, cmd_map[op_k])
-            return True, f"window:{op_k}"
+            blocked, why = is_desktop_or_shell_hwnd(hwnd, user32)
+            if blocked:
+                return False, f"当前前台为桌面({why})而非应用窗口，请先指定 app 参数（如 window_op(op='{op_k}', app='目标应用')）或先切换到目标窗口"
+            if op_k in ("maximize", "minimize", "restore"):
+                cmd_map = {"maximize": 3, "minimize": 6, "restore": 9}  # SW_MAXIMIZE / SW_MINIMIZE / SW_RESTORE
+                user32.ShowWindow(hwnd, cmd_map[op_k])
+                return True, f"window:{op_k}"
 
     hk_map = {
         "maximize": ["win", "up"],

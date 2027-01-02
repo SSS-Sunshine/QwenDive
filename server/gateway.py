@@ -218,7 +218,7 @@ CONTINUOUS_MAX_STEPS = max(0, int(os.environ.get("QWENDIVE_CONTINUOUS_MAX_STEPS"
 NO_PROGRESS_EXPLORE_LIMIT = max(8, int(os.environ.get("QWENDIVE_NO_PROGRESS_LIMIT", "14")))
 TURN_QUEUE_TTL_S = float(os.environ.get("QWENDIVE_TURN_QUEUE_TTL_S", "14.0"))
 
-app = FastAPI(title="QwenDive-Gateway", version="5.8.3")
+app = FastAPI(title="QwenDive-Gateway", version="5.8.4")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
@@ -1125,7 +1125,8 @@ def _is_lazy_meta_text(text: str) -> bool:
 
 _META_MONOLOGUE_RE = re.compile(
     r"^(?:用户(?:询问|请求|想|希望|要求|确认|抱怨|表示|说|在)|当前无活跃的主控|"
-    r"the\s+user\s+(?:is\s+asking|asks|wants|requests|confirms))|"
+    r"the\s+user(?:'s\s+(?:utterance|request|message|command|question|input)|"
+    r"\s+(?:is\s+asking|asks|wants|requests|confirms|is\s+speaking)))|"
     r"(?:直接(?:确认|回答|回复|给予肯定)即可|需引导用户|由本通道或后续指令|主控执行通道)",
     re.I,
 )
@@ -1476,10 +1477,47 @@ def detect_action_loop(
 
 _USER_HANDOFF_REPLY_RE = re.compile(
     r"请(?:提供|确认|告诉|输入|扫码|手动|先|补充|检查|重新|核对)|"
-    r"只有\d+位|无法(?:登录|发布|操作|找到|打开|完成|确认)|没有.{0,8}输入框|等待扫码|请用.{0,10}扫码|"
-    r"please\s+(?:provide|confirm|scan|enter|complete)",
+    r"只有\d+位|无法(?:继续)?(?:登录|发布|操作|找到|打开|完成|确认)|没有.{0,8}输入框|"
+    r"等待扫码|请用.{0,10}扫码|未响应|无响应|建议(?:先|手动)|"
+    r"please\s+(?:provide|confirm|scan|enter|complete)|not\s+responding|"
+    r"unable\s+to|cannot\s+(?:continue|complete|proceed)",
     re.I,
 )
+_HUNG_WINDOW_TITLE_RE = re.compile(
+    r"\((?:not\s+responding|未响应|无响应|keine\s+rückmeldung|no\s+responde|ne\s+répond\s+pas|応答なし)\)",
+    re.I,
+)
+_CARRY_TRIVIAL_NOISE_RE = re.compile(
+    r"^(?:the|a|an|my|me|i|it|u|b|o|s|ss|ok|okay|yeah|yes|no|oh|uh|um|hmm|huh|good|well|so|"
+    r"我|你|他|她|它|这|那|的|了|啊|嗯|哦|呃|额|对|是|好|有|在|就|也|都|还|又|和|与)$",
+    re.I,
+)
+
+
+def _is_plausible_carry_fragment(text: str) -> bool:
+    """Only allow genuine short unfinished clauses to carry over once (blocks noise snowballing)."""
+    s = (text or "").strip()
+    cleaned = re.sub(r"[\s，。！？、,.!?;；：:~…\"'‘’“”()（）]+", "", s)
+    if not cleaned or len(cleaned) > 24:
+        return False
+    if _CARRY_TRIVIAL_NOISE_RE.fullmatch(cleaned):
+        return False
+    # Reject single non-digit character fragments (e.g. "B.", "U.", "O.", "그.", "分.")
+    if len(cleaned) == 1 and not cleaned.isdigit():
+        return False
+    # Reject mixed-script ASR ambient-noise hallucinations (e.g. CJK + Hangul/Kana + Latin simultaneously)
+    scripts = 0
+    if re.search(r"[\u4e00-\u9fff]", cleaned):
+        scripts += 1
+    if re.search(r"[A-Za-z]{2,}", cleaned):
+        scripts += 1
+    if re.search(r"[\u3040-\u30ff]", cleaned):
+        scripts += 1
+    if re.search(r"[\uac00-\ud7af]", cleaned):
+        scripts += 1
+    if scripts >= 3:
+        return False
+    return True
 _UNDO_OR_CANCEL_STEERING_RE = re.compile(
     r"不对|不要|别[点打开发搜]|不用|不是[这那]|错了|关闭|关掉|撤回|撤销|删除|返回|取消",
     re.I,
@@ -1967,7 +2005,7 @@ async def api_health():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.8.3",
+            "version": "5.8.4",
             "intent_policy": "scoped-v2",
             "api_style": api_style,
             "self_verify": SELF_VERIFY_ENABLED,
@@ -2369,6 +2407,7 @@ class NativeSkydiveSession:
         self._incomplete_carry_text: str = ""
         self._incomplete_carry_ts: float = 0.0
         self._incomplete_carry_vp: str = "owner"
+        self._incomplete_carry_hops: int = 0
         self._step1_inflight_ts: float = 0.0
         self._step1_executed: bool = True
         self._step1_text: str = ""
@@ -2694,6 +2733,7 @@ class NativeSkydiveSession:
         if is_stop_intent(ut):
             self._cancel_coalesce()
             self._incomplete_carry_text = ""
+            self._incomplete_carry_hops = 0
             await self.dispatch_utterance(
                 ut,
                 asr_ms=float(data.get("asr_ms", 0.0)),
@@ -2707,23 +2747,28 @@ class NativeSkydiveSession:
             )
             return
 
-        # Short-term incomplete-fragment carry-over: if the speaker's immediately preceding fragment
-        # (<= 4.5s ago) was ignored as syntactically incomplete, stitch it automatically so natural
-        # thinking pauses never lose the opening verb/subject!
+        # Short-term incomplete-fragment carry-over (strictly bounded to 1 hop, <=4.0s, plausible clauses only!):
+        # stitches natural thinking pauses without ever snowballing ambient noise fragments!
         cur_vp = str(data.get("voiceprint_zone", "owner"))
         if (
             self._coalesce_pending is None
             and self._incomplete_carry_text
+            and self._incomplete_carry_hops < 1
             and cur_vp == "owner"
             and self._incomplete_carry_vp == "owner"
-            and (time.perf_counter() - self._incomplete_carry_ts) <= 4.5
+            and (time.perf_counter() - self._incomplete_carry_ts) <= 4.0
             and not parse_self_control_intents(ut)
             and not is_meaningless_noise(ut)
+            and _is_plausible_carry_fragment(ut)
         ):
             ut = stitch_clauses(self._incomplete_carry_text, ut)
             self._incomplete_carry_text = ""
-        elif self._incomplete_carry_text and (time.perf_counter() - self._incomplete_carry_ts) > 4.5:
+            self._incomplete_carry_hops += 1
+        elif self._incomplete_carry_text and (time.perf_counter() - self._incomplete_carry_ts) > 4.0:
             self._incomplete_carry_text = ""
+            self._incomplete_carry_hops = 0
+        elif not self._incomplete_carry_text and self._incomplete_carry_hops > 0 and (time.perf_counter() - self._incomplete_carry_ts) > 4.0:
+            self._incomplete_carry_hops = 0
 
         prev = self._coalesce_pending
         if prev is not None:
@@ -2823,6 +2868,7 @@ class NativeSkydiveSession:
     async def trigger_barge_in(self, reason: str) -> None:
         self._cancel_coalesce()
         self._incomplete_carry_text = ""
+        self._incomplete_carry_hops = 0
         self._step1_inflight_ts = 0.0
         self._step1_executed = True
         self._step1_text = ""
@@ -2931,6 +2977,7 @@ class NativeSkydiveSession:
         prev_stagnant_fg = ""
         prev_stagnant_uia = -1
         stagnant_steps = 0
+        hung_fg_steps = 0
         if is_continuous_goal(user_text) and not is_continuous_exit(user_text):
             if not self.continuous_mode:
                 self.continuous_mode = True
@@ -3019,6 +3066,17 @@ class NativeSkydiveSession:
                     )
             elif step >= 2 and cur_frame_fp:
                 stagnant_steps = 0
+            # Hung OS window detection (e.g. "(Not Responding)" / "(未响应)"): prevent 10-step blind clicks on frozen apps
+            if _HUNG_WINDOW_TITLE_RE.search(cur_stagnant_fg):
+                hung_fg_steps += 1
+                if hung_fg_steps >= 2 and not continuous_mode and not stuck_hint:
+                    stuck_hint = (
+                        f"WINDOW_NOT_RESPONDING: 当前前台窗口「{cur_stagnant_fg[:48]}」处于操作系统未响应卡死状态！"
+                        "反复点击冻结窗口或其弹窗通常无效。若软件正在加载大文件可短暂 wait 一次；"
+                        "若已持续卡死无法恢复，请直接设 done=true 并诚实告知用户该应用当前未响应，建议等待恢复或手动重启。"
+                    )
+            else:
+                hung_fg_steps = 0
             # Visual state revisit cycle detector: catches alternating A -> B -> A -> B visual loops
             # even when individual actions/search strings vary between steps!
             if step >= 3 and cur_frame_fp and len(visited_frame_fps) >= 2:
@@ -3142,10 +3200,18 @@ class NativeSkydiveSession:
             # Layer-3 Selective Execution Gate: silently ignore non-addressed side-talk / muttering!
             if step == 1 and not actx["force_addressed"] and plan.get("addressed") is False:
                 reason = str(plan.get("reason") or "非对QwenDive说话")[:24]
-                if voiceprint_zone == "owner" and (_is_incomplete_ignore_reason(reason) or is_incomplete_clause(user_text)):
+                if (
+                    voiceprint_zone == "owner"
+                    and self._incomplete_carry_hops == 0
+                    and (_is_incomplete_ignore_reason(reason) or is_incomplete_clause(user_text))
+                    and _is_plausible_carry_fragment(user_text)
+                ):
                     self._incomplete_carry_text = user_text
                     self._incomplete_carry_ts = time.perf_counter()
                     self._incomplete_carry_vp = voiceprint_zone
+                else:
+                    self._incomplete_carry_text = ""
+                    self._incomplete_carry_hops = 0
                 self.recent_overheard.append(f"[旁白:{reason}] {user_text}")
                 self.recent_overheard = self.recent_overheard[-6:]
                 print(
@@ -3167,6 +3233,8 @@ class NativeSkydiveSession:
 
             if not confirmed:
                 confirmed = True
+                self._incomplete_carry_text = ""
+                self._incomplete_carry_hops = 0
                 self.recent_overheard.append(f"[用户指令] {user_text}")
                 self.recent_overheard = self.recent_overheard[-6:]
                 if utt_id:
@@ -4197,10 +4265,16 @@ class NativeSkydiveSession:
                         self_verify_retries += 1
                         done = False
                         speak_txt = ""
+                        repeat_launch_note = (
+                            f" 3) 注意：你此前已调用过 open_app('{last_launched_app}') 但界面仍未出现目标应用，严禁继续机械重复相同的 open_app！"
+                            "请改用系统搜索、点击桌面/任务栏图标或检查该应用是否可用，若确实无法打开请设 done=true 诚实说明。"
+                            if (last_launched_app and last_launched_step > 0 and cur_after_fg == turn_before_fg)
+                            else ""
+                        )
                         stuck_hint = (
                             f"SELF_VERIFY_FAILED: 刚才执行的动作未能在最新截图中确认生效（{v_msg}）。"
                             "请仔细对比最新截图：1) 若是确认弹窗/退出对话框仍未关闭，优先用 UIA target_id、主确认按钮精确坐标或直接按回车 Enter，切勿重复上次无效点击；"
-                            "2) 若是搜索/播放/发消息任务，确认是否只搜出结果而尚未点击目标项，或是否点偏未聚焦输入框；立即换策略执行修正！"
+                            f"2) 若是搜索/播放/发消息任务，确认是否只搜出结果而尚未点击目标项，或是否点偏未聚焦输入框；立即换策略执行修正！{repeat_launch_note}"
                         )
                         self.history.append(f"Verify Step {step}: NOT_CONFIRMED ({v_msg}) -> self-correcting (#{self_verify_retries})")
                         continue
@@ -5322,7 +5396,7 @@ async def root_info():
         {
             "status": "ok",
             "service": "QwenDive-Gateway",
-            "version": "5.8.3",
+            "version": "5.8.4",
             "vlm_model": SYSTEM2_MODEL,
             "available_models": _available_models(),
             "active_sessions": len(_native_sessions),

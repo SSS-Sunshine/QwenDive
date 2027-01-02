@@ -61,7 +61,9 @@ PURE_FILLER_EXACT = {
     "嘿", "喂", "卧槽", "我去", "好吧", "好的", "行", "行吧", "对", "对对", "对对对", "是", "是的", "不是",
     "没事", "没关系", "算了", "知道", "知道了", "明白", "了解了", "可以", "拜拜", "再见", "晚安",
     "这个", "那个", "这是", "那是",
-    "ok", "okay", "yeah", "yes", "no", "hmm", "uh", "um", "oh", "ah", "wow", "haha",
+    "ok", "okay", "yeah", "yes", "no", "hmm", "huh", "mhm", "uh", "um", "oh", "ah", "wow", "haha",
+    # Isolated ASR micro-noise articles/pronouns/single letters (never standalone commands!)
+    "the", "a", "an", "my", "me", "i", "it", "u", "b", "o", "s", "ss",
 }
 
 BYSTANDER_PATTERNS = (

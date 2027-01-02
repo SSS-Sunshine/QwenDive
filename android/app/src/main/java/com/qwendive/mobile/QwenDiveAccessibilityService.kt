@@ -222,20 +222,34 @@ class QwenDiveAccessibilityService : AccessibilityService() {
     private fun findBestAppRootNode(): AccessibilityNodeInfo? {
         val active = rootInActiveWindow
         val activePkg = active?.packageName?.toString()?.trim().orEmpty()
-        if (active != null && !isImeOrSelfPackage(activePkg)) {
-            return active
-        }
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = Long.MIN_VALUE
         try {
             val allWins = windows
             if (allWins != null) {
+                val rect = Rect()
                 for (w in allWins) {
                     if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                     val r = w.root ?: continue
                     val p = r.packageName?.toString()?.trim().orEmpty()
-                    if (!isImeOrSelfPackage(p)) return r
+                    if (isImeOrSelfPackage(p)) continue
+                    w.getBoundsInScreen(rect)
+                    val area = max(0L, rect.width().toLong()) * max(0L, rect.height().toLong())
+                    var score = area
+                    if (w.isFocused) score += 50_000_000L
+                    if (w.isActive) score += 30_000_000L
+                    if (lastFgPackage.isNotEmpty() && p == lastFgPackage) score += 80_000_000L
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestNode = r
+                    }
                 }
             }
         } catch (_: Exception) {
+        }
+        if (bestNode != null) return bestNode
+        if (active != null && !isImeOrSelfPackage(activePkg)) {
+            return active
         }
         return active
     }
@@ -243,7 +257,7 @@ class QwenDiveAccessibilityService : AccessibilityService() {
     /**
      * Build the Gateway-compatible `win_ctx` JSON including normalized [0..1000] Accessibility UI controls.
      */
-    fun buildWindowContext(includeInstalledApps: Boolean = false): JSONObject {
+    fun buildWindowContext(includeInstalledApps: Boolean = false, queryHint: String = ""): JSONObject {
         val (sw, sh) = getScreenSize()
         val uiaArray = JSONArray()
         nodeBoundsById.clear()
@@ -255,7 +269,9 @@ class QwenDiveAccessibilityService : AccessibilityService() {
 
         if (root != null) {
             val collected = ArrayList<JSONObject>()
-            collectUiNodes(root, sw, sh, collected, depth = 0)
+            val budget = intArrayOf(0)
+            val deadlineMs = System.currentTimeMillis() + 450L
+            collectUiNodes(root, sw, sh, collected, depth = 0, visitedCounter = budget, deadlineMs = deadlineMs)
             for (obj in collected) {
                 uiaArray.put(obj)
             }
@@ -285,9 +301,10 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         }
         if (includeInstalledApps) {
             val apps = AppCatalog.getInstalledApps(this)
+            val ranked = AppCatalog.rankAppsForContext(apps, queryHint = queryHint, limit = 96)
             val appArr = JSONArray()
-            for (a in apps.take(48)) {
-                appArr.put(a.label)
+            for (lbl in ranked) {
+                appArr.put(lbl)
             }
             ctx.put("installed_apps", appArr)
         }
@@ -300,12 +317,19 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         sh: Int,
         out: MutableList<JSONObject>,
         depth: Int,
+        visitedCounter: IntArray = intArrayOf(0),
+        deadlineMs: Long = Long.MAX_VALUE,
     ) {
-        if (out.size >= 60 || depth > 14 || !node.isVisibleToUser) return
+        if (out.size >= 60 || depth > 24 || visitedCounter[0] >= 650 || System.currentTimeMillis() > deadlineMs) return
+        visitedCounter[0]++
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val validBox = rect.width() >= 12 && rect.height() >= 12 &&
-            rect.right > 0 && rect.bottom > 0 && rect.left < sw && rect.top < sh
+        val onScreen = rect.right > 0 && rect.bottom > 0 && rect.left < sw && rect.top < sh
+        val validBox = rect.width() >= 12 && rect.height() >= 12 && onScreen
+
+        // Skip subtrees completely off-screen (unless root), but DO NOT abort container recursion solely
+        // because an intermediate OEM/custom wrapper reports `isVisibleToUser=false` while its children are visible!
+        if (depth > 0 && rect.width() > 0 && rect.height() > 0 && !onScreen) return
 
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
@@ -318,10 +342,10 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         }.replace('\n', ' ').take(48)
 
         val cls = node.className?.toString().orEmpty()
-        val isEditable = node.isEditable || cls.contains("EditText", ignoreCase = true)
+        val isEditable = isNodeEditable(node)
         val isInteractive = node.isClickable || isEditable || node.isCheckable || node.isLongClickable
 
-        if (validBox && (isInteractive || label.isNotEmpty())) {
+        if (validBox && node.isVisibleToUser && (isInteractive || label.isNotEmpty())) {
             val id = "u${out.size + 1}"
             val x1 = ((rect.left.toFloat() / sw) * 1000f).roundToInt().coerceIn(0, 1000)
             val y1 = ((rect.top.toFloat() / sh) * 1000f).roundToInt().coerceIn(0, 1000)
@@ -352,8 +376,9 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         }
 
         for (i in 0 until node.childCount) {
+            if (out.size >= 60 || visitedCounter[0] >= 650 || System.currentTimeMillis() > deadlineMs) break
             val child = node.getChild(i) ?: continue
-            collectUiNodes(child, sw, sh, out, depth + 1)
+            collectUiNodes(child, sw, sh, out, depth + 1, visitedCounter, deadlineMs)
         }
     }
 
@@ -455,6 +480,16 @@ class QwenDiveAccessibilityService : AccessibilityService() {
                     val hasCoords = a.has("x") && a.has("y")
                     val tapPt = if (hasCoords) resolvePoint(a, sw, sh) else null
 
+                    // Guard empty type(text="") when not clearing or pressing Enter: simply focus the field if requested
+                    if (text.isEmpty() && !clear && !pressEnter) {
+                        if (clickFirst && tapPt != null) {
+                            dispatchTap(tapPt.first, tapPt.second, 70L)
+                            delay(220L)
+                        }
+                        details.add("type(empty_focus_only)=true")
+                        continue
+                    }
+
                     // Focus-preserving check: if an editable EditText ALREADY holds input focus (e.g. Step 1
                     // clicked a fake search pill and opened a dedicated search screen with an auto-focused EditText!),
                     // only tap (x, y) when (x, y) actually hits a DIFFERENT editable field — otherwise tapping stale
@@ -471,7 +506,7 @@ class QwenDiveAccessibilityService : AccessibilityService() {
                     }
                     var ok = injectTextIntoFocusedNode(text, clear = clear, pressEnter = pressEnter, tapPt = tapPt)
                     if (!ok) {
-                        // Search activities / WebView inputs often take 250-600ms to mount their EditText after a tap
+                        // Search activities / WebView / custom chat inputs often take 250-600ms to mount their EditText after a tap
                         for (waitMs in longArrayOf(240L, 380L)) {
                             delay(waitMs)
                             ok = injectTextIntoFocusedNode(text, clear = clear, pressEnter = pressEnter, tapPt = tapPt)
@@ -517,9 +552,10 @@ class QwenDiveAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Brief post-action settle then capture fresh screenshot + UI tree for next GLM-Phone step
-        delay(280L)
-        val freshB64 = captureScreenJpegBase64()
+        // Brief post-action settle then capture fresh screenshot + UI tree within bounded timeout
+        // so slow app launches / OEM screenshot rate-limits can NEVER cause 18s Gateway client_timeout!
+        delay(240L)
+        val freshB64 = withTimeoutOrNull(4500L) { captureScreenJpegBase64() } ?: ""
         val freshCtx = buildWindowContext(includeInstalledApps = !allOk && launchHints.isNotEmpty())
 
         return JSONObject().apply {
@@ -632,7 +668,16 @@ class QwenDiveAccessibilityService : AccessibilityService() {
 
     private fun isNodeEditable(node: AccessibilityNodeInfo): Boolean {
         val cls = node.className?.toString().orEmpty()
-        return node.isEditable || cls.contains("EditText", ignoreCase = true) || cls.contains("AutoComplete", ignoreCase = true)
+        if (node.isEditable || cls.contains("EditText", ignoreCase = true) || cls.contains("AutoComplete", ignoreCase = true)) {
+            return true
+        }
+        return try {
+            node.actionList.any {
+                it.id == AccessibilityNodeInfo.ACTION_SET_TEXT || it.id == AccessibilityNodeInfo.ACTION_PASTE
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun candidateAppRoots(): List<AccessibilityNodeInfo> {
@@ -657,21 +702,64 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         return roots
     }
 
-    private fun collectEditableNodes(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>, depth: Int = 0) {
-        if (depth > 16 || out.size >= 24 || !node.isVisibleToUser) return
+    private fun collectEditableNodes(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int = 0,
+        visitedCounter: IntArray = intArrayOf(0),
+        deadlineMs: Long = Long.MAX_VALUE,
+    ) {
+        if (depth > 32 || out.size >= 32 || visitedCounter[0] >= 800 || System.currentTimeMillis() > deadlineMs) return
+        visitedCounter[0]++
         if (isNodeEditable(node)) {
-            out.add(node)
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() >= 8 && r.height() >= 8) {
+                out.add(node)
+            }
         }
         for (i in 0 until node.childCount) {
+            if (out.size >= 32 || visitedCounter[0] >= 800 || System.currentTimeMillis() > deadlineMs) break
             val c = node.getChild(i) ?: continue
-            collectEditableNodes(c, out, depth + 1)
+            collectEditableNodes(c, out, depth + 1, visitedCounter, deadlineMs)
         }
     }
 
+    private fun findDeepestNodeAtPoint(
+        node: AccessibilityNodeInfo,
+        ix: Int,
+        iy: Int,
+        depth: Int = 0,
+        visitedCounter: IntArray = intArrayOf(0),
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): AccessibilityNodeInfo? {
+        if (depth > 32 || visitedCounter[0] >= 800 || System.currentTimeMillis() > deadlineMs) return null
+        visitedCounter[0]++
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (!r.contains(ix, iy)) return null
+        var bestChild: AccessibilityNodeInfo? = null
+        for (i in 0 until node.childCount) {
+            val c = node.getChild(i) ?: continue
+            val hit = findDeepestNodeAtPoint(c, ix, iy, depth + 1, visitedCounter, deadlineMs)
+            if (hit != null) bestChild = hit
+        }
+        if (bestChild != null) return bestChild
+        return if (node.isFocusable || node.isClickable || isNodeEditable(node)) node else null
+    }
+
     private fun findCurrentlyFocusedEditable(): AccessibilityNodeInfo? {
+        try {
+            val svcFocus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (svcFocus != null) {
+                val pkg = svcFocus.packageName?.toString().orEmpty()
+                if (!isImeOrSelfPackage(pkg) && isNodeEditable(svcFocus)) return svcFocus
+            }
+        } catch (_: Exception) {
+        }
         for (r in candidateAppRoots()) {
             val f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (f != null && isNodeEditable(f) && f.isVisibleToUser) return f
+            if (f != null && isNodeEditable(f)) return f
         }
         return null
     }
@@ -680,8 +768,10 @@ class QwenDiveAccessibilityService : AccessibilityService() {
         val ix = px.roundToInt()
         val iy = py.roundToInt()
         val edits = ArrayList<AccessibilityNodeInfo>()
+        val counter = intArrayOf(0)
+        val deadline = System.currentTimeMillis() + 350L
         for (r in candidateAppRoots()) {
-            collectEditableNodes(r, edits)
+            collectEditableNodes(r, edits, visitedCounter = counter, deadlineMs = deadline)
         }
         val rBox = Rect()
         return edits.firstOrNull { n ->
@@ -691,30 +781,60 @@ class QwenDiveAccessibilityService : AccessibilityService() {
     }
 
     private fun findBestEditableNode(tapPt: Pair<Float, Float>?): AccessibilityNodeInfo? {
-        val edits = ArrayList<AccessibilityNodeInfo>()
-        for (r in candidateAppRoots()) {
-            val f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (f != null && isNodeEditable(f) && f.isVisibleToUser) return f
-            collectEditableNodes(r, edits)
+        // 1. Service-level cross-window input focus (most reliable when soft keyboard / OEM overlays are active!)
+        try {
+            val svcFocus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (svcFocus != null) {
+                val pkg = svcFocus.packageName?.toString().orEmpty()
+                if (!isImeOrSelfPackage(pkg) && isNodeEditable(svcFocus)) return svcFocus
+            }
+        } catch (_: Exception) {
         }
-        if (edits.isEmpty()) return null
+        val edits = ArrayList<AccessibilityNodeInfo>()
+        val counter = intArrayOf(0)
+        val deadline = System.currentTimeMillis() + 450L
+        val roots = candidateAppRoots()
+        for (r in roots) {
+            val f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (f != null && isNodeEditable(f)) return f
+            collectEditableNodes(r, edits, visitedCounter = counter, deadlineMs = deadline)
+        }
+        if (edits.isNotEmpty()) {
+            if (tapPt != null) {
+                val rBox = Rect()
+                val ix = tapPt.first.roundToInt()
+                val iy = tapPt.second.roundToInt()
+                edits.firstOrNull { n ->
+                    n.getBoundsInScreen(rBox)
+                    rBox.contains(ix, iy)
+                }?.let { return it }
+                return edits.minByOrNull { n ->
+                    n.getBoundsInScreen(rBox)
+                    val dx = rBox.exactCenterX() - tapPt.first
+                    val dy = rBox.exactCenterY() - tapPt.second
+                    dx * dx + dy * dy
+                }
+            }
+            return edits.firstOrNull()
+        }
+        // 2. Custom-editor fallback: accept framework-focused non-IME node OR deepest focusable/clickable node at tapPt
+        try {
+            val svcFocus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (svcFocus != null && !isImeOrSelfPackage(svcFocus.packageName?.toString().orEmpty())) {
+                return svcFocus
+            }
+        } catch (_: Exception) {
+        }
         if (tapPt != null) {
-            val rBox = Rect()
             val ix = tapPt.first.roundToInt()
             val iy = tapPt.second.roundToInt()
-            edits.firstOrNull { n ->
-                n.getBoundsInScreen(rBox)
-                rBox.contains(ix, iy)
-            }?.let { return it }
-            // Pick closest visible EditText to the tap point
-            return edits.minByOrNull { n ->
-                n.getBoundsInScreen(rBox)
-                val dx = rBox.exactCenterX() - tapPt.first
-                val dy = rBox.exactCenterY() - tapPt.second
-                dx * dx + dy * dy
+            val hitCounter = intArrayOf(0)
+            val hitDeadline = System.currentTimeMillis() + 300L
+            for (r in roots) {
+                findDeepestNodeAtPoint(r, ix, iy, visitedCounter = hitCounter, deadlineMs = hitDeadline)?.let { return it }
             }
         }
-        return edits.firstOrNull()
+        return null
     }
 
     /**

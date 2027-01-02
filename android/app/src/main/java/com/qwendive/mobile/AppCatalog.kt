@@ -173,9 +173,9 @@ object AppCatalog {
             }
         }
 
-        // 3. Substring match on normalized display label or last package segment
+        // 3. Substring match on normalized display label or package-name segments
         val subMatches = apps.filter {
-            (qNorm.length >= 2 && (it.normLabel.contains(qNorm) || qNorm.contains(it.normLabel) && it.normLabel.length >= 2)) ||
+            (qNorm.length >= 2 && (it.normLabel.contains(qNorm) || (qNorm.contains(it.normLabel) && it.normLabel.length >= 2))) ||
                 it.packageName.substringAfterLast('.').equals(qNorm, ignoreCase = true)
         }
         if (subMatches.size == 1) return Pair(subMatches[0], listOf(subMatches[0].label))
@@ -188,7 +188,25 @@ object AppCatalog {
                 }
                 if (specific.size == 1) return Pair(specific[0], listOf(specific[0].label))
             }
+            // Prefer prefix / word-start matches over mid-word substring matches (e.g. "OP" -> "Opera" beats "Copilot")
+            val prefixHits = subMatches.filter { entry ->
+                entry.normLabel.startsWith(qNorm) ||
+                    tokenizeQuery(entry.label).any { tok -> tok.startsWith(qNorm) }
+            }
+            if (prefixHits.size == 1) return Pair(prefixHits[0], listOf(prefixHits[0].label))
+            if (prefixHits.size > 1) return Pair(null, prefixHits.take(6).map { it.label })
             return Pair(null, subMatches.take(6).map { it.label })
+        }
+
+        // 3.5 Package-name segment exact match fallback (helps when VLM uses English name on a localized ROM)
+        if (qNorm.length >= 3) {
+            val pkgSegHits = apps.filter { entry ->
+                entry.packageName.lowercase().split('.').any { seg ->
+                    seg.length >= 3 && seg != "com" && seg != "org" && seg != "net" && seg != "android" && seg != "apps" &&
+                        (seg == qNorm || (qPhon.length >= 3 && phoneticEn(seg) == qPhon))
+                }
+            }
+            if (pkgSegHits.size == 1) return Pair(pkgSegHits[0], listOf(pkgSegHits[0].label))
         }
 
         // 4. General phonetic / ordered-subsequence match (e.g. ASR consonant confusion)
@@ -207,6 +225,69 @@ object AppCatalog {
         }
 
         return Pair(null, emptyList())
+    }
+
+    /**
+     * Rank installed apps for VLM `INSTALLED_APPS` context without starving non-ASCII / localized apps
+     * behind alphabetical `A..F` ASCII entries:
+     *   1) Apps whose label or package segments overlap with `queryHint` come FIRST
+     *   2) Non-ASCII (localized) & ASCII apps are interleaved fairly so CJK/Arabic/Cyrillic apps are always visible
+     */
+    fun rankAppsForContext(
+        apps: List<InstalledAppEntry>,
+        queryHint: String = "",
+        limit: Int = 96,
+    ): List<String> {
+        if (apps.isEmpty()) return emptyList()
+        val qNorm = normalizeText(queryHint)
+        val qTokens = tokenizeQuery(queryHint)
+        val qPhon = phoneticEn(queryHint)
+        val out = ArrayList<String>(limit.coerceAtMost(apps.size))
+        val seen = HashSet<String>()
+
+        fun addLabel(entry: InstalledAppEntry) {
+            if (out.size < limit && seen.add(entry.packageName)) {
+                out.add(entry.label)
+            }
+        }
+
+        if (qNorm.isNotEmpty()) {
+            val scored = apps.mapNotNull { entry ->
+                var score = 0
+                if (entry.normLabel == qNorm) score += 200
+                else if (entry.normLabel.isNotEmpty() && (qNorm.contains(entry.normLabel) || entry.normLabel.contains(qNorm))) score += 120
+                for (tok in qTokens) {
+                    if (tok.length >= 2 && (entry.normLabel.contains(tok) || entry.packageName.lowercase().contains(tok))) {
+                        score += 50
+                    }
+                }
+                // CJK character overlap boost for short localized phrases (e.g. "打开我的小米浏览器" -> "浏览器")
+                if (score == 0 && entry.normLabel.length >= 2) {
+                    var overlap = 0
+                    for (ch in entry.normLabel) {
+                        if (ch in '\u4e00'..'\u9fff' && qNorm.contains(ch)) overlap++
+                    }
+                    if (overlap >= 2) score += overlap * 35
+                }
+                if (score == 0 && qPhon.length >= 3 && entry.phonetic.isNotEmpty() &&
+                    (entry.phonetic.contains(qPhon) || qPhon.contains(entry.phonetic))
+                ) {
+                    score += 40
+                }
+                if (score > 0) Pair(score, entry) else null
+            }.sortedByDescending { it.first }
+            for ((_, e) in scored) addLabel(e)
+        }
+
+        val localized = apps.filter { it.label.any { ch -> ch.code > 127 } }
+        val ascii = apps.filter { it.label.all { ch -> ch.code <= 127 } }
+        val maxN = maxOf(localized.size, ascii.size)
+        for (i in 0 until maxN) {
+            if (out.size >= limit) break
+            if (i < localized.size) addLabel(localized[i])
+            if (i < ascii.size) addLabel(ascii[i])
+        }
+        return out
     }
 
     fun launch(ctx: Context, query: String): LaunchOutcome {
@@ -269,7 +350,7 @@ object AppCatalog {
             }
         }
 
-        val hints = apps.take(40).map { it.label }
+        val hints = rankAppsForContext(apps, queryHint = raw, limit = 60)
         val status = if (candidates.isNotEmpty()) "ambiguous" else "not_found"
         val detail = if (candidates.isNotEmpty()) {
             "Multiple apps match '$raw': ${candidates.joinToString(", ")}"

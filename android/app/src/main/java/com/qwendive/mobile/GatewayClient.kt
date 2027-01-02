@@ -268,7 +268,7 @@ class GatewayClient(
         runWhenConnected {
             scope.launch {
                 val a11y = QwenDiveAccessibilityService.instance
-                val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
+                val ctx = a11y?.buildWindowContext(includeInstalledApps = true, queryHint = clean)
                     ?: JSONObject().put("client_os", "android")
                 val frame = a11y?.captureScreenJpegBase64().orEmpty()
                 if (frame.isNotEmpty()) {
@@ -326,7 +326,7 @@ class GatewayClient(
         runWhenConnected {
             scope.launch {
                 val a11y = QwenDiveAccessibilityService.instance
-                val ctx = a11y?.buildWindowContext(includeInstalledApps = true)
+                val ctx = a11y?.buildWindowContext(includeInstalledApps = true, queryHint = clean)
                     ?: JSONObject().put("client_os", "android")
                 val frame = a11y?.captureScreenJpegBase64().orEmpty()
                 if (frame.isNotEmpty()) {

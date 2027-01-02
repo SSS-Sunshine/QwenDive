@@ -129,9 +129,15 @@ _VERB = (
     r"(?:(?:搜索|输入|播放|点击|写入|写下|新建|查找|进入|登录|登陆|查看|浏览|访问)(?!引擎|工具|助手|平台|中心|系统|界面|页|框|法|器)|"
     r"找到|找一下|搜(?!索)|看看|看一下|计算一下|算一下|(?:计算|算算|算)(?=\s*\d)|帮我|给我)"
 )
-_SEQUENCE = re.compile(r"(?:[,;。]|然后|接着|先|再|并且|并|接下来|顺便)\s*")
+_EN_VERB = (
+    r"(?:type|write|send|search|find|open|launch|click|tap|press|play|go|navigate|check|create|make|"
+    r"save|close|scroll|swipe|select|copy|paste|delete|edit|compose|reply|call|message|text|show|tell|"
+    r"read|download|upload|run|start|stop|switch|turn|set|change|login|sign\s+in|calculate|compute|look\s+up)"
+)
+_SEQUENCE = re.compile(r"(?:[,;。]|然后|接着|先|再|并且|并|接下来|顺便|\band\s+then\b|\bthen\b|\band\b)\s*", re.I)
 _BOUNDARY = re.compile(
     rf"[,;。]|然后|接着|并且|接下来|\s+(?:and\s+)?then\s+|"
+    rf"\s+and\s+(?={_EN_VERB}\b)|\s+to\s+(?={_EN_VERB}\b)|"
     rf"(?:之后|以后|后|并|再|去)\s*(?=[,;。]|先|再|然后|接着|请|在|用|打开|启动|{_VERB})|"
     rf"(?<=\S)\s*(?={_VERB}|打开|启动)", re.I,
 )
@@ -238,7 +244,7 @@ def parse_launch_goal(text: str) -> tuple[str, str]:
     tail = _trim_prefix(tail, _SEQUENCE)
     if _COURTESY.fullmatch(tail) or (polite and _REQUEST_END.fullmatch(tail)):
         tail = ""
-    if _CANCEL.match(tail) or (not re.match(_VERB, tail) and _QUESTION.search(tail)):
+    if _CANCEL.match(tail) or (not re.match(rf"(?:{_VERB}|{_EN_VERB}\b)", tail, re.I) and _QUESTION.search(tail)):
         return "", ""
     return app, tail
 

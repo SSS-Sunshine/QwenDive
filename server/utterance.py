@@ -7,11 +7,11 @@ from dataclasses import dataclass
 # Trim at clause boundaries only. Never normalize spaces or punctuation in a query.
 _PREFIX = re.compile(
     r"^(?:hey\b|qwen\s*dive|sky\s*dive|千跃|问跃|天问|小云|助手|请你?|麻烦你?|帮我|给我|"
-    r"帮忙|请帮忙|劳驾|我想(?:请你)?|你能不能|能不能|能否|可不可以|可以帮我|能帮我|能给我|可以给我|"
+    r"帮忙|请帮忙|劳驾|我想(?:请你)?|你能不能|能不能|能否|可不可以|你可以|你能|可以帮我|能帮我|能给我|可以给我|"
     r"(?:等|等到)(?:你|助手)?(?:做|处理|执行|操作)完(?:了|之后|以后|后)?|"
     r"(?:你)?(?:自动|自己|随便)|"
     r"(?:来|喂+|哎+|诶|嗯+|啊+|那个|对了|(?:这是)?新问题|新任务|调整(?:一下)?刚才的(?:操作|任务)?)[，,\s]+|"
-    r"现在|先|再|然后|接着|接下来|顺便|继续|please\b|could you\b|can you\b)[\s，,。:：]*", re.I,
+    r"现在|先|再|然后|接着|接下来|顺便|继续|please\b|could you\b|can you\b|would you\b|will you\b)[\s，,。:：]*", re.I,
 )
 _HERE = re.compile(
     r"^(?:(?:只|仅|就|仅仅)?在(?:这(?:里|儿|边)|里(?:面|边)?|这(?:个|一)?|当前|刚(?:刚|才)打开的?)"
@@ -68,7 +68,8 @@ _CONTROL = re.compile(
     r"松开|快捷键|新建|删除|删了|删掉|卸载|发送|提交|保存|切换|切到|最小化|最大化|执行|运行|重启|"
     r"播放|下一页|上一页|算|计算|回车|把|将|跳转|回到|刷新|设置|退出|截[屏图]|剪切|全选|撤销|撤回|全屏|恢复|"
     r"在.{1,28}(?:搜|查找|找|点击|打开|拖动|输入)|\d+\s*[加减乘除+*/-]|"
-    r"(?:open|launch|search|find|click|drag|swipe|scroll|press|select|close|save|adjust|rotate|move|send|delete)\b)", re.I,
+    r"(?:open|launch|search|find|click|drag|swipe|scroll|press|select|close|save|adjust|rotate|move|send|delete|"
+    r"minimize|maximize|restore|refresh|switch|play|pause|mute|unmute|copy|paste|undo|redo|zoom)\b)", re.I,
 )
 _PAIRS = {'“': '”', '「': '」', '『': '』', '"': '"', '‘': '’'}
 
@@ -257,20 +258,20 @@ _SELF_CONT_OFF_RE = re.compile(
     re.I,
 )
 _SELF_TTS_ON_RE = re.compile(
-    r"^(?:(?:好的?|那|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,4}"
+    r"^(?:(?:好的?|那|我|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,5}"
     r"(?:(?:打开|开启|恢复|启用|取消静音)(?:你的)?(?:[语声][音言](?:播报|回复|朗读|播放|输出|模式)|声音播报|播报声音)|"
     r"(?:打开|开启)你的声音|(?:取消|关闭|退出)静音(?:回复|模式)|"
     r"(?:打开|开启)(?:这个)?回复(?:的?时候)?有声音|(?:可以)?发出(?:声音|语音)|"
     r"(?:turn\s+on|enable|unmute)\s+(?:voice\s+reply|tts|speech\s+output))"
-    r"(?:吧|了|啊|呀|一下|吗|please)?[？?。！!\s]*$",
+    r"(?:吧|了|啊|呀|一下|吗|可以吗|行吗|好吗|please)?[？?。！!\s]*$",
     re.I,
 )
 _SELF_TTS_OFF_RE = re.compile(
-    r"^(?:(?:好的?|那|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,4}"
+    r"^(?:(?:好的?|那|我|请|请你|帮我|给我|先|现在|把)[\s，,]*){0,5}"
     r"(?:(?:关闭|关掉|停止|取消)(?:你的)?(?:[语声][音言](?:播报|回复|朗读|播放|输出|模式)|声音播报|播报声音)|"
     r"(?:切回|切换(?:到|成)?|开启|进入)?静音(?:回复|模式)|(?:不要|别)(?:再)?(?:出声|说话|[语声][音言]播报)了?|"
     r"(?:turn\s+off|disable|mute)\s+(?:voice\s+reply|tts|speech\s+output))"
-    r"(?:吧|了|啊|呀|一下|please)?[。！!\s]*$",
+    r"(?:吧|了|啊|呀|一下|吗|可以吗|行吗|好吗|please)?[？?。！!\s]*$",
     re.I,
 )
 _SIDEBAND_COMPOUND_RE = re.compile(r"然后|接着|并且|再去|再帮|打开|启动|搜索|点击|输入|[\"'“”‘’「」]")
