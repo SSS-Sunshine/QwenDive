@@ -159,6 +159,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "suggested_models": [
             "Muse-Glimmer-1.5-30B-FP8",
             "Qwen4-35B-A3B-FP8",
+            "SkyCUA-27B",
             "Qwen/Qwen4-35B-A3B-FP8",
         ],
     },

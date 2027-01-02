@@ -187,8 +187,8 @@ class AndroidHintsAndMacosWorkflowTests(unittest.TestCase):
         self.assertIn("macos-15", wf)
         self.assertIn("fallback-macos-arm64", wf)
         self.assertIn("needs.build-macos-arm64.result != 'success'", wf)
-        self.assertEqual(APP_VERSION, "0.8.4")
-        self.assertEqual(gateway.app.version, "5.8.4")
+        self.assertGreaterEqual(tuple(int(x) for x in APP_VERSION.split(".")[:3]), (0, 8, 4))
+        self.assertGreaterEqual(tuple(int(x) for x in gateway.app.version.split(".")[:3]), (5, 8, 4))
 
 
 if __name__ == "__main__":

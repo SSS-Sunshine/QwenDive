@@ -103,6 +103,12 @@ def is_muse_glimmer_model(model: str) -> bool:
     return "muse-glimmer" in low or "muse_glimmer" in low
 
 
+def is_skycua_model(model: str) -> bool:
+    """True for SkyCUA dual-speed CUA backend models (uses POST /v1/cua/act instead of /v1/chat/completions)."""
+    low = (model or "").strip().lower()
+    return "skycua" in low or "sky-cua" in low or "sky_cua" in low
+
+
 def parse_model_registry(
     raw: str | None,
     default_model: str,

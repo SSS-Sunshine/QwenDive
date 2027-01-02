@@ -2900,7 +2900,7 @@ class QwenDiveWorker(QtCore.QObject):
             or os.environ.get("QWENDIVE_VLLM_MODEL", "Muse-Glimmer-1.5-30B-FP8").strip()
             or "Muse-Glimmer-1.5-30B-FP8"
         )
-        self.available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
+        self.available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8", "SkyCUA-27B"]
         self.dev_mode = True
         self.dev_capture_media = dev_capture_media_enabled()
         self._stop_all = False
@@ -4901,7 +4901,7 @@ class QwenDiveConsole(QtWidgets.QWidget):
         self._lanes_active = 0
         self._lanes_max = 8
         self._active_model = "Muse-Glimmer-1.5-30B-FP8"
-        self._available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
+        self._available_models: list[str] = ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8", "SkyCUA-27B"]
         self._draw_hk = "⌥D" if IS_MAC else "Alt+D"
         self._on_toggle_active = on_toggle_active
         self._on_submit_text = on_submit_text
@@ -5732,7 +5732,7 @@ class QwenDiveHeadUnit(QtWidgets.QWidget):
         self.console.append_log(f"🧠 已切换视觉模型：{chosen}")
 
     def _cycle_model(self) -> None:
-        models = list(self.worker.available_models) or ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8"]
+        models = list(self.worker.available_models) or ["Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8", "SkyCUA-27B"]
         if len(models) <= 1:
             return
         try:

@@ -13,11 +13,12 @@ object AppConfig {
     private const val KEY_TRUST_SELF_SIGNED = "trust_self_signed"
     private const val KEY_TTS_ENABLED = "tts_enabled"
     private const val KEY_MODEL = "selected_model"
+    private const val KEY_AVAILABLE_MODELS = "available_models"
     private const val KEY_SAFETY_MODE = "safety_mode"
     private const val KEY_ANNOTATE_ONLY = "annotate_only"
 
     const val DEFAULT_MODEL = "Muse-Glimmer-1.5-30B-FP8"
-    val BUILTIN_MODELS: List<String> = listOf("Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8")
+    val BUILTIN_MODELS: List<String> = listOf("Muse-Glimmer-1.5-30B-FP8", "Qwen4-35B-A3B-FP8", "SkyCUA-27B")
     const val DEFAULT_SERVER_URL = "wss://YOUR_SERVER_HOST:8151/ws/skydive-native"
 
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -104,6 +105,20 @@ object AppConfig {
     fun setSelectedModel(ctx: Context, model: String) {
         val m = model.trim().ifEmpty { DEFAULT_MODEL }
         prefs(ctx).edit().putString(KEY_MODEL, m).apply()
+    }
+
+    fun getAvailableModels(ctx: Context): List<String> {
+        val raw = (prefs(ctx).getString(KEY_AVAILABLE_MODELS, "") ?: "").trim()
+        if (raw.isEmpty()) return BUILTIN_MODELS
+        val parsed = raw.split("|").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return if (parsed.isNotEmpty()) parsed else BUILTIN_MODELS
+    }
+
+    fun setAvailableModels(ctx: Context, models: List<String>) {
+        val cleaned = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleaned.isNotEmpty()) {
+            prefs(ctx).edit().putString(KEY_AVAILABLE_MODELS, cleaned.joinToString("|")).apply()
+        }
     }
 
     fun getSafetyMode(ctx: Context): String = "auto"

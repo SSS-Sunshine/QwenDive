@@ -450,13 +450,26 @@ class GatewayClient(
             "ready" -> {
                 val lbl = data.optString("user_label", "")
                 val mdl = data.optString("vlm_model", "")
+                val avail = data.optJSONArray("available_models")
+                if (avail != null && avail.length() > 0) {
+                    val list = (0 until avail.length()).mapNotNull { i -> avail.optString(i, "").trim().takeIf { it.isNotEmpty() } }
+                    AppConfig.setAvailableModels(context, list)
+                }
                 val extra = if (mdl.isNotEmpty()) " · $mdl" else ""
                 if (lbl.isNotEmpty()) SessionLogBus.post("✅ $lbl$extra · Gateway ready")
             }
 
             "model_changed" -> {
                 val mdl = data.optString("model", "")
-                if (mdl.isNotEmpty()) SessionLogBus.post("🧠 Model switched: $mdl")
+                val avail = data.optJSONArray("available_models")
+                if (avail != null && avail.length() > 0) {
+                    val list = (0 until avail.length()).mapNotNull { i -> avail.optString(i, "").trim().takeIf { it.isNotEmpty() } }
+                    AppConfig.setAvailableModels(context, list)
+                }
+                if (mdl.isNotEmpty()) {
+                    AppConfig.setSelectedModel(context, mdl)
+                    SessionLogBus.post("🧠 Model switched: $mdl")
+                }
             }
 
             "continuous_mode" -> {

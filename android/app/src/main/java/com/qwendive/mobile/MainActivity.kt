@@ -906,7 +906,7 @@ class MainActivity : Activity() {
     }
 
     private fun cycleModelSelection() {
-        val list = AppConfig.BUILTIN_MODELS
+        val list = AppConfig.getAvailableModels(this)
         val cur = AppConfig.getSelectedModel(this)
         val idx = list.indexOfFirst { it.equals(cur, ignoreCase = true) }
         val nxt = list[(if (idx >= 0) idx + 1 else 0) % list.size]
